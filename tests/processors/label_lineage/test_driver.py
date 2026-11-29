@@ -1268,7 +1268,9 @@ def test_a_worker_whose_lock_session_dies_stops_at_its_next_drain(migrated_dsn: 
         with psycopg.connect(migrated_dsn, autocommit=True) as admin:
             admin.execute("SELECT pg_terminate_backend(%s)", (_lock_holder_pid(migrated_dsn),))
         assert proc.wait(timeout=20) == 5
-        assert "LockLost" in proc.stderr.read()
+        err = proc.stderr.read()
+        assert "sole-consumer lock lost (LockLost: session lock connection lost" in err
+        assert "written by another worker" not in err
     finally:
         if proc.poll() is None:
             proc.kill()
@@ -1623,3 +1625,29 @@ def test_a_derivation_outside_a_cursor_run_queues_every_conversation_it_bears_on
         conn.execute("DELETE FROM label_lineage_dirty_traces")
     driver._derive_fenced(cursor, "C", config, None)
     assert [r[0] for r in _generations(configured_db)] == ["X1", "X2", "X3"]
+
+
+def test_a_cursor_row_written_while_the_lock_is_held_exits_5_naming_the_row(configured_db: str, monkeypatch,
+                                                                            capsys) -> None:
+    """The entry point holds its lock and the row is reset by hand between a run's stamp read and its write: the
+    process exits 5 and says the row was written, not that the lock was lost."""
+    from data_governance.processors.label_lineage import __main__ as entry
+    from tests.label_lineage.test_cross import _first, _second
+    _seed_input(configured_db, _first())
+    driver.drain(0, OFF)
+    _seed_input(configured_db, _second())
+    real = driver._fetch_batch
+
+    def fetch(tx, cursor, limit):
+        _set_cursor(configured_db, 0)
+        return real(tx, cursor, limit)
+
+    monkeypatch.setattr(driver, "_fetch_batch", fetch)
+    monkeypatch.setenv("DATABASE_URL", configured_db)
+    monkeypatch.setattr(entry.signal, "signal", lambda *_: None)
+    monkeypatch.setattr(entry.db, "configure", lambda _dsn: None)       # the fixture's pool serves it
+    monkeypatch.setattr(entry.db, "close_pool", lambda: None)
+    assert entry.main() == 5
+    err = capsys.readouterr().err
+    assert "cursor row in processor_state was written by another worker or by hand" in err
+    assert "lock lost" not in err
