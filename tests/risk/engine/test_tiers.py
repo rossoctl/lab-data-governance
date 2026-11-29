@@ -15,7 +15,9 @@ from __future__ import annotations
 
 import dataclasses
 import itertools
+import json
 
+import httpx
 import psycopg
 import pytest
 
@@ -23,7 +25,7 @@ from data_governance.processors.classification.verdict import Verdict
 from data_governance.processors.leg_ready import metrics
 from data_governance.risk.engine import compute, labels, utils
 from data_governance.risk.engine.evidence import Evidence
-from data_governance.risk.engine.opa import OpaDecision, OpaTimeoutError
+from data_governance.risk.engine.opa import OpaClient, OpaDecision, OpaResponseError, OpaTimeoutError
 
 
 def _d(enforcement: str | None, rule: str = "R") -> utils.PolicyDecision:
@@ -425,3 +427,46 @@ def test_a_change_between_an_unranked_type_and_allow_is_not_late(interaction: st
     assert [(e, late) for _v, e, _r, _t, late in _rows(interaction)] == [
         (None, False), ("allow", False), ("unranked-type", False), ("allow", False), (None, False), ("block", True)]
     assert metrics.late_findings_total._value.get() == 1
+
+
+# --- an unusable answer at a lower tier ----------------------------------------------------------------
+
+
+def _unusable_at_lower_tiers(answers: tuple[str, ...]) -> OpaClient:
+    """A real client whose transport answers each tier with ``answers[tier]``; ``"UNUSABLE"`` is a 2xx answer with
+    no ``risk_level``, which the client refuses as :class:`OpaResponseError`."""
+    def handle(request: httpx.Request) -> httpx.Response:
+        items = json.loads(request.content)["input"]["flows"]["request"]["data_items"]
+        tier = len(items) - 1
+        if answers[tier] == "UNUSABLE":
+            return httpx.Response(200, json={"result": {"enforcement_type": "block"}})
+        return httpx.Response(200, json={"result": {
+            "risk_level": "high", "enforcement_type": answers[tier], "allowed_actions": [], "explanation": None,
+            "triggered_rules": [f"t{tier}"], "confidence": 0.5, "policy_version": "1"}})
+    return OpaClient(http_client=httpx.Client(base_url="http://opa", transport=httpx.MockTransport(handle)),
+                     decision_path="/v1/data/x", max_retries=0)
+
+
+# The full evidence is asked first, then each lower tier in order. A block answered before the unusable tier, or the
+# full evidence's, stands; otherwise the computation is deferred with the error, as on a timeout.
+@pytest.mark.parametrize("inherited, answers, recorded", [
+    (ON, ("UNUSABLE", "block"), ("block", 1, "t1")),
+    (ON, ("UNUSABLE", "allow"), OpaResponseError),
+    (ON_CROSS, ("UNUSABLE", "allow", "block"), ("block", 2, "t2")),
+    (ON_CROSS, ("UNUSABLE", "block", "allow"), OpaResponseError),     # tier 1 is never asked
+    (ON_CROSS, ("allow", "UNUSABLE", "block"), ("block", 2, "t2")),
+    (ON_CROSS, ("block", "UNUSABLE", "allow"), ("block", 0, "t0")),
+    (ON_CROSS, ("block", "UNUSABLE", "block"), ("block", 0, "t2")),
+    (ON_CROSS, ("allow", "UNUSABLE", "allow"), OpaResponseError),
+    (ON_CROSS, ("redact", "UNUSABLE", "allow"), OpaResponseError),
+])
+def test_an_unusable_answer_at_a_lower_tier_keeps_a_known_block(monkeypatch, inherited, answers, recorded) -> None:
+    monkeypatch.setattr(compute, "_get_or_refresh_decision", lambda *, interaction_id, opa_client, evidence:
+                        compute._ask(opa_client, interaction_id, compute._opa_input(evidence, evidence.inherited)))
+    client = _unusable_at_lower_tiers(answers)
+    if recorded is OpaResponseError:
+        with pytest.raises(OpaResponseError):
+            compute._decide(interaction_id=_IX, opa_client=client, evidence=_evidence(inherited=inherited))
+        return
+    decision, tier = compute._decide(interaction_id=_IX, opa_client=client, evidence=_evidence(inherited=inherited))
+    assert (decision.enforcement_type, tier, decision.triggered_rules[0]) == recorded
