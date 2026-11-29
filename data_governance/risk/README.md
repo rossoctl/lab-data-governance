@@ -334,6 +334,7 @@ Relevant test locations:
 | --- | --- | --- |
 | `interaction_policy_decisions` | `risk/engine/compute.py` | Cached OPA decisions, keyed by evidence fingerprint |
 | `interaction_risk_records` | `risk/engine/compute.py` | Versioned per-interaction risk verdicts |
+| `interaction_risk_tiers` | `risk/engine/compute.py` | The tier that decided each record version, and whether it is a late finding; one row per version |
 | `trace_risk_records` | `risk/engine/trace_compute.py` | Versioned per-trace aggregated risk verdicts |
 | `alerts` | `risk/alerts/generate.py` | Alert records: one open alert per trace, superseded when its level rises |
 | `risk_recompute_requests` | `processors/label_lineage` | Interactions whose inherited labels changed; drained (and deleted) by leg-ready with `RISK_INHERITED_LABELS=on` |
@@ -341,7 +342,9 @@ Relevant test locations:
 The risk records are append-only/versioned (`alerts` changes only
 `duplicate_count` and `superseded_by` on an existing row), all FK-free by convention (mirrors the derived
 `interactions`/`entities` tables — see `CONTEXT.md`'s **Interaction risk
-record** entry). `processor_state` rows for `leg_ready`,
+record** entry). The one exception is `interaction_risk_tiers`: each row references the record
+version it describes and is deleted with it, so the two tables are truncated together (migration 0033
+says why the convention's reason does not apply). `processor_state` rows for `leg_ready`,
 `risk_trace_trigger` and `risk_alerts` are created on first cursor advance,
 not seeded by migration.
 
