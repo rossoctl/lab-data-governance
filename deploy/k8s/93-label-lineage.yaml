@@ -31,9 +31,13 @@
 # bears on, which assumes no other worker derives meanwhile.
 #
 # Recovery (also after re-classifying payloads, ADR-0024's runbook, which this
-# processor's stale arm does not see): truncate the four tables and those of
-# migrations 0031 and 0032, reset the
-# `label_lineage` cursor row to 0, restart. The replay writes a recompute request for every interaction with
+# processor's stale arm does not see): scale this Deployment to zero, truncate the
+# four tables and those of migrations 0031 and 0032, reset the `label_lineage`
+# cursor row to 0, scale it back to one. In that order no derivation commits
+# between the truncate and the reset. A processor left running commits
+# derivations on the truncated tables until the reset, then exits 5 at its next
+# derivation (its cursor row was written by hand) and its restart replays from 0.
+# The replay writes a recompute request for every interaction with
 # an edge again, and with leg-ready's RISK_INHERITED_LABELS=on it holds risk at
 # every leg the replay has not reached yet: run it with the flag off, or expect
 # a re-score of history when it catches up.
