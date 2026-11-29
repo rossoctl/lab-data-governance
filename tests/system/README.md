@@ -41,7 +41,10 @@ case without `expect.edges`, an edge naming an undeclared unit or a leg the line
 edge between legs that do not both carry its unit, a level in `expect.edges`, a pending block that
 disagrees with what is expected or holds a case for a name that is no production path, a classifier premise that leaves a present unit unstated, evidence
 that says `classified` where the premise does not say must see (or the reverse) or names a type the unit
-does not list, and a step list that sends a leg twice or never, or ends with work no drain follows. A
+does not list, a step list that sends a leg twice or never, or ends with work no drain follows, a `derive`
+that names no conversation by its number, a `config` value below 1 (the production configuration refuses it at
+startup), `late` on the first version of a history, an `incomplete` mark for a limit `config` does not set, and
+`pending.verdict` on a line with no flagged leg. A
 leg the derivation never produced (no interaction, leg row or stored payload) is red.
 
 ## Across conversations

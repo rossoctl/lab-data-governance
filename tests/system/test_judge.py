@@ -996,14 +996,15 @@ def test_the_example_in_the_loader_docstring_loads(tmp_path: Path):
 
 
 def test_the_loader_reads_a_level_evidence_marks_and_a_history(tmp_path: Path):
-    case = load_case(_yaml(tmp_path, "expect:\n  verdict: {'off': [allow tier 0], conv: allow, cross: "
+    case = load_case(_yaml(tmp_path, "config: {payload_bytes: 16}\n"
+                                     "expect:\n  verdict: {'off': [allow tier 0], conv: allow, cross: "
                                      "[allow tier 1, block tier 2]}\n  edges: [s1 1>2]\n  cross: [s1 1>3 co]\n"
                                      "  evidence: {3: {s1: [classified MRN, crossed co ambiguous]}}\n"
                                      "  marks: {3: [capped 4, incomplete payload_bytes]}\n" + SEE_ALL))
     assert case.cross == {("s1", 1, 3, "co")} and case.edges == {("s1", 1, 2, None)}
     assert case.evidence == {3: {"s1": frozenset({"classified MRN", "crossed co ambiguous"})}}
     assert case.marks == {3: frozenset({"capped 4", "incomplete payload_bytes"})}
-    assert case.verdict["cross"] == ("allow tier 1", "block tier 2") and case.uses == {"tiers"}
+    assert case.verdict["cross"] == ("allow tier 1", "block tier 2") and case.uses == {"tiers", "config"}
 
 
 def test_a_plain_verdict_is_compared_without_a_tier(tmp_path: Path):
@@ -1045,6 +1046,34 @@ def test_a_decision_history_names_each_tier(tmp_path: Path, verdict, error):
 def test_the_loader_refuses_a_scope_or_a_setting_it_does_not_know(tmp_path: Path, top, error):
     with pytest.raises(ValueError, match=re.escape(error)):
         load_case(_yaml(tmp_path, top + "expect:\n" + VERDICT + "  edges: []\n" + SEE_ALL))
+
+
+PLAIN = "U>A[s1 -], A>T1[s1 -], T1>A[-], A>U[-]"   # no flagged leg
+
+
+@pytest.mark.parametrize("body, line, error", [
+    *[(f"config: {{{key}: 0}}\nexpect:\n" + VERDICT + "  edges: []\n" + SEE_ALL, LINE,
+       f"Y: config sets one of ('holdings_per_entity', 'payload_bytes', 'candidates_per_payload', 'edges_per_value') "
+       f"to a positive count, got {key}: 0") for key in ("holdings_per_entity", "payload_bytes",
+                                                         "candidates_per_payload", "edges_per_value")],
+    ("expect:\n  verdict: {'off': allow, conv: allow, cross: [block late]}\n  edges: []\n" + SEE_ALL, LINE,
+     "Y: expect.verdict cross: the first version of a history is never late (no version before it), "
+     "got ['block late']"),
+    ("config: {holdings_per_entity: 2}\nexpect:\n" + VERDICT + "  edges: []\n"
+     "  marks: {3: [incomplete payload_bytes]}\n" + SEE_ALL, LINE,
+     "Y: expect.marks: incomplete ['payload_bytes'] names a limit config does not set (an unset limit cuts nothing)"),
+    ("expect:\n  edges: [s1 1>2]\n  pending: {reason: a, verdict: [cross], missing: [s1 1>2]}\n"
+     "classifier:\n  must_see: {1: [s1], 2: [s1]}\n", PLAIN,
+     "Y: expect.pending.verdict names modes, but no leg is flagged (⚑): no verdict is read"),
+    ("steps: [{send: 1-6}, drain, {derive: true}, drain]\nexpect:\n" + VERDICT + "  edges: []\n" + SEE_ALL, LINE,
+     "Y: derive names a conversation 1..1, got True"),
+])
+def test_the_loader_refuses_what_can_never_pass_or_the_processor_refuses(tmp_path: Path, body, line, error):
+    """A limit below 1 (the production configuration refuses it at startup), late on a history's first version, a
+    cut by a limit the case does not set, a wrong verdict excused where no verdict is read, and a derive step that
+    names no conversation: each refused at load, never red at run time."""
+    with pytest.raises(ValueError, match=re.escape(error)):
+        load_case(_yaml(tmp_path, body, line=line))
 
 
 def test_steps_default_to_every_leg_then_the_drains_and_read_ranges_both_ways(tmp_path: Path):
