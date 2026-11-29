@@ -483,7 +483,8 @@ def across_cases() -> None:
            "A>U[-]")
     k21_cross = ["s1 5>10 vo", "s1 10>11", "s1 11>12", "s1 12>13"]
     case("K21", "the partner returns it in a later call", k21, cell="across/scope/same-conversation",
-         units={"s1": "SSN"}, verdict=crossed_block, edges=["s1 4>5", "s1 5>6"], cross=k21_cross,
+         units={"s1": "SSN"}, verdict=v("allow", "allow", ["block tier 2"]), edges=["s1 4>5", "s1 5>6"],
+         cross=k21_cross,
          evidence={5: {"s1": ["classified SSN", "inherited"]}, 6: {"s1": ["inherited"]},
                    **every(range(10, 14), ["s1"], "crossed vo")},
          must_see={4: ["s1"], 5: ["s1"]}, must_miss={i: ["s1"] for i in (6, 10, 11, 12, 13)}, authored=True,
