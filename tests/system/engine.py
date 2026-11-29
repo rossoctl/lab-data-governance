@@ -352,6 +352,17 @@ def run_case(case: Case, *, dsn: str, grpc_endpoint: str, opa_client, mode: str)
 
     cursors = {s: 0 for s in STREAMS}
     sent = 0
+
+    def drain_to_classification() -> None:
+        """The drains every later stage reads from: interactions, data lineage, classification."""
+        cursors["interactions"] = interactions.drain(cursors["interactions"])
+        lap("interactions")
+        cursors["data_lineage"] = data_lineage.drain(cursors["data_lineage"])
+        lap("data_lineage")
+        cursors["classification"] = classification.drain(
+            cursors["classification"], detector=detector, model_version=detector.model_version)
+        lap("classification")
+
     early: list[str] = []          # problems found before the last step (read at a reclassify step)
     # the suite runs the exact finder; the case's scopes, or none, through the processor's own configuration
     limits = {env: str(case.config.get(key, "")) for key, env in LIMIT_ENV.items()}    # "": no limit
@@ -385,10 +396,7 @@ def run_case(case: Case, *, dsn: str, grpc_endpoint: str, opa_client, mode: str)
                     # A gate asks for the flagged exchange while label lineage is held back: everything up to
                     # the classification runs, then leg-ready's priority decision arm serves that one
                     # interaction, with the early question, as the verdict service's notify would make it.
-                    cursors["interactions"] = interactions.drain(cursors["interactions"])
-                    cursors["data_lineage"] = data_lineage.drain(cursors["data_lineage"])
-                    cursors["classification"] = classification.drain(
-                        cursors["classification"], detector=detector, model_version=detector.model_version)
+                    drain_to_classification()
                     span = next(r.request_span_id for r in renderer.rendered if r.leg.index == case.line.sink.index)
                     with psycopg.connect(dsn) as conn:
                         row = conn.execute("SELECT interaction_id FROM interaction_spans WHERE role = 'anchor' "
@@ -403,13 +411,7 @@ def run_case(case: Case, *, dsn: str, grpc_endpoint: str, opa_client, mode: str)
                         arm.serve()
                     lap("ask")
                 elif step[0] == "drain":
-                    cursors["interactions"] = interactions.drain(cursors["interactions"])
-                    lap("interactions")
-                    cursors["data_lineage"] = data_lineage.drain(cursors["data_lineage"])
-                    lap("data_lineage")
-                    cursors["classification"] = classification.drain(
-                        cursors["classification"], detector=detector, model_version=detector.model_version)
-                    lap("classification")
+                    drain_to_classification()
                     cursors["label_lineage"] = label_lineage.drain(cursors["label_lineage"], config)
                     lap("label_lineage")
                     # made at each drain, once the legs it judges are in (the outage test reads the last leg then)
