@@ -311,7 +311,8 @@ class Memory:
         """Every holding of *entity_id* whose value is in *text* bounded and whole, by
         the exact finder's rules, with the span it is found at; with *within*, only a
         value that ends inside the first *within* characters (the boundaries are still
-        read from the whole text)."""
+        read from the whole text). Whether a value is whole is read once per type and
+        place, not per holding."""
         values = self._values.get(entity_id)
         if not values:
             return []
@@ -327,8 +328,12 @@ class Memory:
                     break
                 if j < len(text) and text[j].isalnum():
                     continue
+                whole: dict[str, bool] = {}     # by entity type: whether text[i:j] is a whole value there
                 for h in values.get(text[i:j], ()):
-                    if is_whole_value(h.occurrence.unit.entity_type, text, i, j):
+                    kind = h.occurrence.unit.entity_type
+                    if kind not in whole:
+                        whole[kind] = is_whole_value(kind, text, i, j)
+                    if whole[kind]:
                         hits.append(((i, j), h))
         return hits
 

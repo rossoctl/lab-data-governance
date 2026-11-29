@@ -363,6 +363,31 @@ def test_the_search_finds_the_same_whatever_else_is_held():
     assert _leaving(held + noise, {"subject": SSN, "since": DOB}) == _leaving(held, {"subject": SSN, "since": DOB})
 
 
+def test_whether_a_value_is_whole_is_read_once_per_type_and_place_whatever_is_held(monkeypatch):
+    """The text of the SSN held from many conversations as an SSN (a number) and as an LPN (a text type), sent
+    inside a longer number and on its own: the number is whole only on its own, the text at both places. Whether
+    it is whole is read once per type and place, not once per holding."""
+    def held(n: int) -> list[cross.Holding]:
+        return [h for i in range(n) for kind in ("SSN", "LPN") for h in _as(
+            _holdings(f"T{i}", {"ssn": SSN}, ("SSN", SSN), at=T0 + dt.timedelta(seconds=i)), kind, "RESTRICTED")]
+
+    text = f"ref 7788-{SSN} and {SSN}"
+    calls, whole = [0], cross.is_whole_value
+
+    def counted(*args):
+        calls[0] += 1
+        return whole(*args)
+
+    monkeypatch.setattr(cross, "is_whole_value", counted)
+    for n in (1, 50):
+        calls[0] = 0
+        hits = cross.Memory(held(n)).found("v", text)
+        assert calls == [4]                                          # two places x two types
+        assert sorted({(span, h.occurrence.unit.entity_type) for span, h in hits}) == [
+            ((9, 20), "LPN"), ((25, 36), "LPN"), ((25, 36), "SSN")]
+        assert len(hits) == 3 * n
+
+
 # --- the fold with a crossing --------------------------------------------------------------------------------------
 
 ENTITIES = {e.id: e for e in (Entity("a", "agent:lab/a", "agent"), Entity("v", "service:partner", "service"),
