@@ -388,6 +388,9 @@ progress, seconds at that rate; with `RISK_INHERITED_LABELS=on` leg-ready
 waits for that leg, so a verdict asked meanwhile can answer `pending` at its
 `wait_ms` and the gate's `fallback` decides; a request the classifier alone
 blocks is still answered at once (the early block, `docs/verdict-service.md`).
+That early question is one more policy call for each waited request while the
+queue drains; `LEG_READY_EARLY_BLOCK=off` on leg-ready removes it, and the wait
+is back.
 
 ## Wire the rossoctl collector to our receiver
 

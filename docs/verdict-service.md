@@ -50,7 +50,8 @@ computation of a leg asks the policy for the full evidence when the evidence cha
 input differs from the full evidence's and from the tier below it every time: with inherited labels off one round
 trip, none for a leg re-delivered with unchanged evidence; with `RISK_INHERITED_LABELS=on` up to two, one on such a
 leg; with the cross switch on too up to three, two on such a leg. A priority decision waits for each of those round
-trips before its record is written. A version stricter than the latest earlier one that evidenced the same legs is a
+trips before its record is written; an early block (below) is written after one,
+asked before them. A version stricter than the latest earlier one that evidenced the same legs is a
 late finding (`late` on its row, leg-ready's `late_findings_total`); it does not reach back. Both are stored in
 `interaction_risk_tiers`: this route is the only one that serves `tier`, and no API serves `late` (the `/risk/*` API
 and the UI show neither).
@@ -63,8 +64,9 @@ classification alone. A block is written at once, at tier 0, and the service ans
 tier relaxes a block. Any other answer is not written and the exchange waits for the full computation as before. The
 early record is only ever the first for its legs: it is not written when one exists. The full computation follows when
 label lineage is ready and writes a new version if the labels change the record; until then the latest record of that
-exchange, in the console and in the trace's record too, carries the classification alone. `LEG_READY_EARLY_BLOCK=off`
-on leg-ready restores the wait; leg-ready counts `early_blocks_total`. The service itself is unchanged: it reads
+exchange, in the console and in the trace's record too, carries the classification alone. The cost is
+one more round trip for every waited request that label lineage has not made ready, blocked or not: the early answer is not cached and the full computation asks as ever.
+`LEG_READY_EARLY_BLOCK=off` on leg-ready restores the wait; leg-ready counts `early_blocks_total`. The service itself is unchanged: it reads
 records and never calls the policy. What is not built: an allow on incomplete evidence at the gate's limit, marked
 with the tier reached; nothing changes in what the gate receives there.
 

@@ -606,6 +606,28 @@ def test_a_classifier_block_is_released_while_a_correction_is_pending(configured
     assert arm.serve() == 1 and _records(configured_db) == [(1, "block", 0, False)]
 
 
+def test_the_early_question_costs_one_more_policy_call(configured_db: str, monkeypatch) -> None:
+    """A waited request with a correction pending, and the policy allows: one call while it is pending, however
+    many re-checks pass, and the full computation's call once the correction is done. Two where a ready leg asks
+    one."""
+    _unready_prefix_then_ready_leg(configured_db)
+    _derive(configured_db)
+    with psycopg.connect(configured_db) as conn:
+        conn.execute("INSERT INTO label_lineage_dirty_traces (trace_id) VALUES ('t-158')")
+        conn.commit()
+    opa = _Opa("allow")
+    arm = _early_arm(opa, monkeypatch)
+    arm.want(_B)
+    for _ in range(3):
+        assert arm.serve() == 0
+    assert len([c for c in opa.calls if c["interaction_id"] == _B]) == 1
+    with psycopg.connect(configured_db) as conn:
+        conn.execute("DELETE FROM label_lineage_dirty_traces WHERE trace_id = 't-158'")
+        conn.commit()
+    assert arm.serve() == 1
+    assert len([c for c in opa.calls if c["interaction_id"] == _B]) == 2
+
+
 def test_a_request_leg_without_a_payload_is_asked_early_once(configured_db: str, monkeypatch) -> None:
     """A request leg with no payload, its trace with a correction pending: it is asked early once, and not again
     on the next re-checks."""
