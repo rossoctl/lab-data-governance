@@ -217,12 +217,14 @@ class Holding:
 
 @dataclasses.dataclass(frozen=True, slots=True)
 class Crossed:
-    """A crossing asserted at a leaving leg: its level, the holding it rests on, and
-    how many other conversations held the value at the payload's time (R2)."""
+    """A crossing asserted at a leaving leg: its level, the holding it rests on, how
+    many other conversations held the value at the payload's time (R2), and whether its
+    place and label were found from more than one origin unit, drawn or not (R3)."""
 
     level: str
     holding: Holding
     conversations: int
+    several: bool = False
 
 
 def step(level: str, h: Holding) -> str:
@@ -404,8 +406,10 @@ def leaving(memory: Memory, crossing: Crossing, entity_id: str, output: Projecte
         o = a[1].occurrence
         edges.setdefault((a[0], o.unit.key, o.at.leg, o.held_from, o.held_to), a)
     by_value: dict[str, list] = defaultdict(list)
+    origins: dict[tuple, set] = defaultdict(set)
     for a in edges.values():
         by_value[a[1].value].append(a)
+        origins[(a[0], _label(a[1]))].add(a[1].occurrence.unit.key)
     asserted, capped = [], []
     for value in sorted(by_value):
         # the surest level the edge carries first, then the newest holdings; the rest of the key, down to the
@@ -427,7 +431,7 @@ def leaving(memory: Memory, crossing: Crossing, entity_id: str, output: Projecte
         o = h.occurrence
         occ = Occurrence(unit=o.unit, at=output.site, span=span, held_from=o.held_from, held_to=o.held_to,
                          matched_text=output.text[span[0]:span[1]], source=o)
-        out.append((occ, Crossed(level, h, count.get(h.value, 0))))
+        out.append((occ, Crossed(level, h, count.get(h.value, 0), len(origins[(span, _label(h))]) > 1)))
     return out, capped, cuts
 
 

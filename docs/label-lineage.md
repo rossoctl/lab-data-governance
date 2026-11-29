@@ -119,7 +119,8 @@ the file lacks cannot be made an anchor. With it on, at each leg in wire order:
    carrier's level; of several paths of one origin the best holds, and an origin known inside the
    conversation is *certain* (it reads `inherited`). Of the crossed occurrences on one span of a leg
    the value carries the strongest level and is *ambiguous* when they are of more than one origin
-   unit. Every edge into such a value has a `label_crossed_edges` row (`level`, `ambiguous`); a
+   unit, counting the origins the match found at that place and label that the cap did not draw. Every
+   edge into such a value has a `label_crossed_edges` row (`level`, `ambiguous`); a
    change there alone queues a recompute like a changed summary.
 4. **register** — every labelled value a `persistent` entity receives is a `label_occurrences` row
    with its record, interval and label basis (`classified`, `inherited`, or `crossed` with the level it
@@ -308,12 +309,14 @@ implements one (`docs/LIVE-E2E.md` numbers its live scenarios with an R too; tho
   Every crossing carries the count of other conversations the value was held from, taken when the
   payload is matched, over the holdings valid at the payload's time, by distinct conversation (three
   holdings in one conversation count once). The number bounds the cost; it still chooses which
-  origins are drawn, so an origin beyond it is not shown. A limit set on the leg comes first: with
+  origins are drawn, so an origin beyond it is not shown (the value still reads *ambiguous*). A limit set on the leg comes first: with
   `LABEL_CROSS_CANDIDATES_PER_PAYLOAD` set, a value held very often counts toward that limit like any
   other and can cut the leg (marked incomplete). A candidate is a holding found: a value held at
   several places of one received leg is as many candidates, though it draws one edge.
 - **R3** A value with several origins carries the strongest of their levels and is marked
-  *ambiguous*; along one path the weakest step holds.
+  *ambiguous*; inside its conversation that holds whether or not the cap drew every origin. A
+  persistent entity that receives a capped value holds only the origins that were drawn, so a later
+  conversation it sends the value in reads the mark from those. Along one path the weakest step holds.
 - **R4** A value's record is the innermost object of a structured payload that holds the value as
   the whole of one member. A payload with no structure, or a value inside a longer string, has no
   record: its crossings are value-only at most.

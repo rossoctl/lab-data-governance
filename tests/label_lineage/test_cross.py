@@ -727,6 +727,18 @@ def test_several_crossed_origins_carry_the_strongest_level_and_are_ambiguous():
     ]
 
 
+@pytest.mark.parametrize("cap", [1, 2])
+def test_a_value_of_two_origins_is_ambiguous_whatever_the_cap_draws(cap):
+    """The SSN held alone from two conversations, both value-only, under one label: a cap of one draws the newer
+    origin only, and the value is still of two origins, at its crossing and on every later leg."""
+    held = (_holdings("T1", {"ssn": SSN}, ("SSN", SSN))
+            + _holdings("T0", {"ssn": SSN}, ("SSN", SSN), at=T0 + dt.timedelta(seconds=1)))
+    d = fold.derive(_second(held), find.exact, crossing=dataclasses.replace(ON, edges_per_value=cap))
+    assert sorted({(e.to_key, d.carried[e.key].ambiguous) for e in d.edges if e.key in d.carried}) == [
+        (("2", "response"), True), (("3", "request"), True)]
+    assert [m.value for m in d.capped] == ([SSN] if cap == 1 else [])
+
+
 USER = {**ENTITIES, "u": Entity("u", "user:alice", "user")}
 
 

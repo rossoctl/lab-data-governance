@@ -110,6 +110,7 @@ def derive(trace_input: TraceInput, finder: Finder,
     level_of: dict[tuple, str] = {}
     crossed_at: dict[tuple, dt.datetime] = {}     # occurrence key -> the latest crossing it rests on, in event time
     carried: dict[tuple, cross.Carried] = {}
+    several: set[tuple] = set()                   # occurrence keys resting on a crossing of several origins
     capped: list[cross.Capped] = []
     cuts: list[tuple[LegKey, str]] = []
     sends: list[tuple[str, LegKey, dt.datetime]] = []
@@ -146,7 +147,7 @@ def derive(trace_input: TraceInput, finder: Finder,
                                          [o for o, _ in found] + [c for c, x in zip(candidates, on) if x])
         levels.update((e.key, crossed[e.key]) for e in leg_edges if e.key in crossed)
         if known is not None:
-            carried.update(carry(leg_edges, crossed, level_of))
+            carried.update(carry(leg_edges, crossed, level_of, several))
             for e in leg_edges:
                 at = leg.occurred_at if e.key in crossed else crossed_at.get(e.came_from.key)
                 if at is not None:
@@ -187,7 +188,7 @@ def _structured(content: object) -> bool:
 
 
 def carry(edges: Sequence[Edge], crossed: Mapping[tuple, cross.Crossed],
-          level_of: dict[tuple, str]) -> dict[tuple, cross.Carried]:
+          level_of: dict[tuple, str], several: set[tuple]) -> dict[tuple, cross.Carried]:
     """How surely each value these *edges* (into one leg) reach is its unit's, and the
     edges whose value rests on a crossing (R3).
 
@@ -200,19 +201,24 @@ def carry(edges: Sequence[Edge], crossed: Mapping[tuple, cross.Crossed],
     -> level) is filled in for the legs after this one.
 
     Of the occurrences on one span that are not certain, the value carries the strongest
-    level, and is ambiguous when they are of more than one origin unit. Every edge into
-    such an occurrence maps to that."""
+    level, and is ambiguous when they are of more than one origin unit, or when one rests
+    on a crossing whose place and label were found from several, whether or not the cap
+    drew them all (*several*: occurrence keys, filled in for the legs after this one).
+    Every edge into such an occurrence maps to that."""
     for e in edges:
         if e.key in crossed:
             step = cross.step(crossed[e.key].level, crossed[e.key].holding)
         else:
             step = level_of.get(e.came_from.key, cross.CERTAIN)
+        if (crossed[e.key].several if e.key in crossed else e.came_from.key in several):
+            several.add(e.to.key)
         level_of[e.to.key] = cross.strongest((level_of.get(e.to.key, step), step))
     on_span: dict[tuple[int, int] | None, list[Occurrence]] = {}
     for o in {e.to.key: e.to for e in edges}.values():
         if level_of[o.key] != cross.CERTAIN:
             on_span.setdefault(o.span, []).append(o)
-    value = {span: cross.Carried(cross.strongest(level_of[o.key] for o in occs), len({o.unit.key for o in occs}) > 1)
+    value = {span: cross.Carried(cross.strongest(level_of[o.key] for o in occs),
+                                 len({o.unit.key for o in occs}) > 1 or any(o.key in several for o in occs))
              for span, occs in on_span.items()}
     return {e.key: value[e.to.span] for e in edges if level_of[e.to.key] != cross.CERTAIN}
 
