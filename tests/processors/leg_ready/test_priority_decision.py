@@ -631,6 +631,22 @@ def test_the_early_question_on_a_missing_interaction_asks_nothing(configured_db:
     assert make_early_block_observer(opa)(leg) is None and opa.calls == []
 
 
+def test_a_missing_interaction_stays_pending_on_the_early_path(configured_db: str, monkeypatch) -> None:
+    """No write from the early observer means "not blocked": the arm keeps the id of a missing interaction pending
+    until it expires and does not ask again, where the full computation is done with it."""
+    with psycopg.connect(configured_db) as conn:
+        conn.execute("INSERT INTO interaction_payloads (content_hash, content, byte_size) VALUES ('h-b', '{}'::jsonb, 2)")
+        conn.commit()
+    _insert_leg(configured_db, interaction_id=_B, leg_type="request", payload_hash="h-b", with_interaction=False)
+    _classify(configured_db, "h-b")
+    opa = _Opa("block")
+    arm = _early_arm(opa, monkeypatch)
+    arm.want(_B)
+    for _ in range(2):
+        assert arm.serve() == 0
+    assert _B in arm.pending and arm.asked_early == {_B: "h-b"} and opa.calls == []
+
+
 def test_an_early_block_leaves_the_recompute_queue_alone(configured_db: str, monkeypatch) -> None:
     _unready_prefix_then_ready_leg(configured_db)
     with psycopg.connect(configured_db) as conn:
