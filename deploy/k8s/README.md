@@ -179,8 +179,10 @@ See [ADR-0031](../../docs/adr/0031-non-reversible-namespace-lineage-activation.m
   image, `maxSurge:0`. Delivers each ready interaction leg and, per leg,
   recomputes the interaction's risk record: the OPA call happens outside any
   transaction, and the record write commits with the cursor advance (issue
-  #158). With OPA unreachable or answering unusably, the stream **holds**
-  (WARNING per wake) rather than skipping legs;
+  #158). When a policy answer the leg needs cannot be had (OPA unreachable or
+  answering unusably) and no answer in hand blocks, the stream **holds** (WARNING per
+  wake) rather than skipping legs; a block one tier of evidence already
+  answered is written although another tier cannot be asked;
   `RISK_ENGINE_OBSERVER=off` runs the bare consumer without OPA.
   `RISK_INTERNAL_URL_WHITELIST_PATTERNS` is load-bearing (see the manifest).
   `RISK_INHERITED_LABELS` (default `off`): `on` hands each flow the labels that
