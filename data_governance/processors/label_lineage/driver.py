@@ -277,10 +277,13 @@ def derive_and_persist(tx: db.Transaction, trace_id: str, config: Config,
     (:func:`.store.affected`): queued now, or added to *corrections* for the caller to
     queue at the end of its transaction. The correction runs whatever the switch says: a
     derivation with it off deletes the trace's occurrences, and what rested on them is
-    queued too. With the switch always off that is a read of an empty table and two
-    deletes per derivation."""
+    queued too. With the switch always off that is one read of ``label_occurrences``,
+    which finds nothing, and two deletes per derivation (of the rows whose interaction
+    moved to another trace, and of the trace's ``label_sends``)."""
 
-    def correct(before: set[tuple]) -> None:
+    def correct(before: set[tuple], held: tuple = ()) -> None:
+        if not before and not held:         # nothing was held and nothing is: nothing changed
+            return
         traces = store.affected(tx, trace_id, before)
         if corrections is None:
             store.queue(tx, traces)
@@ -299,9 +302,10 @@ def derive_and_persist(tx: db.Transaction, trace_id: str, config: Config,
         tx.execute("SELECT pg_notify(%s, '')", (NOTIFY_CHANNEL,))
         return set()
     derivation = fold.derive(trace, config.finder, config.scopes, config.crossing)
-    before |= store.taken_over(tx, derivation)
+    if before or derivation.holdings:
+        before |= store.taken_over(tx, derivation)
     changed = store.write(tx, derivation, config.matcher)
-    correct(before)
+    correct(before, derivation.holdings)
     # The rows just written are what leg-ready's readiness waits for with the risk
     # flag on: wake it at commit instead of leaving it to its poll backstop.
     tx.execute("SELECT pg_notify(%s, '')", (NOTIFY_CHANNEL,))

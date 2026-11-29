@@ -1651,3 +1651,51 @@ def test_a_cursor_row_written_while_the_lock_is_held_exits_5_naming_the_row(conf
     err = capsys.readouterr().err
     assert "cursor row in processor_state was written by another worker or by hand" in err
     assert "lock lost" not in err
+
+
+def _statements(monkeypatch) -> list[str]:
+    """What a transaction sends to ``label_occurrences`` and ``label_sends``, by kind (an upsert with its rows)."""
+    seen: list[str] = []
+    kinds = (("o USING interactions", "delete departed"), ("WHERE occurrence_id = ANY", "read taken over"),
+             ("SELECT holder_entity_id", "read"), ("INSERT INTO", "upsert"), ("DELETE", "delete"),
+             ("SELECT DISTINCT s.trace_id", "read affected"))
+    for name in ("execute", "execute_many", "fetch_one", "fetch_all"):
+        real = getattr(db.Transaction, name)
+
+        def spy(self, sql, params=None, _real=real, _name=name):
+            table = next((t for t in ("label_occurrences", "label_sends") if t in sql), None)
+            if table is not None:
+                kind = next((k for marker, k in kinds if marker in sql), "load")
+                if _name == "execute_many":
+                    params = list(params)
+                    kind += f" {len(params)}"
+                seen.append(f"{table}: {kind}")
+            return _real(self, sql, params)
+        monkeypatch.setattr(db.Transaction, name, spy)
+    return seen
+
+
+@pytest.mark.parametrize("held", ["never", "before", "now"])
+def test_what_a_derivation_sends_to_the_occurrences_and_the_sends(configured_db: str, monkeypatch, held: str) -> None:
+    """T1 derived again with the switch off, never on (nothing held, before or now): one read of the trace's
+    occurrences and the two deletes the correction adds. With rows from an earlier switch-on, and with the switch
+    on, the read of rows taken over and the read again after the write as well."""
+    from tests.label_lineage.test_cross import _first, _second
+    _seed_input(configured_db, _first())
+    _seed_input(configured_db, _second())
+    driver.drain(0, OFF if held == "never" else _crossed())
+    config = _crossed() if held == "now" else OFF
+    seen = _statements(monkeypatch)
+    with db.transaction() as tx:
+        driver.derive_and_persist(tx, "T1", config)
+    loads = ["label_occurrences: load"] * (held == "now")
+    upserts = 2 if held == "now" else 0
+    assert seen == ["label_occurrences: read", "label_occurrences: delete departed", *loads,
+                    *(["label_occurrences: read taken over"] if held != "never" else []),
+                    f"label_occurrences: upsert {upserts}", "label_occurrences: delete",
+                    f"label_sends: upsert {1 if held == 'now' else 0}", "label_sends: delete",
+                    *(["label_occurrences: read"] if held != "never" else []),
+                    *(["label_sends: read affected"] if held == "before" else [])]
+    assert _q(configured_db, "SELECT count(*) FROM label_occurrences") == [(upserts,)]
+    queued = [r[0] for r in _q(configured_db, "SELECT trace_id FROM label_lineage_dirty_traces")]
+    assert queued == (["T2"] if held == "before" else [])
