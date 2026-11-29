@@ -1374,6 +1374,63 @@ def test_a_lock_lost_during_a_stale_derivation_commits_no_further_one(configured
         ("T1", "another"), ("T2", "exact")]
 
 
+def _checked(monkeypatch, guard=None) -> tuple[list[str], object]:
+    """The order of lock checks and derivations, and a guard that records itself (then runs *guard*)."""
+    events: list[str] = []
+    real = driver.derive_and_persist
+    monkeypatch.setattr(driver, "derive_and_persist",
+                        lambda tx, *args: events.append("derive") or real(tx, *args))
+
+    def check() -> None:
+        events.append("guard")
+        if guard is not None:
+            guard()
+    return events, check
+
+
+@pytest.mark.parametrize("arm", ["cursor", "correction", "stale"])
+def test_the_lock_is_checked_before_every_derivation(configured_db: str, monkeypatch, arm: str) -> None:
+    """Two conversations derived by each arm, the cursor arm's in one run: a check right before each."""
+    from tests.label_lineage.test_cross import _first, _second
+    _seed_input(configured_db, _first())
+    _seed_input(configured_db, _second())
+    cursor, config = 0, OFF
+    if arm != "cursor":
+        cursor = driver.drain(0, OFF)
+    if arm == "correction":
+        with psycopg.connect(configured_db) as conn:
+            conn.execute("SELECT dg_queue_label_trace('T1')")
+            conn.execute("SELECT dg_queue_label_trace('T2')")
+    if arm == "stale":
+        config = driver.Config(find.exact, "another")
+    events, check = _checked(monkeypatch)
+    driver.drain(cursor, config, guard=check)
+    assert events.count("derive") == 2
+    assert [i for i, e in enumerate(events) if e == "derive" and events[i - 1] != "guard"] == []
+
+
+def test_a_check_that_fails_inside_a_cursor_run_rolls_the_run_back_whole(configured_db: str, monkeypatch) -> None:
+    """The lock is found lost before the run's second derivation: the first one's rows, the cursor's move and the
+    queue's acknowledgement go with the transaction."""
+    from tests.label_lineage.test_cross import _first, _second
+    _seed_input(configured_db, _first())
+    _seed_input(configured_db, _second())
+    with psycopg.connect(configured_db) as conn:
+        conn.execute("SELECT dg_queue_label_trace('T1')")
+
+    def lost() -> None:
+        if events.count("derive") == 1:
+            raise db.LockLost("session lock connection lost")
+
+    events, check = _checked(monkeypatch, lost)
+    with pytest.raises(db.LockLost):
+        driver.drain(0, OFF, guard=check)
+    assert events == ["guard", "guard", "derive", "guard"]
+    assert _cursor_row(configured_db) == 0
+    assert _q(configured_db, "SELECT count(*) FROM leg_inherited_labels") == [(0,)]
+    assert _q(configured_db, "SELECT trace_id FROM label_lineage_dirty_traces") == [("T1",)]
+
+
 def test_a_worker_that_lost_the_lock_cannot_commit_a_derivation_beside_its_replacement(
         configured_db: str, monkeypatch) -> None:
     """A correction makes v the callee in T2 and queues it. The old worker derives T2 again and reads no priors (T1

@@ -349,6 +349,8 @@ def _drain_ready(spec: _driver.StreamSpec[ReadyLeg], cursor: int, config: Config
             # depends on is queued by that derivation and derived again (the correction).
             corrections: set[str] = set()
             for trace_id in traces:
+                if guard is not None:
+                    guard()                  # raising here rolls the whole run back
                 derive_and_persist(tx, trace_id, config, corrections)
             store.queue(tx, corrections)     # sorted, at the end: queue rows in one order
         _ack_dirty(queued)
@@ -461,8 +463,9 @@ def drain(cursor: int, config: Config | None = None, guard: Callable[[], None] |
     """One wake: the cursor arm, correction replay, then the stale arm.
     Returns the new cursor.
 
-    *guard*, when given, runs before each cursor batch and before every other
-    derivation, and ends the drain by raising. It runs on another connection, so it
+    *guard*, when given, runs before each cursor batch and before every derivation
+    (inside a cursor run's transaction too, which a raise rolls back whole), and
+    ends the drain by raising. It runs on another connection, so it
     cannot fence a write: each derivation's transaction, once it holds its trace locks
     and before it reads or writes anything, restamps the cursor row from the seq
     *cursor* and the stamp read before the derivation
