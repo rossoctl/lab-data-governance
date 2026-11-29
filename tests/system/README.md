@@ -71,20 +71,27 @@ The keys of a case across conversations (`cases.py` shows each; R1–R10 are the
 - **`expect.marks`**: at a leg, `capped 4` (a value whose edges were capped, and how many other conversations hold it) or `incomplete payload_bytes`
   (a limit that cut the result), read from `label_crossings` (its count, or its `cut`). Every mark drawn
   must be stated.
-- **`steps`**: `send: 17-32` (legs, a range in its own direction: `32-1` is reversed), `drain` (every
+- **`steps`**, a list of five kinds: `send: 17-32` (legs: indices and ranges, `17-32, 40`, a range in its own
+  direction, `32-1` reversed, stepping over an invisible hop), `drain` (every
   drain on from where it stopped), `derive: 2` (the conversation queued again through the production
   correction queue, `dg_queue_label_trace`), `reclassify: {7: [s1]}`, `cross: 'on'` (the cross-conversation
   switch for the drains after it, as a restart would set it, in the off and cross runs; the conv run is the
   switch off and keeps it off). By default: send every leg in line order, then drain.
-- **`scopes`** (`{V2: call}`): a memory scope declared per party, applied through the production
+- **`scopes`** (`{V2: call}`): a memory scope (`call`, `conversation` or `persistent`) declared per party on
+  the line, applied through the production
   declaration: `LABEL_MEMORY_SCOPES` (a JSON object, `{"<natural_key>": "<scope>"}`), set for the label-lineage processor's
   `driver.configured()`, each party named by the natural key the derivation gives it
   (`Renderer.natural_key`: `agent:lab/a`, `tool:lab/t2`, `service:api.v2.partner.example:8000`,
   `llm:host.containers.internal:11434/qwen2.5:7b`). A declared party whose key is no derived entity is red.
   Every run sets the variable, `{}` for a case without `scopes`, so the shell's own value never leaks in.
-- **`config`** (`{payload_bytes: 16}`): a limit, applied through the production configuration
-  (`LABEL_CROSS_PAYLOAD_BYTES` and its two siblings, `engine.LIMIT_ENV`); every run sets all three, empty
-  for none.
+- **`config`** (`{payload_bytes: 16}`): one of four keys, each a count of at least 1: the three limits
+  `holdings_per_entity`, `payload_bytes` and `candidates_per_payload`, and `edges_per_value`, the cap on the
+  edges one value draws at one payload (K20b), applied through the production configuration
+  (`engine.LIMIT_ENV`: `LABEL_CROSS_HOLDINGS_PER_ENTITY`, `LABEL_CROSS_PAYLOAD_BYTES`,
+  `LABEL_CROSS_CANDIDATES_PER_PAYLOAD`, `LABEL_CROSS_EDGES_PER_VALUE`); every run sets all four, empty for a
+  key the case does not set (no limit, and the default cap of 30). Every run also sets the two switches of its
+  mode (`RISK_INHERITED_LABELS`, `LABEL_CROSS_CONVERSATION`), `LABEL_MEMORY_SCOPES` and `LABEL_MATCHER=exact`
+  (the exact finder).
 - **`reclassify: {7: [s1]}`**: ADR-0024's runbook — every classification truncated, the classification
   cursor reset, the next drain classifying again with the model's findings on those units at those legs
   taken away. The runbook re-derives nothing by itself; a `derive` step queues the conversation. The
@@ -151,7 +158,7 @@ the report says "authored" on the case. Every run checks that record against the
 fails until it is recalibrated. Decided 2026-11-09: the real model labels an SSN or a date by value
 under any key (the calibration shows it often labels the
 MRN too), so a wire-level classifier alone already blocks them; label lineage's claim does not depend
-on where one model happens to miss. The real-model cases (C1, C2, K0) keep the plumbing honest.
+on where one model happens to miss. The real-model cases (C1, C2, K0, K29) keep the plumbing honest.
 
 ## The cases
 
@@ -164,7 +171,8 @@ callers of one tool in flight, and the same with one value in both calls (`T1(A1
 request belongs to). K8–K30 are the cases across conversations, most of them K0's
 conversations or more of them: the rule, the level on its way, a value held from many conversations, scope, limits, order and
 correction, switches and tiers. Each case's `notes` says what it proves and, for a case that draws no
-crossing, which deliberate break turns it red; the `cell` groups them.
+crossing, which deliberate break turns it red; the `cell` groups them. 47 cases in all: 6 C, 8 K0–K7, 3 P
+and 30 from K8 to K30 (K11a–c, K20b, K22a–c, K23a–c and K28c beside the numbered ones).
 
 ## The grid
 
@@ -198,8 +206,9 @@ model labelled, so the verdict rests on the request alone.
   end of its stream, as leg-ready does while OPA is down, or left work in its queue:
   `incomplete run: leg_ready stopped at cursor 8 of 16`), when the rows cannot be read (a leg not derived, an
   edge with an end on no line leg, an edge carrying a type its unit does not list or evidence that is not a
-  whole match of its value, no risk record or disagreeing ones at the flagged leg, a labelled response in the
-  flagged exchange), when an edge is drawn by two rows of one label type, origin and place in the receiving
+  whole match of its value, no risk record evidencing the flagged leg, a version without its tier row, a mark
+  on no line leg, an occurrence registered twice, a declared scope that reaches no derived entity, a labelled
+  response in the flagged exchange), when an edge is drawn by two rows of one label type, origin and place in the receiving
   payload (the edge set would hide it), when the classifier premise is broken in any run, or when the `conv`
   run drew other edges than `expect.edges`, a mark or a crossed label, or the `off` run other edges, evidence
   or marks than the `cross` run.
@@ -217,6 +226,6 @@ model labelled, so the verdict rests on the request alone.
 | `report.py` | judge a case; write `cases/<id>/result.md` |
 | `rules.py` | the suite's one rule, T-SENS |
 | `trunk_cases.py` | writes every `case.yaml` (the files are the record) |
-| `conftest.py`, `test_cases.py` | the containers and OPA per session; one test per case; a run leg-ready did not finish is red |
+| `conftest.py`, `test_cases.py` | the containers and OPA per session; one test per case; four on the engine: a run leg-ready did not finish is red (C1, C4), label-only recompute requests are work only with inherited labels on, two copies of one origin in a payload are two edge rows |
 | `test_judge.py` | the judge, the loader and the renderer, without containers: every refusal and every branch; every shipped case against its calibration (held ones too) |
 | `cases/<id>/` | `case.yaml`, `findings.json`, `result.md` (generated) |
