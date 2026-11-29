@@ -50,13 +50,14 @@ computation of a leg asks the policy for the full evidence when the evidence cha
 input differs from the full evidence's and from the tier below it every time: with inherited labels off one round
 trip, none for a leg re-delivered with unchanged evidence; with `RISK_INHERITED_LABELS=on` up to two, one on such a
 leg; with the cross switch on too up to three, two on such a leg. A priority decision waits for each of those round
-trips before its record is written. A version
-stricter than the latest earlier one that evidenced the same legs is a late finding (`late` on its row, leg-ready's
-`late_findings_total`); it does not reach back. What is built is the tiers at the level of the decision record. What
-is not: an answer before label lineage is ready. A record is still written only once its leg is ready with all the
-evidence leg-ready waits for, so the service answers as before, a decided record at once and `pending` at `wait_ms`;
-it never answers early at a lower tier, and nothing changes in what the gate receives at its limit. An allow on
-incomplete evidence at the limit, marked with the tier reached, is not built.
+trips before its record is written. A version stricter than the latest earlier one that evidenced the same legs is a
+late finding (`late` on its row, leg-ready's `late_findings_total`); it does not reach back. Both are stored in
+`interaction_risk_tiers`: this route is the only one that serves `tier`, and no API serves `late` (the `/risk/*` API
+and the UI show neither). What is built is the tiers at the level of the decision record. What is not: an answer
+before label lineage is ready. A record is still written only once its leg is ready with all the evidence leg-ready
+waits for, so the service answers as before, a decided record at once and `pending` at `wait_ms`; it never answers
+early at a lower tier, and nothing changes in what the gate receives at its limit. An allow on incomplete evidence at
+the limit, marked with the tier reached, is not built.
 
 **What the gate does with `unjudged`.** It refuses the answer unless its verdict is one it denies anyway, with one
 exception: with `capture_io` off it lets a `body_not_captured` body through, because whoever turned capture off gave up

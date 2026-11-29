@@ -145,7 +145,10 @@ flowchart TB
 7. **Serving.** `risk/api/risk_routes.py`, `alert_routes.py`, `rules_routes.py`,
    and `metrics_routes.py` expose the records, the alerts, the rule catalog, and
    dashboard aggregates; the Risk UI (`ui/src/pages/risk/`) consumes all but
-   the alerts (its Alerts card still reads `/risk/traces`).
+   the alerts (its Alerts card still reads `/risk/traces`). A version's tier
+   and `late` (`interaction_risk_tiers`) are not on these routes: the verdict
+   route alone serves the tier, and no API serves `late`, which leg-ready
+   counts in `late_findings_total` (`docs/verdict-service.md`).
 
 For a worked end-to-end reproduction against a live cluster and a real
 upstream app, see
