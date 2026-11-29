@@ -160,7 +160,7 @@ spec:
             - name: LEG_READY_PRIORITY_DECISION
               value: "on"
             # Early block: a waited request that is classified, while label
-            # lineage has not derived it, is asked on the classification alone
+            # lineage is not ready for it, is asked on the classification alone
             # and a block is released at once; an allow still waits. Only
             # reachable with RISK_INHERITED_LABELS=on. "off" waits for full
             # readiness (docs/verdict-service.md).

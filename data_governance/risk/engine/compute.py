@@ -501,7 +501,8 @@ def prepare_early_block(interaction_id: str, *, opa_client: OpaClient) -> Record
     The evidence that is final is tier 0, the classification: a payload is classified
     once. Label rows that exist before label lineage is ready can still be corrected,
     so nothing inherited reaches the policy or the record (the evidence is gathered
-    as ever; what is inherited in it is left out). A block on it stands whatever the later tiers find
+    as ever; what is inherited in it is left out). A response leg that exists already
+    (the gate gave up at its limit) is evidenced as it stands, classified or pending. A block on it stands whatever the later tiers find
     (:func:`utils.strictest`); any other decision could still be made stricter, so it
     is not written and the gate is not answered.
 

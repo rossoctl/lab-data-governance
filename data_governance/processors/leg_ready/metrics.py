@@ -11,7 +11,7 @@ created at import time, served by the consumer's :class:`MetricsServer` on port
 interactions processor's 9091, the classification processor's 9092, and the
 entity-ready processor's 9093 so a co-located deployment doesn't collide.
 
-Two counters:
+Three counters:
 
 - ``legs_observed_total`` (issue #123) — one increment per ready **Interaction leg** the drain
   loop delivers to the downstream governance consumer. This is the delivery signal
@@ -24,7 +24,7 @@ Two counters:
   are the count of record; this is its live signal.
 - ``early_blocks_total`` — one increment per risk record written as an early block: a
   block released to a waiting gate on the classification alone, before label lineage
-  derived the leg. Counted in the write, like ``late_findings_total``.
+  was ready for the leg. Counted in the write, like ``late_findings_total``.
 """
 
 from __future__ import annotations
@@ -61,7 +61,7 @@ def _make_metrics(registry: prom.CollectorRegistry) -> tuple[prom.Counter, prom.
     early_blocks_total = prom.Counter(
         "early_blocks_total",
         "Risk records written as an early block: released to a waiting gate on the "
-        "classification alone, before label lineage derived the leg",
+        "classification alone, before label lineage was ready for the leg",
         registry=registry,
     )
     return legs_observed_total, late_findings_total, early_blocks_total

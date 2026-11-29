@@ -386,7 +386,8 @@ out as it was and no risk recompute request is written). While that queue
 drains, a new leg waits for the batch of up to 500 re-derivations in
 progress, seconds at that rate; with `RISK_INHERITED_LABELS=on` leg-ready
 waits for that leg, so a verdict asked meanwhile can answer `pending` at its
-`wait_ms` and the gate's `fallback` decides.
+`wait_ms` and the gate's `fallback` decides; a request the classifier alone
+blocks is still answered at once (the early block, `docs/verdict-service.md`).
 
 ## Wire the rossoctl collector to our receiver
 

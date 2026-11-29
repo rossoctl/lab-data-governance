@@ -1085,7 +1085,7 @@ written once its leg is ready, with all the evidence leg-ready waits for, except
 A block released to a waiting gate before label lineage is ready. A decision is
 released when it is a block, or when the evidence is complete: leg-ready's priority
 decision arm asks the policy once on the classification alone when a waited request
-is classified and label lineage has not derived it, and writes the record, at tier
+is classified and label lineage is not ready for it, and writes the record, at tier
 0, only when the answer is a block and no record evidences those legs yet. It is
 only ever the first answer for its legs; the full computation follows as ever
 and writes a new version when the labels change the record. Behind

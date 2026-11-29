@@ -57,12 +57,12 @@ and the UI show neither).
 
 **The early block.** A decision is released when it is a block, or when the evidence is complete. With
 `RISK_INHERITED_LABELS=on` a request leg is ready only once label lineage has derived it, and a request the classifier
-alone would block used to wait for that. Now, when a waited request is classified and label lineage has not derived
-it, leg-ready's priority decision arm asks the policy once on the classification alone. A block is written at once,
-at tier 0, and the service answers it `decided` like any record; no later tier relaxes a block. Any other answer is
+alone would block used to wait for that. Now, when a waited request is classified and label lineage is not ready
+for it (not derived yet, or a correction pending), leg-ready's priority decision arm asks the policy once on the classification alone. A block is written at once,
+at tier 0, and the service answers from it like any record; no later tier relaxes a block. Any other answer is
 not written and the exchange waits for the full computation as before. The early record is only ever the first for
 its legs: it is not written when one exists. The full computation follows when label lineage is ready and writes a
-new version if the labels change the record (its rules or its summary); until then the latest record of that
+new version if the labels change the record; until then the latest record of that
 exchange, in the console and in the trace's record too, carries the classification alone. `LEG_READY_EARLY_BLOCK=off`
 on leg-ready restores the wait; leg-ready counts `early_blocks_total`. The service itself is unchanged: it reads
 records and never calls the policy. What is not built: an allow on incomplete evidence at the gate's limit, marked
@@ -125,7 +125,8 @@ Three things keep the answer inside the time the gate holds the request:
   pass, while someone still waits on it.
 - **Priority decision** (`VERDICT_PRIORITY_DECISION` here, `LEG_READY_PRIORITY_DECISION` on leg-ready). The service names
   the waited interaction on `dg_priority_decision`, and leg-ready computes it as soon as its request leg is ready, out
-  of `seq` order, in a turn shared with the cursor arm. A lost notify costs only latency; the cursor arm still reaches
+  of `seq` order, in a turn shared with the cursor arm; a request that is classified while label lineage is not ready
+  is asked the early question first (the early block, above). A lost notify costs only latency; the cursor arm still reaches
   the leg.
 
 The sidecar must export its request span well inside `wait_ms`, which is lineage's `export_delay_ms`: the service can

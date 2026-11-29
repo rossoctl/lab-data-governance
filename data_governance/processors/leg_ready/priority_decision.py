@@ -14,7 +14,8 @@ stays the only OPA client and the only risk writer.
   record differs from the latest (FR-DAS-014), under the per-interaction
   advisory lock, and reuses the cached decision when the evidence is unchanged;
   the cursor arm reaching the same leg later computes the same record and writes
-  nothing. Both arms take a turn of :data:`.driver.TURNS`, a priority decision first, so
+  nothing (after an early block, below, it writes the version the labels change).
+  Both arms take a turn of :data:`.driver.TURNS`, a priority decision first, so
   the process stays one serial writer.
 - **Fenced on the cursor row.** Every leg-ready write stamps the
   ``processor_state`` row (``updated_at``), whether or not it moves the cursor.
@@ -26,12 +27,13 @@ stays the only OPA client and the only risk writer.
   that comes first (:class:`~data_governance.db.LockLost`).
 - **Latency only.** A lost notify, a listener that is down, a named id that
   expires: the cursor arm still delivers the leg in order. Nothing here moves the
-  cursor or claims anything durable.
+  cursor or claims anything durable. The one thing a notify can add to the records
+  is an early block: a version on the classification alone, before the full one.
 
 **The early block** (``LEG_READY_EARLY_BLOCK``, with inherited labels on). A
 decision is released when it is a block, or when the evidence is complete. A named
-id whose request leg is classified while label lineage has not derived it is asked
-once on the classification alone (the *early* observer,
+id whose request leg is classified while label lineage is not ready for it (not
+derived yet, or a correction pending) is asked once on the classification alone (the *early* observer,
 :func:`~data_governance.risk.engine.compute.prepare_early_block`): a block is written
 and the id is done, since no later tier relaxes it; anything else writes nothing and
 the id stays pending for the full computation. The choice between the early question
@@ -114,8 +116,8 @@ class PriorityDecisionArm:
         self.pending: OrderedDict[str, float] = OrderedDict()
         #: pending interaction id -> the request payload the early question was asked on
         #: and did not block. Lives and dies with the pending entry. Keyed by the request
-        #: payload alone: the gate holds the request, so while it waits there is no
-        #: response whose classification could change the answer.
+        #: payload alone: the gate holds the request while it waits. A response that
+        #: arrives after the gate gave up at its limit does not ask again.
         self.asked_early: dict[str, str | None] = {}
 
     def _drop(self, interaction_id: str) -> None:
@@ -143,8 +145,8 @@ class PriorityDecisionArm:
             self._drop(next(iter(self.pending)))
 
     def serve(self, now: float | None = None) -> int:
-        """Compute every pending interaction whose request leg is ready; drop the
-        expired ones. Returns how many were computed. Stops the pass at an
+        """Compute every pending interaction whose request leg is ready, ask the early
+        question of one that is classified and not asked yet; drop the expired ones. Returns how many were computed. Stops the pass at an
         observer deferral (OPA unreachable): the ids stay pending. Any other fault
         keeps its one id pending until its TTL and the pass goes on; only a lost
         lock ends it."""
