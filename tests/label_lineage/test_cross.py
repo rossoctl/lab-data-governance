@@ -352,6 +352,25 @@ def test_a_value_cut_at_the_byte_limit_keeps_the_whole_text_s_boundaries():
     assert _cut(held, content, crossing=limited) == ([], [], ["payload_bytes"])
 
 
+def test_the_byte_limit_counts_bytes_not_characters():
+    """A text-type anchor after three two-byte letters: a limit at the value's last byte finds it, one byte short
+    of it or inside its first letter finds nothing."""
+    pid = "ÄB12345X"
+    held = _holdings("T1", f"pid {pid}", ("PID", pid))
+    text = f"ééé {pid} tail"
+    start, end = len("ééé ".encode()), len(f"ééé {pid}".encode())
+    for limit, found in ((end, [(pid, cross.VALUE_ONLY, "T1")]), (end - 1, []), (start + 1, [])):
+        assert _cut(held, text, crossing=dataclasses.replace(ON, payload_bytes=limit)) == (found, [], ["payload_bytes"])
+
+
+def test_a_text_value_cut_at_the_byte_limit_keeps_the_whole_text_s_boundaries():
+    """A limit that ends after ``AB12345`` inside ``AB123456`` does not make the prefix a whole value."""
+    held = _holdings("T1", "pid AB12345", ("PID", "AB12345"))
+    limited = dataclasses.replace(ON, payload_bytes=len("id AB12345"))
+    assert _cut(held, "id AB123456 x", crossing=limited) == ([], [], ["payload_bytes"])
+    assert _cut(held, "id AB12345 x", crossing=limited) == ([("AB12345", cross.VALUE_ONLY, "T1")], [], ["payload_bytes"])
+
+
 def test_over_the_candidates_limit_nothing_is_asserted():
     held = (_holdings("T1", {"ssn": SSN}, ("SSN", SSN))
             + _holdings("T2", {"ssn": SSN}, ("SSN", SSN), at=T0 + dt.timedelta(minutes=1)))
@@ -890,6 +909,22 @@ def test_a_holding_fed_by_two_crossings_begins_at_the_later():
     d = fold.derive(dataclasses.replace(t, legs=legs, priors=tuple(priors)), find.exact, crossing=ON)
     assert sorted(e.came_from.at.interaction_id for e in d.edges if e.to.at.interaction_id == "a2") == ["a1", "a1b"]
     assert [(h.occurrence.at.interaction_id, h.valid_from) for h in d.holdings] == [("a2", s(25))]
+
+
+@pytest.mark.parametrize("retention, held", [(14, []), (15, []), (16, [(25, 26)])])
+def test_a_crossed_value_whose_interval_its_crossing_leaves_empty_is_not_held(retention, held):
+    """V answers a at 25 s by a crossing; a sends the value back to V, clocked 10 s. The holding begins at the
+    crossing, 25 s, and ends one retention after 10 s: with 15 s or less that leaves no interval, and nothing is
+    held."""
+    s = lambda n: T0 + dt.timedelta(seconds=n)
+    t = _trace("A", [("a1", "request", "v", "a", {"subject": SSN}, []), ("a2", "request", "a", "v", {"subject": SSN}, [])],
+               T0)
+    legs = [dataclasses.replace(x, occurred_at=s(25 if x.interaction_id == "a1" else 10),
+                                parent_interaction_id="a1" if x.interaction_id == "a2" else None) for x in t.legs]
+    priors = _holdings("B", {"ssn": SSN}, ("SSN", SSN), at=T0)
+    d = fold.derive(dataclasses.replace(t, legs=legs, priors=tuple(priors)), find.exact,
+                    crossing=dataclasses.replace(ON, retention=dt.timedelta(seconds=retention)))
+    assert [((h.valid_from - T0).seconds, (h.valid_to - T0).seconds) for h in d.holdings] == held
 
 
 def test_the_latest_leg_time_is_what_the_receiver_reads_from_the_largest_wire_time():
