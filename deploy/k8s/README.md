@@ -379,7 +379,14 @@ kubectl -n data-governance scale deployment/data-governance-label-lineage --repl
 kubectl -n data-governance scale deployment/data-governance-label-lineage --replicas=1
 ```
 
-With the switch off nothing is needed.
+With the switch off no window is needed. Whatever the switch, the upgrade
+queues every stored conversation and label lineage derives each once more
+(about 27 ms each on the test fixtures; with the switch off every row comes
+out as it was and no risk recompute request is written). While that queue
+drains, a new leg waits for the batch of up to 500 re-derivations in
+progress, seconds at that rate; with `RISK_INHERITED_LABELS=on` leg-ready
+waits for that leg, so a verdict asked meanwhile can answer `pending` at its
+`wait_ms` and the gate's `fallback` decides.
 
 ## Wire the rossoctl collector to our receiver
 

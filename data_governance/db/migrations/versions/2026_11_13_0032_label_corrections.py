@@ -1,8 +1,9 @@
 """Label lineage across conversations: what a correction reads, and the cut a limit
 leaves.
 
-One table beside those of 0031 and one column on them; the label-lineage tables of
-0024 are not altered.
+One table beside those of 0031; on them, two columns of ``label_occurrences`` renamed,
+and on ``label_crossings`` one column and one CHECK added and two NOT NULLs dropped. The
+label-lineage tables of 0024 are not altered.
 
 ``label_sends`` — one row per payload-bearing leg a persistent entity sent with an
 event time, written with the derivation of its conversation and replaced like the
@@ -32,11 +33,22 @@ A rename only: the CHECKs and the indexes of 0031 follow their columns. Since 00
 edges were cut to the surest and then the newest), no longer a common value: the row's shape is unchanged.
 
 The upgrade queues every conversation that has legs or that label lineage has derived
-(the set 0028 queued), so the new code derives each again: that writes its sends and
-replaces the rows 0031's rule wrote. The cost: after the upgrade every conversation is
-derived once more. A label-lineage image from before 0032 does not know the two new column
-names: with the cross switch on, its derivations fail until its pod is replaced
-(nothing is lost: each rolls back and the new image derives it).
+(the set 0028 queued), whatever the cross switch was, and label lineage's correction arm
+derives each again. With the switch on that writes its sends, replaces the rows 0031's
+rule wrote, and writes a risk recompute request for a leg whose inherited labels change;
+with it off every row comes out as it was (the status row's ``derived_at`` moves) and no
+request is written, so no policy call follows (1000 conversations: 11.4 s, 35,012
+statements). The cost is one more derivation of every conversation (about 27 ms each on
+the test fixtures). Each wake runs the cursor arm before a correction batch of up to 500
+derivations, so a leg that arrives while the queue drains waits for the batch in progress
+(4.0 s measured with derivations of about 10 ms); with ``RISK_INHERITED_LABELS=on`` leg-ready
+waits for that leg's derivation, which can take longer than the verdict service waits
+(``wait_ms``, at most 3 s). A label-lineage image from before 0032 still running drains
+the queue too: with the switch off its rows are this code's, so the entries it
+acknowledges itself are derived as this code would; with it on it does not know the two
+new column names and fails on the first derivation that reads or writes what a persistent
+entity holds, until its pod is replaced (nothing is lost: the derivation rolls back, its
+entry stays queued, and the new image derives it).
 
 Revision ID: 0032_label_corrections
 Revises: 0031_label_crossings
