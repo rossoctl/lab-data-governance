@@ -1,8 +1,8 @@
 """Prometheus metrics for the P-leg-ready consumer (issue #123, ADR-0027).
 
-The observability surface is two counters, registry-isolated per test
+The observability surface is three counters, registry-isolated per test
 (``make_registry``, mirroring the sibling consumers' metrics tests); this module pins
-the first, ``tests/risk/engine/test_tiers.py`` the second:
+the first, ``tests/risk/engine/test_tiers.py`` the other two:
 
 - ``legs_observed_total`` — one increment per ready **Interaction leg** the drain
   loop delivers to the downstream governance consumer. A second, independent check

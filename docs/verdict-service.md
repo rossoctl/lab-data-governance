@@ -76,7 +76,7 @@ on:
 
 1. The early block writes version 1 at tier 0.
 2. Label lineage becomes ready, the labels change the record, and the full computation asks the policy again.
-3. Its calls for tier 0 and tier 1 time out; the full evidence blocks.
+3. Its call for tier 0 times out, so tier 1 is not asked; the full evidence blocks.
 4. Version 2 is written at tier 2 (the rule above for a tier that cannot be asked), and this route then serves
    tier 2 for a block the classification alone gives.
 

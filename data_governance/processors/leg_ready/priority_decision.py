@@ -27,8 +27,9 @@ stays the only OPA client and the only risk writer.
   that comes first (:class:`~data_governance.db.LockLost`).
 - **Latency only.** A lost notify, a listener that is down, a named id that
   expires: the cursor arm still delivers the leg in order. Nothing here moves the
-  cursor or claims anything durable. The one thing a notify can add to the records
-  is an early block: a version on the classification alone, before the full one.
+  cursor or claims anything durable. What a notify can add to the records is an
+  earlier version: an early block, or the record of the legs that are there when
+  the id is served (the cursor arm then writes the version with the rest).
 
 **The early block** (``LEG_READY_EARLY_BLOCK``, with inherited labels on). A
 decision is released when it is a block, or when the evidence is complete. A named
