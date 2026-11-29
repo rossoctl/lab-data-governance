@@ -35,8 +35,10 @@ GitHub clones only, and `run-all.sh` runs the whole experiment and checks each s
 
 **The tier.** Leg-ready asks the policy per tier of evidence on one snapshot (classification; with
 `RISK_INHERITED_LABELS=on` the labels known inside the conversation; with `LABEL_CROSS_CONVERSATION=on` too the
-crossed labels), keeps the strictest decision, and records the tier that decided it: the first tier that blocks, else
-the highest asked (`interaction_risk_tiers`, one row per record version, `0` with inherited labels off). When a lower
+crossed labels), keeps the strictest decision on the catalog's enforcement order (among equals the highest tier's; an
+enforcement type the order does not rank, or none, ranks with `allow`, so a lower tier's `allow` never replaces the
+full evidence's answer, and a lower tier's `block` or `redact` does), and records the tier that decided it: the first
+tier that blocks, else the highest asked (`interaction_risk_tiers`, one row per record version, `0` with inherited labels off). When a lower
 tier cannot be asked, a block already answered stands, at the first tier that blocked; if only the full evidence's
 answer blocks, the record says the first tier past the failure that has the full evidence (the highest, unless
 nothing crossed into the leg), and that tier is not revised when the policy answers again (the record is unchanged,

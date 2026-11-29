@@ -1,7 +1,8 @@
 """The verdict in tiers of evidence, at the level of the decision record.
 
 - ``utils.strictest``: the strictest decision of one snapshot asked tier by tier, and the tier that decided it;
-  a later allow never replaces a block.
+  a later allow never replaces a block, and a lower tier's allow never replaces a full answer the order does not
+  rank (none, or a type outside ``ENFORCEMENT_ORDER``), which ranks with allow.
 - ``labels.tiers``: what each tier hands the policy; tier 1 leaves out every edge that rests on a crossing, a
   crossing inside one conversation (R7) included.
 - The engine asks a lower tier only when its input differs, caches the full evidence's decision only, writes one
@@ -40,8 +41,12 @@ def _d(enforcement: str | None, rule: str = "R") -> utils.PolicyDecision:
     (["block", "block", "block"], "block", 0),
     (["redact", "allow"], "redact", 1),           # only a block is decided early
     (["allow", "warn", "redact"], "redact", 2),
-    ([None, "allow"], "allow", 1),                # an unranked value ranks last, as the catalog ranks it
+    ([None, "allow"], "allow", 1),                # an unranked value ranks with allow: the highest tier's is carried
     (["unknown-to-the-catalog", "allow"], "allow", 1),
+    (["allow", None], None, 1),
+    (["allow", "unknown-to-the-catalog"], "unknown-to-the-catalog", 1),
+    (["redact", None], "redact", 1),
+    (["block", "unknown-to-the-catalog"], "block", 0),
 ])
 def test_the_strictest_decision_and_the_tier_that_decided_it(tiers, decision, tier) -> None:
     got, at = utils.strictest([_d(e) for e in tiers])
@@ -64,8 +69,9 @@ def test_among_equally_strict_decisions_the_highest_tier_s_is_carried() -> None:
 
 
 def test_stricter_follows_the_catalog_order() -> None:
-    assert utils.stricter("block", "allow") and utils.stricter("allow", None)
+    assert utils.stricter("block", "allow") and utils.stricter("redact", None) and utils.stricter("block", "x")
     assert not utils.stricter("allow", "block") and not utils.stricter("block", "block")
+    assert not utils.stricter("allow", None) and not utils.stricter(None, "allow") and not utils.stricter("x", "allow")
 
 
 # --- what each tier hands the policy ----------------------------------------------------------------
@@ -341,3 +347,81 @@ def test_a_lower_tier_that_cannot_be_asked_keeps_the_block_an_earlier_tier_gave(
     _compute(monkeypatch, _evidence(inherited=BOTH), policy)
     assert len(policy.calls) == 3
     assert [(e, r, t) for _v, e, r, t, _late in _rows(interaction)] == [("block", rules, 0)]
+
+
+# --- an answer the order does not rank ---------------------------------------------------------------
+
+ON = labels.Inherited(mode="on", by_leg={"request": [INSIDE]})
+ON_CROSS = labels.Inherited(mode="on", cross=True, by_leg={"request": [INSIDE, CROSSED]})
+
+
+class _ByTier(_Policy):
+    """Answers each tier with ``answers[tier]`` (the tier read off the number of request items), a timeout for
+    ``"TIMEOUT"``; ``None`` is a rule that fired with no enforcement type, which the policy schema allows."""
+
+    def __init__(self, *answers: str | None) -> None:
+        super().__init__()
+        self._answers = answers
+
+    def evaluate(self, *, interaction_id: str, opa_input: dict) -> OpaDecision:
+        self.calls.append(opa_input)
+        tier = len(opa_input["flows"]["request"]["data_items"]) - 1
+        answer = self._answers[tier]
+        if answer == "TIMEOUT":
+            raise OpaTimeoutError("policy unreachable")
+        return OpaDecision(risk_level="high", enforcement_type=answer, allowed_actions=[], explanation=None,
+                           triggered_rules=[f"t{tier}"], confidence=0.5, policy_version="1")
+
+
+def _decide(monkeypatch, inherited: labels.Inherited, *answers: str | None) -> tuple[str | None, int, str]:
+    """``compute._decide`` with the full evidence's decision asked of the policy, no cache."""
+    monkeypatch.setattr(compute, "_get_or_refresh_decision", lambda *, interaction_id, opa_client, evidence:
+                        compute._ask(opa_client, interaction_id, compute._opa_input(evidence, evidence.inherited)))
+    decision, tier = compute._decide(interaction_id=_IX, opa_client=_ByTier(*answers),
+                                     evidence=_evidence(inherited=inherited))
+    return decision.enforcement_type, tier, decision.triggered_rules[0]
+
+
+# {lower tier} x {full evidence}: the record, or the error it is deferred with. Before tiers the record was the full
+# evidence's answer (the second column); it differs only where the lower tier is stricter on the order.
+@pytest.mark.parametrize("lower, full, recorded", [
+    ("allow", None, (None, 1, "t1")),
+    ("allow", "unranked-type", ("unranked-type", 1, "t1")),
+    ("allow", "allow", ("allow", 1, "t1")),
+    ("redact", None, ("redact", 1, "t0")),
+    ("redact", "unranked-type", ("redact", 1, "t0")),
+    ("redact", "allow", ("redact", 1, "t0")),
+    ("block", None, ("block", 0, "t0")),
+    ("block", "unranked-type", ("block", 0, "t0")),
+    ("block", "allow", ("block", 0, "t0")),
+    ("TIMEOUT", None, OpaTimeoutError),
+    ("TIMEOUT", "unranked-type", OpaTimeoutError),
+    ("TIMEOUT", "allow", OpaTimeoutError),
+])
+def test_a_lower_tier_replaces_the_full_answer_only_when_it_is_stricter_on_the_order(monkeypatch, lower, full,
+                                                                                      recorded) -> None:
+    if recorded is OpaTimeoutError:
+        with pytest.raises(OpaTimeoutError):
+            _decide(monkeypatch, ON, lower, full)
+        return
+    assert _decide(monkeypatch, ON, lower, full) == recorded
+    if lower == "allow":
+        assert recorded[0] == full                          # what the record was before tiers
+
+
+@pytest.mark.parametrize("full", [None, "unranked-type"])
+def test_a_lower_allow_never_replaces_an_unranked_full_decision(monkeypatch, full) -> None:
+    """Three tiers, both lower ones allow: the record is the full evidence's answer, at the highest tier."""
+    assert _decide(monkeypatch, ON_CROSS, "allow", "allow", full) == (full, 2, "t2")
+    assert _decide(monkeypatch, ON_CROSS, "allow", "unranked-type", full) == (full, 2, "t2")
+
+
+def test_a_change_between_an_unranked_type_and_allow_is_not_late(interaction: str, monkeypatch) -> None:
+    """Inherited labels off, one leg, each version a new classification of it: a version going from no enforcement
+    type or an unranked one to allow, or back, is not late; a block after them is."""
+    metrics.make_registry()
+    for version, answer in enumerate((None, "allow", "unranked-type", "allow", None, "block"), start=1):
+        _compute(monkeypatch, _evidence(dataclasses.replace(CLEAN, model_version=version)), _ByTier(answer))
+    assert [(e, late) for _v, e, _r, _t, late in _rows(interaction)] == [
+        (None, False), ("allow", False), ("unranked-type", False), ("allow", False), (None, False), ("block", True)]
+    assert metrics.late_findings_total._value.get() == 1

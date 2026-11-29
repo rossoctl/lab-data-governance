@@ -11,7 +11,9 @@ Severity ranking reuses :data:`data_governance.risk.rules.catalog
 .RISK_LEVEL_ORDER`/``ENFORCEMENT_ORDER`` rather than re-deriving an ordering —
 same most-severe-first tuples, same "unranked values sort last, never raise"
 convention (:func:`severity_max` mirrors the catalog's ``ranks.get(value,
-len(order))`` fallback).
+len(order))`` fallback). The tier comparison (:func:`stricter`, :func:`strictest`)
+ranks an unranked enforcement type with ``allow`` instead, so neither replaces the
+other.
 """
 
 from __future__ import annotations
@@ -136,12 +138,14 @@ _ENFORCEMENT_RANK: Final[dict[str, int]] = {value: rank for rank, value in enume
 
 
 def _enforcement_rank(enforcement_type: str | None) -> int:
-    """Lower is stricter; an unranked value (or ``None``) ranks last, as the catalog ranks it."""
-    return _ENFORCEMENT_RANK.get(enforcement_type, len(ENFORCEMENT_ORDER))
+    """Lower is stricter; an unranked value (or ``None``) ranks with ``allow``, the last ranked
+    value: neither is stricter than the other, and every other ranked value is stricter than both."""
+    return _ENFORCEMENT_RANK.get(enforcement_type, _ENFORCEMENT_RANK["allow"])
 
 
 def stricter(a: str | None, b: str | None) -> bool:
-    """Whether enforcement *a* is strictly stricter than *b* on :data:`ENFORCEMENT_ORDER`."""
+    """Whether enforcement *a* is strictly stricter than *b* on :data:`ENFORCEMENT_ORDER`
+    (an unranked value or ``None`` ranks with ``allow``)."""
     return _enforcement_rank(a) < _enforcement_rank(b)
 
 
@@ -152,8 +156,10 @@ def strictest(decisions: list[PolicyDecision]) -> tuple[PolicyDecision, int]:
     strictest decision so far is kept: a later tier never relaxes an earlier one.
 
     The strictest on :data:`ENFORCEMENT_ORDER` wins; among equally strict decisions
-    the highest tier's, so the record carries the full evidence's rules whenever no
-    lower tier was stricter. A block is decided at the first tier that blocks; any
+    the highest tier's, so the record carries the full evidence's decision and rules
+    whenever no lower tier was stricter. An enforcement type the order does not rank,
+    or none, ranks with ``allow``: a lower tier's allow never replaces it, a lower
+    tier's block or redact does. A block is decided at the first tier that blocks; any
     other decision at the highest tier asked."""
     best = min(range(len(decisions)), key=lambda k: (_enforcement_rank(decisions[k].enforcement_type), -k))
     if decisions[best].enforcement_type == "block":

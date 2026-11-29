@@ -27,7 +27,8 @@ Each version gets one ``interaction_risk_tiers`` row in the same write: the tier
 decided it, and ``late`` when it is stricter than the latest earlier version that
 evidenced the same legs (a finding after the same evidence could have been answered;
 counted by ``late_findings_total``). The record itself is what it was before tiers whenever
-the policy never relaxes on more evidence.
+the policy never relaxes on more evidence (on ``ENFORCEMENT_ORDER``, where an enforcement type
+it does not rank, or none, ranks with ``allow``, so a lower tier's allow never replaces it).
 
 Concurrent recomputes of one interaction are serialized, not retried. Both
 writes (the policy decision and the risk record) are a read → compare →
