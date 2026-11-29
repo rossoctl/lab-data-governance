@@ -205,6 +205,14 @@ opened from `DATABASE_URL` outside the pool, so that URL must reach Postgres dir
 in session mode: behind a pooler in transaction mode a session lock does not hold. The lock is
 checked before every derivation, and each derivation's transaction is fenced on the processor's cursor row: it commits only if nothing else wrote the row
 since the derivation began; otherwise it rolls back whole, its queue entry stays, and the worker exits 5.
+The interactions processor's `streaming` and `graph` algorithms take no trace lock: one of their
+transactions upserts several interactions and their legs in the order it derived them, and where an upsert
+changes an interaction's endpoints or a leg's time or payload (or inserts a leg behind a cursor), 0028's
+triggers queue the trace and write that interaction's `risk_recompute_requests` row, while a derivation
+writes those rows in interaction order; so Postgres can end a derivation or such a writer as a deadlock
+victim. Neither loop retries it: the process exits and restarts, the transaction is rolled back whole and
+done again, and nothing is lost. The shipped manifests run the `sidecar` algorithm, whose reconciler takes
+the trace lock first.
 
 **The limits**, each unset by default (no limit) and applied where a persistent entity sends a payload:
 `LABEL_CROSS_HOLDINGS_PER_ENTITY` (more occurrences valid at the payload's time than the limit, the other
