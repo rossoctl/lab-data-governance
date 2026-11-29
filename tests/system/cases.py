@@ -9,26 +9,29 @@ the shipped cases; it loads, ``test_judge`` loads it), every key shown:
                                                   # kind of value rendered
     scopes: {V2: persistent}                      # optional: a memory scope declared per party (call, conversation,
                                                   # persistent), applied through the production declaration
-    config: {payload_bytes: 16}                   # optional: a limit, set through the production configuration
+    config: {payload_bytes: 16}                   # optional: a limit or edges_per_value, each at least 1, set through
+                                                  # the production configuration
     steps: [{send: 7-14}, drain, {send: 1-6}, drain, {derive: 2}, drain]   # optional; by default every leg is
                                                   # sent in line order, then every drain runs
     expect:
       verdict: {'off': allow, conv: allow, cross: block}   # of the flagged exchange in each mode (quote 'off': a
                                                   # bare off is a YAML 1.1 boolean); compared as the record writes
-                                                  # it; a list ([allow tier 1, block tier 2]) is the decision history
+                                                  # it; a list is the decision history, every version in order,
+                                                  # a late finding marked ([allow, block late]; naming a tier,
+                                                  # every version names it: [allow tier 1, block tier 2 late])
       edges: [s1 2>3, s3 2>3]                     # the in-conversation edges: every run draws exactly these
       cross: [s1 3>10 vo, s1 10>11, s1 11>12]     # what the cross run draws besides: crossings carry their level
                                                   # (vo value-only, co corroborated), and the edges that rest on them
       evidence: {10: {s1: [crossed vo]}, 2: {s1: [classified SSN], s3: [classified DOB]}}   # at a leg, per unit,
                                                   # how it is known (cross run): classified TYPE, inherited, crossed L
                                                   # [ambiguous]; a crossed label drawn at a cell not stated is wrong
-      marks: {10: [incomplete payload_bytes]}     # at a leg (cross run): common N, incomplete LIMIT; every mark drawn
-                                                  # must be stated
+      marks: {10: [incomplete payload_bytes]}     # at a leg (cross run): capped N, incomplete LIMIT (a limit config
+                                                  # sets); every mark drawn must be stated
       pending:                                    # optional, for a case this branch cannot pass yet: exactly what it
         reason: one sentence                      # gets wrong; any other difference, or none, is red
         missing: [s1 3>10 vo]                     # expected edges the cross run did not draw
         extra: []                                 # edges the cross run drew though not expected
-        verdict: [cross]                          # modes whose verdict is wrong
+        verdict: [cross]                          # modes whose verdict is wrong (a line with a flagged leg)
         evidence: [10]                            # legs whose stated evidence is wrong
         marks: []                                 # legs whose marks are wrong
         held: []                                  # instead of the above: the case is not run, it needs these
@@ -49,6 +52,7 @@ from __future__ import annotations
 
 import dataclasses
 import re
+from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
@@ -63,6 +67,7 @@ MODES = ("off", "conv", "cross")    # inherited labels off / on with the cross s
 LEVELS = ("vo", "co")
 SCOPES = ("call", "conversation", "persistent")
 LIMITS = ("holdings_per_entity", "payload_bytes", "candidates_per_payload")
+CONFIG = LIMITS + ("edges_per_value",)    # what a case's config can set: a limit, or the cap on edges per value
 PATHS = ("scopes", "config", "switch", "reclassify", "tiers")   # what a case can use beyond sending and draining
 
 Edge = tuple[str, int, int, str | None]     # unit, from leg, to leg, level (a crossing's; None in a conversation)
@@ -70,8 +75,8 @@ Edge = tuple[str, int, int, str | None]     # unit, from leg, to leg, level (a c
 _LEVEL_OR_NONE = f"(?: ({'|'.join(LEVELS)}))?"
 _EDGE = re.compile(rf"(s\d+) (\d+)>(\d+){_LEVEL_OR_NONE}")
 _KIND = re.compile(rf"classified (\S+)|inherited|crossed ({'|'.join(LEVELS)})( ambiguous)?")
-_MARK = re.compile(rf"common [1-9]\d*|incomplete ({'|'.join(LIMITS)})")
-_DECISION = re.compile(r"\S+ tier [012]")
+_MARK = re.compile(rf"capped (0|[1-9]\d*)|incomplete ({'|'.join(LIMITS)})")
+_DECISION = re.compile(r"(?!(?:tier|late)\b)\S+( tier [012])?( late)?")
 
 
 @dataclasses.dataclass(frozen=True)
@@ -124,7 +129,26 @@ class Case:
         return frozenset(name for name, used in (
             ("scopes", bool(self.scopes)), ("config", bool(self.config)), ("switch", "cross" in kinds),
             ("reclassify", "reclassify" in kinds),
-            ("tiers", any(not isinstance(v, str) for v in self.verdict.values()))) if used)
+            ("tiers", any(" tier " in d for v in self.verdict.values() if not isinstance(v, str) for d in v))) if used)
+
+    def premise_before(self, step: int | None = None) -> tuple[dict[int, list[str]], dict[int, list[str]]]:
+        """(must see, must miss) of the classification the rows hold before step *step* (``None``: after the last):
+        the premise, with every unit a reclassify step before it takes from a leg moved from must see to must miss
+        there (the step states it; nothing is inferred)."""
+        cut: dict[int, set[str]] = defaultdict(set)
+        for kind, *arg in self.steps[:step]:
+            if kind == "reclassify":
+                for leg, units in arg[0]:
+                    cut[leg].update(units)
+        see = {leg: [u for u in us if u not in cut.get(leg, ())] for leg, us in self.must_see.items()}
+        miss = {leg: sorted(set(self.must_miss.get(leg, [])) | cut.get(leg, set()))
+                for leg in set(self.must_miss) | set(cut)}
+        return {leg: us for leg, us in see.items() if us}, miss
+
+    @property
+    def final_premise(self) -> tuple[dict[int, list[str]], dict[int, list[str]]]:
+        """The premise of the classification the rows end with (:meth:`premise_before` the end)."""
+        return self.premise_before()
 
     def labelled(self, unit: str, findings: list[tuple[str, str]]) -> bool:
         """Whether the model labelled *unit* at a leg: a finding of one of its types on its own value.
@@ -161,11 +185,19 @@ def _order(e: Edge):
     return e[0], e[1], e[2], e[3] or ""
 
 
+def _index(name: str, where: str, k: Any) -> int:
+    """A leg key as its index: ``3`` and ``'3'`` are leg 3; anything else is refused."""
+    try:
+        return int(k)
+    except (TypeError, ValueError):
+        raise ValueError(f"{name}: {where} names leg {k!r}, which is no leg index") from None
+
+
 def _cells(name: str, where: str, d: dict | None) -> dict[int, list[str]]:
     """leg index -> units, each leg once (``3`` and ``'3'`` are one leg) and each unit once per leg."""
     out: dict[int, list[str]] = {}
     for k, units in (d or {}).items():
-        if int(k) in out:
+        if _index(name, where, k) in out:
             raise ValueError(f"{name}: {where} names leg {int(k)} twice")
         if len(set(units)) != len(units):
             raise ValueError(f"{name}: {where} lists a unit twice at leg {int(k)}: {units}")
@@ -217,10 +249,21 @@ def _verdict(name: str, d: dict) -> dict[str, str | tuple[str, ...]]:
         if isinstance(v, list):
             bad = [x for x in v if not _DECISION.fullmatch(str(x))]
             if not v or bad:
-                raise ValueError(f"{name}: a decision history lists \"<decision> tier <0|1|2>\" in order, got {v!r}")
+                raise ValueError(f"{name}: a decision history lists \"<decision>[ tier <0|1|2>][ late]\" "
+                                 f"in order, got {v!r}")
+            if str(v[0]).endswith(" late"):
+                raise ValueError(f"{name}: expect.verdict {mode}: the first version of a history is never late "
+                                 f"(no version before it), got {v!r}")
             out[mode] = tuple(v)
         else:
             out[mode] = str(v)
+            if " tier " in out[mode] or out[mode].endswith(" late"):
+                raise ValueError(f"{name}: a plain verdict states the decision only (a tier or late is stated in a "
+                                 f"history), got {v!r}")
+    histories = [d for v in out.values() if not isinstance(v, str) for d in v]
+    if any(" tier " in d for d in histories) and not all(" tier " in d for d in histories):
+        raise ValueError(f"{name}: a case that names a tier states it on every version of every history, "
+                         f"got {histories!r}")
     return out
 
 
@@ -235,7 +278,7 @@ def _evidence(name: str, line: cl.CaseLine, accepts: dict[str, frozenset[str]], 
     wire = _wire(line)
     out: dict[int, dict[str, frozenset[str]]] = {}
     for k, cells in (d or {}).items():
-        leg = wire.get(int(k))
+        leg = wire.get(_index(name, "expect.evidence", k))
         if leg is None or int(k) in out:
             raise ValueError(f"{name}: expect.evidence names leg {k}, which the line lacks or which it names twice")
         out[int(k)] = {}
@@ -263,7 +306,7 @@ def _marks(name: str, line: cl.CaseLine, d: dict | None) -> dict[int, frozenset[
     wire = _wire(line)
     out: dict[int, frozenset[str]] = {}
     for k, marks in (d or {}).items():
-        if int(k) in out:
+        if _index(name, "expect.marks", k) in out:
             raise ValueError(f"{name}: expect.marks names leg {int(k)} twice")
         if not isinstance(marks, list):
             raise ValueError(f"{name}: expect.marks at leg {k}: a list of marks, got {marks!r}")
@@ -271,7 +314,7 @@ def _marks(name: str, line: cl.CaseLine, d: dict | None) -> dict[int, frozenset[
             raise ValueError(f"{name}: expect.marks lists a mark twice at leg {int(k)}: {marks}")
         bad = [x for x in marks if not _MARK.fullmatch(str(x))]
         if int(k) not in wire or not marks or bad:
-            raise ValueError(f"{name}: expect.marks at leg {k}: a leg on the line, and \"common N\" or "
+            raise ValueError(f"{name}: expect.marks at leg {k}: a leg on the line, and \"capped N\" or "
                              f"\"incomplete <{'|'.join(LIMITS)}>\", got {marks!r}")
         out[int(k)] = frozenset(marks)
     return out
@@ -289,8 +332,8 @@ def _scopes(name: str, line: cl.CaseLine, d: dict | None) -> dict[str, str]:
 
 def _config(name: str, d: dict | None) -> dict[str, int]:
     for key, value in (d or {}).items():
-        if key not in LIMITS or isinstance(value, bool) or not isinstance(value, int) or value < 0:
-            raise ValueError(f"{name}: config sets one of {LIMITS} to a count, got {key}: {value!r}")
+        if key not in CONFIG or isinstance(value, bool) or not isinstance(value, int) or value < 1:
+            raise ValueError(f"{name}: config sets one of {CONFIG} to a positive count, got {key}: {value!r}")
     return dict(d or {})
 
 
@@ -330,7 +373,7 @@ def _steps(name: str, line: cl.CaseLine, raw: Any) -> tuple[tuple, ...]:
         if kind == "send":
             steps.append(("send", _legs(name, line, arg)))
         elif kind == "derive":
-            if arg not in range(1, len(line.conversations) + 1):
+            if isinstance(arg, bool) or arg not in range(1, len(line.conversations) + 1):
                 raise ValueError(f"{name}: derive names a conversation 1..{len(line.conversations)}, got {arg!r}")
             steps.append(("derive", arg))
         elif kind == "reclassify":
@@ -371,7 +414,13 @@ CLASSIFIER_KEYS = {"must_see", "must_miss", "authored"}
 
 def load_case(case_dir: Path) -> Case:
     name = case_dir.name
-    d: dict[str, Any] = yaml.load((case_dir / "case.yaml").read_text(), Loader=_StrictLoader)
+    try:
+        d: dict[str, Any] = yaml.load((case_dir / "case.yaml").read_text(), Loader=_StrictLoader)
+    except ValueError as exc:
+        raise ValueError(f"{name}: {exc}") from None
+    for key in ("expect", "classifier"):
+        if key in d and not isinstance(d[key], dict):
+            raise ValueError(f"{name}: {key} is a mapping of its keys, got {d[key]!r}")
     expect = d.get("expect", {})
     classifier = d.get("classifier", {})
     for where, keys, allowed in (("top-level ", d, TOP_KEYS), ("expect ", expect, EXPECT_KEYS),
@@ -400,18 +449,33 @@ def load_case(case_dir: Path) -> Case:
     edges = _edges(name, "expect.edges", expect["edges"])
     cross = _edges(name, "expect.cross", expect.get("cross") or [])
     pending = _pending(name, expect.get("pending"))
+    if pending and pending.verdict and line.sink is None:
+        raise ValueError(f"{name}: expect.pending.verdict names modes, but no leg is flagged (⚑): no verdict is read")
     _check_edges(name, line, set(types), edges, cross, pending)
     evidence = _evidence(name, line, accepts, must_see, expect.get("evidence"))
     if pending and pending.evidence - set(_wire(line)):
         raise ValueError(f"{name}: expect.pending.evidence names legs the line lacks: "
                          f"{sorted(pending.evidence - set(_wire(line)))}")
+    steps = _steps(name, line, d.get("steps"))
+    taken: set[tuple[int, str]] = set()
+    for step in steps:
+        if step[0] == "reclassify":
+            cells = {(leg, u) for leg, units in step[1] for u in units}
+            if any(u not in must_see.get(leg, []) for leg, u in cells) or cells & taken:
+                raise ValueError(f"{name}: reclassify takes a unit only from a leg the premise says the model "
+                                 f"labels there, and once: {sorted(cells)}")
+            taken |= cells
+    config, marks = _config(name, d.get("config")), _marks(name, line, expect.get("marks"))
+    unset = sorted({m.split()[1] for ms in marks.values() for m in ms if m.startswith("incomplete ")} - set(config))
+    if unset:
+        raise ValueError(f"{name}: expect.marks: incomplete {unset} names a limit config does not set (an unset "
+                         f"limit cuts nothing)")
     case = Case(
         id=d["id"], title=d.get("title", ""), cell=d.get("cell", ""),
         line_text=d["line"], line=line, units={u: t[0] for u, t in types.items()}, accepts=accepts,
         verdict=verdict, edges=edges, pending=pending, must_see=must_see, must_miss=must_miss, authored=authored,
         notes=d.get("notes", ""), dir=case_dir, cross=frozenset(cross), evidence=evidence,
-        marks=_marks(name, line, expect.get("marks")), scopes=_scopes(name, line, d.get("scopes")),
-        config=_config(name, d.get("config")), steps=_steps(name, line, d.get("steps")),
+        marks=marks, scopes=_scopes(name, line, d.get("scopes")), config=config, steps=steps,
     )
     render(case.id, case.units, case.line)  # the renderer's refusals fire at load, not at run
     return case

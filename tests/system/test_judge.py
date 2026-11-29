@@ -46,12 +46,13 @@ def _at(index: int, *findings: tuple[str, str]) -> LegRows:
 
 def _judge(case: Case, cross_edges=None, verdicts=None, legs=None, problems=(), edges=None, evidence=None,
            marks=None):
-    """The conv run draws *edges* (by default the case's own), the cross and off runs *cross_edges* (both with the
-    cross switch on); *problems*, the evidence and the marks are the cross run's."""
+    """The conv run draws *edges* (by default the case's own), the cross and off runs *cross_edges*, the evidence and
+    the marks (both with the cross switch on); *problems* are the cross run's."""
     edges = case.edges if edges is None else edges
     cross_edges = edges | case.cross if cross_edges is None else cross_edges
     verdicts = {**VERDICT_OF, **(verdicts or {})}
-    runs = {"off": _obs("off", cross_edges, verdicts["off"], legs), "conv": _obs("conv", edges, verdicts["conv"], legs)}
+    runs = {"off": _obs("off", cross_edges, verdicts["off"], legs, evidence=evidence, marks=marks),
+            "conv": _obs("conv", edges, verdicts["conv"], legs)}
     runs["cross"] = _obs("cross", cross_edges, verdicts["cross"], legs, problems, evidence, marks)
     return judge(case, runs)
 
@@ -209,11 +210,47 @@ def test_a_crossed_label_at_a_cell_the_case_does_not_state_is_red_and_named():
 
 
 def test_a_stated_mark_and_an_unstated_one_are_both_compared():
-    case = _case(marks={3: frozenset({"common 4"})})
-    assert _judge(case, marks={3: frozenset({"common 4"})}).status == "GREEN"
-    assert _judge(case, marks={3: frozenset({"common 6"})}).reasons == ["marks at 3: want [common 4], got [common 6]"]
+    case = _case(marks={3: frozenset({"capped 4"})})
+    assert _judge(case, marks={3: frozenset({"capped 4"})}).status == "GREEN"
+    assert _judge(case, marks={3: frozenset({"capped 6"})}).reasons == ["marks at 3: want [capped 4], got [capped 6]"]
     out = _judge(_case(), marks={2: frozenset({"incomplete payload_bytes"})})
     assert out.status == "RED" and out.reasons == ["marks at 2: want [], got [incomplete payload_bytes]"]
+
+
+@pytest.mark.parametrize("marks, evidence, reason", [
+    ({3: frozenset({"incomplete payload_bytes"})}, {}, "marks at [3], crossed labels at -"),
+    ({}, {3: {"s1": frozenset({"crossed vo", "inherited"})}}, "marks at -, crossed labels at [3]"),
+])
+def test_the_conv_run_draws_no_mark_and_no_crossed_label_even_for_a_pending_case(marks, evidence, reason):
+    """With the cross switch off nothing crosses and no limit is applied: a mark or a crossed label in the conv run
+    is red, whatever the case states."""
+    for case in (_case(), _case(pending=Pending("waits", marks=frozenset({3}), evidence=frozenset({3})))):
+        runs = _runs(EDGES)
+        runs["conv"].marks, runs["conv"].evidence = marks, evidence
+        out = judge(case, runs)
+        assert out.status == "RED" and out.reasons[0] == f"the conv run (the cross switch off) drew {reason}"
+    runs = _runs(EDGES)
+    runs["conv"].evidence = {3: {"s1": frozenset({"inherited", "classified MRN"})}}
+    assert judge(_case(), runs).status == "GREEN"
+
+
+@pytest.mark.parametrize("what, off", [
+    ("marks", {"marks": {3: frozenset({"capped 6"})}}),
+    ("marks", {"marks": {}}),
+    ("evidence", {"evidence": {3: {"s1": frozenset({"crossed co"})}}}),
+    ("evidence", {"evidence": {3: {"s1": frozenset()}}}),
+])
+def test_the_off_run_draws_the_marks_and_the_evidence_the_cross_run_draws(what, off):
+    """Inherited labels off changes the verdict only: the off run's marks and evidence are the cross run's."""
+    case = _case(evidence={3: {"s1": frozenset({"crossed vo"})}}, marks={3: frozenset({"capped 4"})})
+    drawn = {"evidence": {3: {"s1": frozenset({"crossed vo"})}}, "marks": {3: frozenset({"capped 4"})}}
+    assert _judge(case, **drawn).status == "GREEN"
+    runs = {m: _obs(m, EDGES, VERDICT_OF[m], **drawn) for m in ("off", "cross")}
+    runs["conv"] = _obs("conv", EDGES, VERDICT_OF["conv"])
+    runs["off"] = _obs("off", EDGES, VERDICT_OF["off"], **{**drawn, **off})
+    out = judge(case, runs)
+    assert out.status == "RED" and out.reasons[0] == (f"the off run drew other {what} than the cross run at legs [3] "
+                                                      f"(inherited labels off changes the verdict only)")
 
 
 # --- a pending case is excused for exactly what it states -----------------------------------------------------
@@ -237,10 +274,10 @@ def test_a_pending_case_that_passes_is_red():
 
 
 def test_pending_evidence_and_marks_are_exact_too():
-    case = _case(evidence={3: {"s1": frozenset({"crossed vo"})}}, marks={3: frozenset({"common 4"})},
+    case = _case(evidence={3: {"s1": frozenset({"crossed vo"})}}, marks={3: frozenset({"capped 4"})},
                  pending=Pending("waits", evidence=frozenset({3}), marks=frozenset({3})))
     assert _judge(case).status == "PENDING"
-    assert _judge(case, marks={3: frozenset({"common 4"})}).status == "RED"    # the marks are right after all
+    assert _judge(case, marks={3: frozenset({"capped 4"})}).status == "RED"    # the marks are right after all
 
 
 def test_a_problem_reading_the_rows_is_red_even_for_a_pending_case():
@@ -261,7 +298,15 @@ def _texts(case: Case) -> set[str]:
     return {projection.project(r.content) for r in render(case.id, case.units, case.line).rendered}
 
 
-def test_a_held_case_is_pending_only_for_exactly_what_this_branch_lacks(tmp_path: Path):
+@pytest.fixture
+def lacks_the_limits(monkeypatch):
+    """Every path is on this branch now: a held case is shown on one of them, as if it were not."""
+    from . import engine
+    monkeypatch.setitem(engine.NOT_ON_BRANCH, "config",
+                        "the limits as configuration: set in run_case before the first send")
+
+
+def test_a_held_case_is_pending_only_for_exactly_what_this_branch_lacks(tmp_path: Path, lacks_the_limits):
     from .report import judge_held
     waits = Pending("waits", held=frozenset({"config"}))
     held = _calibrated(tmp_path, _case(config={"payload_bytes": 1}, pending=waits))
@@ -273,7 +318,7 @@ def test_a_held_case_is_pending_only_for_exactly_what_this_branch_lacks(tmp_path
     assert judge_held(_calibrated(tmp_path, _case(config={"payload_bytes": 1}))).status == "RED"   # no pending block
 
 
-def test_a_held_case_is_red_when_its_files_disagree(tmp_path: Path):
+def test_a_held_case_is_red_when_its_files_disagree(tmp_path: Path, lacks_the_limits):
     """A held case is never run, so its files are all there is to check: an authored record the case no longer
     states, a payload never calibrated, and a broken classifier premise are red, as they are in a run."""
     from data_governance.processors.classification import projection
@@ -308,7 +353,7 @@ def test_a_held_case_is_red_when_its_files_disagree(tmp_path: Path):
         "held for ['switch'], but the case does not use ['switch']")
 
 
-def test_a_held_case_states_a_kind_wherever_a_crossing_reaches(tmp_path: Path):
+def test_a_held_case_states_a_kind_wherever_a_crossing_reaches(tmp_path: Path, lacks_the_limits):
     """A run draws a kind at the to leg of every edge in ``expect.cross``, and is red on a crossed label at a cell
     the case does not state. A held case is not run, so the same is read from its files: the cell is stated, and
     not as ``[]`` (nothing reaches it)."""
@@ -496,20 +541,94 @@ def test_two_origins_of_one_value_are_two_rows_by_right_and_the_same_row_twice_i
     assert problems == ["edge s1 1>2 (MRN) drawn by 2 rows"]
 
 
-def _record(version, legs, enforcement):
-    return {"version": version, "legs": legs, "enforcement_type": enforcement}
+def _record(version, legs, enforcement, tier=0, late=False):
+    return {"version": version, "legs": legs, "enforcement_type": enforcement, "tier": tier, "late": late}
 
 
 @pytest.mark.parametrize("records, role, verdict, problem", [
     ([_record(1, ["request"], "block")], "request", "block", None),
     ([_record(1, ["request"], "allow"), _record(2, ["request", "response"], "allow")], "request", "allow", None),
     ([_record(1, ["response"], "block")], "request", None, "no risk record evidences the flagged request leg"),
-    ([_record(1, ["request"], "allow"), _record(2, ["request", "response"], "block")], "request", None,
-     "risk records disagree at the flagged leg: v1 allow, v2 block"),
+    ([_record(1, ["request"], "allow"), _record(2, ["request", "response"], "block")], "request",
+     ("allow", "block"), None),
+    ([_record(1, ["request"], "allow"), _record(2, ["request"], "allow"), _record(3, ["request"], "block"),
+      _record(4, ["response"], "allow")], "request", ("allow", "allow", "block"), None),
 ])
-def test_the_verdict_is_the_record_that_evidences_the_flagged_leg(records, role, verdict, problem):
-    record, got = verdict_at(records, role)
-    assert (record["enforcement_type"] if record else None, got) == (verdict, problem)
+def test_the_verdict_is_the_decision_history_of_the_records_that_evidence_the_flagged_leg(records, role, verdict,
+                                                                                          problem):
+    _, got, why = verdict_at(records, role)
+    assert (got, why) == (verdict, problem)
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_a_version_with_no_tier_row_is_a_problem_in_every_mode(monkeypatch, mode):
+    """Every version is written with its tier row, so a version without one is red in every mode, whether or not
+    the case names a tier. The engine's own read runs on a connection that holds only the risk records."""
+    from . import engine
+    risk = [("i1", 1, "low", "allow", [], ["request"], {}, 0, False),
+            ("i1", 2, "high", "block", [], ["request"], {}, None, None)]
+
+    class Rows(list):
+        def fetchall(self):
+            return self
+
+    class Conn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def execute(self, sql, *args):
+            return Rows(risk if "interaction_risk_records" in sql else [])
+
+    monkeypatch.setattr(engine.psycopg, "connect", lambda dsn: Conn())
+    case = _case()
+    obs = engine._read(case, render(case.id, case.units, case.line).rendered, "dsn", mode)
+    assert [p for p in obs.problems if "tier row" in p] == ["risk record i1 v2 has no tier row"]
+    assert _judge(case, problems=obs.problems).status == "RED"
+
+
+def test_a_stated_history_shows_every_late_finding_and_a_named_tier_on_every_version():
+    records = [_record(1, ["request"], "allow", 1), _record(2, ["request"], "block", 2, True)]
+    assert verdict_at(records, "request", listed=True)[1] == ("allow", "block late")
+    assert verdict_at(records, "request", listed=True, tiers=True)[1] == ("allow tier 1", "block tier 2 late")
+    assert verdict_at(records[:1], "request", listed=True, tiers=True)[1] == ("allow tier 1",)   # one version
+    assert verdict_at(records[:1], "request")[1] == "allow"          # a single verdict states no tier
+
+
+def test_a_late_finding_the_history_does_not_state_is_red():
+    case = _case(verdict={"off": "allow", "conv": "allow", "cross": ("allow", "block")})
+    out = _judge(case, verdicts={"off": "allow", "conv": "allow", "cross": ("allow", "block late")})
+    assert out.status == "RED" and "verdict cross: want ('allow', 'block'), got ('allow', 'block late')" in out.reasons
+
+
+def test_a_single_verdict_stated_against_a_changed_decision_is_red():
+    out = _judge(_case(), verdicts={"cross": ("allow", "block")})
+    assert out.status == "RED" and "verdict cross: want block, got ('allow', 'block')" in out.reasons
+
+
+def test_a_decision_history_without_tiers_is_not_held():
+    case = _case(verdict={"off": "allow", "conv": "allow", "cross": ("allow", "block")})
+    assert "tiers" not in case.uses
+    runs = {"off": "allow", "conv": "allow"}
+    assert _judge(case, verdicts={**runs, "cross": ("allow", "block")}).status == "GREEN"
+    assert _judge(case, verdicts={**runs, "cross": ("allow", "block", "allow")}).status == "RED"
+
+
+def test_a_stated_history_is_every_version_repeats_included():
+    case = _case(verdict={"off": "allow", "conv": "allow", "cross": ("block", "allow")})
+    _, got, _ = verdict_at([_record(1, ["request"], "block"), _record(2, ["request"], "allow"),
+                            _record(3, ["request"], "allow")], "request")
+    out = _judge(case, verdicts={"off": "allow", "conv": "allow", "cross": got})
+    assert out.status == "RED" and "verdict cross: want ('block', 'allow'), got ('block', 'allow', 'allow')" in out.reasons
+
+
+def test_reclassify_takes_a_unit_only_where_the_premise_labels_it(tmp_path: Path):
+    body = ("steps: [{send: '1-6'}, drain, {reclassify: {%s: [s1]}}, drain]\nexpect:\n  edges: []\n"
+            "classifier:\n  must_see: {1: [s1]}\n  must_miss: {2: [s1], 3: [s1]}\n")
+    with pytest.raises(ValueError, match="reclassify takes a unit only from a leg the premise"):
+        load_case(_yaml(tmp_path, body % 2, line="U>A[s1 -], A>T1[s1 -], T1>V1[s1 -], V1>T1[-], T1>A[-], A>U[-]"))
 
 
 # --- the case states everything; the renderer refuses an ambiguous line ------------------------------------------
@@ -599,8 +718,8 @@ def test_the_case_record_carries_no_timing():
 def test_the_case_record_shows_the_observed_marks():
     from .report import case_markdown
     runs = _runs(EDGES)
-    runs["cross"].marks = {3: frozenset({"common 4"})}
-    assert "Marks (cross run): leg 3 [common 4]" in case_markdown(judge(_case(), runs))
+    runs["cross"].marks = {3: frozenset({"capped 4"})}
+    assert "Marks (cross run): leg 3 [capped 4]" in case_markdown(judge(_case(), runs))
 
 
 # --- every remaining refusal ----------------------------------------------------------------------------------
@@ -842,11 +961,11 @@ def test_the_line_refuses_a_record_it_cannot_read(line, error):
     ("  edges: []\n  evidence: {3: {s1: [inherited]}}\n", "classified there exactly when classifier.must_see says so"),
     ("  edges: []\n  evidence: {4: {s1: []}}\n", "expect.evidence at leg 4: s1 is not on that leg"),
     ("  edges: []\n  evidence: {9: {s1: []}}\n", "names leg 9, which the line lacks"),
-    ("  edges: []\n  marks: {3: [common 0]}\n", "expect.marks at leg 3"),
+    ("  edges: []\n  marks: {3: [capped none]}\n", "expect.marks at leg 3"),
     ("  edges: []\n  marks: {3: [incomplete time]}\n", "expect.marks at leg 3"),
-    ("  edges: []\n  marks: {9: [common 4]}\n", "expect.marks at leg 9"),
-    ("  edges: []\n  marks: {3: [common 4], '3': [common 4]}\n", "expect.marks names leg 3 twice"),
-    ("  edges: []\n  marks: {3: [common 4, common 4]}\n", "expect.marks lists a mark twice at leg 3"),
+    ("  edges: []\n  marks: {9: [capped 4]}\n", "expect.marks at leg 9"),
+    ("  edges: []\n  marks: {3: [capped 4], '3': [capped 4]}\n", "expect.marks names leg 3 twice"),
+    ("  edges: []\n  marks: {3: [capped 4, capped 4]}\n", "expect.marks lists a mark twice at leg 3"),
 ])
 def test_the_loader_refuses_a_level_evidence_or_mark_it_cannot_read(tmp_path: Path, expect, error):
     with pytest.raises(ValueError, match=re.escape(error)):
@@ -866,6 +985,25 @@ def test_the_loader_names_the_case_for_a_shape_it_cannot_read(tmp_path: Path, to
         load_case(_yaml(tmp_path, top + "expect:\n" + VERDICT + "  edges: []\n" + expect + see, line=line))
 
 
+@pytest.mark.parametrize("body, error", [
+    ("expect:\n" + VERDICT + "  edges: []\n  evidence: {x: {s1: []}}\n" + SEE_ALL,
+     "Y: expect.evidence names leg 'x', which is no leg index"),
+    ("expect:\n" + VERDICT + "  edges: []\n  marks: {x: [capped 4]}\n" + SEE_ALL,
+     "Y: expect.marks names leg 'x', which is no leg index"),
+    ("expect:\n" + VERDICT + "  edges: []\nclassifier:\n  must_see: {x: [s1]}\n",
+     "Y: classifier.must_see names leg 'x', which is no leg index"),
+    ("steps: [{send: 1-6}, {reclassify: {x: [s1]}}, drain]\nexpect:\n" + VERDICT + "  edges: []\n" + SEE_ALL,
+     "Y: reclassify names leg 'x', which is no leg index"),
+    ("expect:\n  verdict: {'off': allow, 'off': block, conv: block, cross: block}\n  edges: []\n" + SEE_ALL,
+     "Y: duplicated key(s) ['off'] at line"),
+    ("expect:\n" + SEE_ALL, "Y: expect is a mapping of its keys, got None"),
+    ("expect:\n" + VERDICT + "  edges: []\nclassifier:\n", "Y: classifier is a mapping of its keys, got None"),
+])
+def test_the_loader_names_the_case_and_the_key_it_cannot_read(tmp_path: Path, body, error):
+    with pytest.raises(ValueError, match=re.escape(error)):
+        load_case(_yaml(tmp_path, body))
+
+
 def test_the_example_in_the_loader_docstring_loads(tmp_path: Path):
     from . import cases
     text = cases.__doc__.split("every key shown:\n\n", 1)[1].split("\n\n", 1)[0]
@@ -877,20 +1015,40 @@ def test_the_example_in_the_loader_docstring_loads(tmp_path: Path):
 
 
 def test_the_loader_reads_a_level_evidence_marks_and_a_history(tmp_path: Path):
-    case = load_case(_yaml(tmp_path, "expect:\n  verdict: {'off': [allow tier 0], conv: allow, cross: "
+    case = load_case(_yaml(tmp_path, "config: {payload_bytes: 16}\n"
+                                     "expect:\n  verdict: {'off': [allow tier 0], conv: allow, cross: "
                                      "[allow tier 1, block tier 2]}\n  edges: [s1 1>2]\n  cross: [s1 1>3 co]\n"
                                      "  evidence: {3: {s1: [classified MRN, crossed co ambiguous]}}\n"
-                                     "  marks: {3: [common 4, incomplete payload_bytes]}\n" + SEE_ALL))
+                                     "  marks: {3: [capped 4, incomplete payload_bytes]}\n" + SEE_ALL))
     assert case.cross == {("s1", 1, 3, "co")} and case.edges == {("s1", 1, 2, None)}
     assert case.evidence == {3: {"s1": frozenset({"classified MRN", "crossed co ambiguous"})}}
-    assert case.marks == {3: frozenset({"common 4", "incomplete payload_bytes"})}
-    assert case.verdict["cross"] == ("allow tier 1", "block tier 2") and case.uses == {"tiers"}
+    assert case.marks == {3: frozenset({"capped 4", "incomplete payload_bytes"})}
+    assert case.verdict["cross"] == ("allow tier 1", "block tier 2") and case.uses == {"tiers", "config"}
+
+
+def test_a_plain_verdict_is_compared_without_a_tier(tmp_path: Path):
+    """A case whose histories name tiers and whose conv run states a plain verdict: the plain verdict compares the
+    decision only, whatever tier decided it (``verdict_at`` takes what the engine passes)."""
+    case = load_case(_yaml(tmp_path, "expect:\n  verdict: {'off': [allow tier 0], conv: allow, cross: "
+                                     "[allow tier 1, block tier 2]}\n  edges: [s1 1>2]\n  cross: [s1 1>3 co]\n"
+                                     + SEE_ALL))
+    records = {"off": [_record(1, ["request"], "allow", 0)], "conv": [_record(1, ["request"], "allow", 1)],
+               "cross": [_record(1, ["request"], "allow", 1), _record(2, ["request"], "block", 2)]}
+    verdicts = {mode: verdict_at(records[mode], "request", listed=isinstance(case.verdict.get(mode), tuple),
+                                 tiers="tiers" in case.uses)[1] for mode in MODES}
+    out = _judge(case, verdicts=verdicts, legs={i: _at(i, ("MRN", case.values["s1"])) for i in case.must_see})
+    assert out.status == "GREEN" and not out.reasons, out.reasons
 
 
 @pytest.mark.parametrize("verdict, error", [
     ("{'off': [], conv: allow, cross: allow}", "a decision history lists"),
     ("{'off': [allow at 1], conv: allow, cross: allow}", "a decision history lists"),
     ("{'off': [allow tier 3], conv: allow, cross: allow}", "a decision history lists"),
+    ("{'off': [late], conv: allow, cross: allow}", "a decision history lists"),          # late is no decision
+    ("{'off': [allow tier 1, block late], conv: allow, cross: allow}", "states it on every version"),
+    ("{'off': [allow tier 0], conv: [allow], cross: allow}", "states it on every version"),
+    ("{'off': [allow tier 0], conv: allow tier 1, cross: allow}", "a plain verdict states the decision only"),
+    ("{'off': allow, conv: block late, cross: allow}", "a plain verdict states the decision only"),
 ])
 def test_a_decision_history_names_each_tier(tmp_path: Path, verdict, error):
     with pytest.raises(ValueError, match=re.escape(error)):
@@ -907,6 +1065,34 @@ def test_a_decision_history_names_each_tier(tmp_path: Path, verdict, error):
 def test_the_loader_refuses_a_scope_or_a_setting_it_does_not_know(tmp_path: Path, top, error):
     with pytest.raises(ValueError, match=re.escape(error)):
         load_case(_yaml(tmp_path, top + "expect:\n" + VERDICT + "  edges: []\n" + SEE_ALL))
+
+
+PLAIN = "U>A[s1 -], A>T1[s1 -], T1>A[-], A>U[-]"   # no flagged leg
+
+
+@pytest.mark.parametrize("body, line, error", [
+    *[(f"config: {{{key}: 0}}\nexpect:\n" + VERDICT + "  edges: []\n" + SEE_ALL, LINE,
+       f"Y: config sets one of ('holdings_per_entity', 'payload_bytes', 'candidates_per_payload', 'edges_per_value') "
+       f"to a positive count, got {key}: 0") for key in ("holdings_per_entity", "payload_bytes",
+                                                         "candidates_per_payload", "edges_per_value")],
+    ("expect:\n  verdict: {'off': allow, conv: allow, cross: [block late]}\n  edges: []\n" + SEE_ALL, LINE,
+     "Y: expect.verdict cross: the first version of a history is never late (no version before it), "
+     "got ['block late']"),
+    ("config: {holdings_per_entity: 2}\nexpect:\n" + VERDICT + "  edges: []\n"
+     "  marks: {3: [incomplete payload_bytes]}\n" + SEE_ALL, LINE,
+     "Y: expect.marks: incomplete ['payload_bytes'] names a limit config does not set (an unset limit cuts nothing)"),
+    ("expect:\n  edges: [s1 1>2]\n  pending: {reason: a, verdict: [cross], missing: [s1 1>2]}\n"
+     "classifier:\n  must_see: {1: [s1], 2: [s1]}\n", PLAIN,
+     "Y: expect.pending.verdict names modes, but no leg is flagged (⚑): no verdict is read"),
+    ("steps: [{send: 1-6}, drain, {derive: true}, drain]\nexpect:\n" + VERDICT + "  edges: []\n" + SEE_ALL, LINE,
+     "Y: derive names a conversation 1..1, got True"),
+])
+def test_the_loader_refuses_what_can_never_pass_or_the_processor_refuses(tmp_path: Path, body, line, error):
+    """A limit below 1 (the production configuration refuses it at startup), late on a history's first version, a
+    cut by a limit the case does not set, a wrong verdict excused where no verdict is read, and a derive step that
+    names no conversation: each refused at load, never red at run time."""
+    with pytest.raises(ValueError, match=re.escape(error)):
+        load_case(_yaml(tmp_path, body, line=line))
 
 
 def test_steps_default_to_every_leg_then_the_drains_and_read_ranges_both_ways(tmp_path: Path):
@@ -1018,3 +1204,15 @@ def test_a_payload_missing_from_the_calibration_is_refused_not_read_as_found_not
     (tmp_path / "findings.json").write_text('{"by_text": {}}')
     with pytest.raises(UncalibratedPayload):
         recorded_findings(case, render(case.id, case.units, case.line))
+
+
+def test_a_reclassified_cell_must_end_unlabelled_and_the_calibration_keeps_the_first_premise():
+    from .report import premise
+    case = _case(must_see={1: ["s1"]}, steps=(("send", (1,)), ("drain",), ("reclassify", ((1, ("s1",)),)),
+                                               ("drain",)))
+    value = case.values["s1"]
+    assert case.final_premise == ({}, {1: ["s1"]})
+    labelled, unlabelled = (_obs("cross", set(), None, {1: _at(1, *f)}) for f in ([("MRN", value)], []))
+    assert premise(case, unlabelled) == []
+    assert premise(case, labelled) == ["leg 1: the model DID label s1 (MRN); the case assumed it would not"]
+    assert premise(case, labelled, (case.must_see, case.must_miss)) == []

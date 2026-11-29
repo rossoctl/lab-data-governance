@@ -9,7 +9,8 @@ expect:
   verdict:
     'off': allow
     conv: allow
-    cross: block
+    cross:
+    - block tier 2
   edges:
   - s1 4>5
   - s1 5>6

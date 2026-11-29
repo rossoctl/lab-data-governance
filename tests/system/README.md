@@ -41,7 +41,10 @@ case without `expect.edges`, an edge naming an undeclared unit or a leg the line
 edge between legs that do not both carry its unit, a level in `expect.edges`, a pending block that
 disagrees with what is expected or holds a case for a name that is no production path, a classifier premise that leaves a present unit unstated, evidence
 that says `classified` where the premise does not say must see (or the reverse) or names a type the unit
-does not list, and a step list that sends a leg twice or never, or ends with work no drain follows. A
+does not list, a step list that sends a leg twice or never, or ends with work no drain follows, a `derive`
+that names no conversation by its number, a `config` value below 1 (the production configuration refuses it at
+startup), `late` on the first version of a history, an `incomplete` mark for a limit `config` does not set, and
+`pending.verdict` on a line with no flagged leg. A
 leg the derivation never produced (no interaction, leg row or stored payload) is red.
 
 ## Across conversations
@@ -51,8 +54,9 @@ The keys of a case across conversations (`cases.py` shows each; R1–R10 are the
 
 - **`expect.cross`**: what the `cross` run draws beside `expect.edges`. A crossing carries its level,
   `s1 11>22 vo` (value-only) or `co` (corroborated); the edges that rest on it inside the conversation
-  carry none (`s1 22>23`). The `conv` run must draw exactly `expect.edges`, and the `off` run exactly
-  what the `cross` run draws (inherited labels off changes the verdict only); no pending block excuses either.
+  carry none (`s1 22>23`). The `conv` run must draw exactly `expect.edges`, with no mark and no crossed
+  label, and the `off` run exactly what the `cross` run draws, its edges, evidence and marks (inherited labels
+  off changes the verdict only); no pending block excuses either.
 - **`expect.evidence`**: at a leg, per unit, how the cross run knows it: `classified SSN` (the type the
   model gave the unit's own bytes there; R8 states it at the leg the partner received the value),
   `inherited`, `crossed vo|co`, with ` ambiguous` for several origins. A stated cell is compared exactly;
@@ -64,28 +68,51 @@ The keys of a case across conversations (`cases.py` shows each; R1–R10 are the
   no origin, but an extra crossed origin turns the cell ambiguous, so it is red where the case states one
   origin; a fabricated extra origin from the same carrier leg at a cell already stated ambiguous is not seen
   (a known limit).
-- **`expect.marks`**: at a leg, `common 4` (a common value and its count) or `incomplete payload_bytes`
-  (a limit that cut the result). Every mark drawn must be stated. `common N` is read from its crossing
-  row; no row writes `incomplete` on this branch.
-- **`steps`**: `send: 17-32` (legs, a range in its own direction: `32-1` is reversed), `drain` (every
+- **`expect.marks`**: at a leg, `capped 4` (a value whose edges were capped, and how many other conversations hold it) or `incomplete payload_bytes`
+  (a limit that cut the result), read from `label_crossings` (its count, or its `cut`). Every mark drawn
+  must be stated.
+- **`steps`**, a list of five kinds: `send: 17-32` (legs: indices and ranges, `17-32, 40`, a range in its own
+  direction, `32-1` reversed, stepping over an invisible hop), `drain` (every
   drain on from where it stopped), `derive: 2` (the conversation queued again through the production
-  correction queue, `dg_queue_label_trace`), `reclassify: {7: [s1]}`, `cross: 'on'`. By default: send
-  every leg in line order, then drain.
-- **`scopes`** (`{V2: call}`): a memory scope declared per party, applied through the production
+  correction queue, `dg_queue_label_trace`), `reclassify: {7: [s1]}`, `cross: 'on'` (the cross-conversation
+  switch for the drains after it, as a restart would set it, in the off and cross runs; the conv run is the
+  switch off and keeps it off). By default: send every leg in line order, then drain.
+- **`scopes`** (`{V2: call}`): a memory scope (`call`, `conversation` or `persistent`) declared per party on
+  the line, applied through the production
   declaration: `LABEL_MEMORY_SCOPES` (a JSON object, `{"<natural_key>": "<scope>"}`), set for the label-lineage processor's
   `driver.configured()`, each party named by the natural key the derivation gives it
   (`Renderer.natural_key`: `agent:lab/a`, `tool:lab/t2`, `service:api.v2.partner.example:8000`,
   `llm:host.containers.internal:11434/qwen2.5:7b`). A declared party whose key is no derived entity is red.
   Every run sets the variable, `{}` for a case without `scopes`, so the shell's own value never leaks in.
-- **`config`** (`{payload_bytes: 16}`): a limit, applied through the production configuration.
-- **`expect.verdict`** per mode, or a decision history per mode: `[allow tier 1, block tier 2]`.
+- **`config`** (`{payload_bytes: 16}`): one of four keys, each a count of at least 1: the three limits
+  `holdings_per_entity`, `payload_bytes` and `candidates_per_payload`, and `edges_per_value`, the cap on the
+  edges one value draws at one payload (K20b), applied through the production configuration
+  (`engine.LIMIT_ENV`: `LABEL_CROSS_HOLDINGS_PER_ENTITY`, `LABEL_CROSS_PAYLOAD_BYTES`,
+  `LABEL_CROSS_CANDIDATES_PER_PAYLOAD`, `LABEL_CROSS_EDGES_PER_VALUE`); every run sets all four, empty for a
+  key the case does not set (no limit, and the default cap of 30). Every run also sets the two switches of its
+  mode (`RISK_INHERITED_LABELS`, `LABEL_CROSS_CONVERSATION`), `LABEL_MEMORY_SCOPES` and `LABEL_MATCHER=exact`
+  (the exact finder).
+- **`reclassify: {7: [s1]}`**: ADR-0024's runbook — every classification truncated, the classification
+  cursor reset, the next drain classifying again with the model's findings on those units at those legs
+  taken away. The runbook re-derives nothing by itself; a `derive` step queues the conversation. The
+  classifier premise states the first classification; a step takes a unit only from a leg the premise says
+  the model labels, and the premise as it stands is checked on the rows before each such step (red if it
+  does not hold); the final rows are judged with the reclassified cells unlabelled.
+- **`expect.verdict`** per mode, or a decision history per mode: the decisions of every record that
+  evidences the flagged leg, in version order, repeats included (`[allow, block late]`: a correction reached
+  the decision, once); a single verdict needs every version to agree. Read from each version's
+  `interaction_risk_tiers` row (a version without one is red, in every mode): in a history, every version
+  that is a late finding (stricter than the latest earlier version that evidenced the same legs) says `late`,
+  so a late finding is always stated (a single verdict cannot hide one: a late version differs from the one
+  before it); a case that names a tier anywhere states it on every version of every history
+  (`[allow tier 1, block tier 2 late]`, `[block tier 0]`), the tier that decided the version. A case that
+  states a plain verdict compares the decision only.
 
-A case that needs a production path this branch lacks (a limit, a reclassification, the tiers:
-`engine.NOT_ON_BRANCH`, one row each naming the path and where the engine applies it) is **held**: not
-run, and PENDING only when `expect.pending.held` names exactly those paths; here that is K23a-c (limits),
-K25 (reclassify), K29 and K30 (tiers). The change that builds a path removes its row and the case runs
-from then on. `engine.switches` sets the cross-conversation switch per run (on in `off` and `cross`, off
-in `conv`), and a `cross` step switches it inside a run.
+A case that needs a production path this branch lacks (`engine.NOT_ON_BRANCH`, one row each naming the path
+and where the engine applies it; empty now) is **held**: not run, and PENDING only when
+`expect.pending.held` names exactly those paths. The change that builds a path removes its row and the
+case runs from then on. `engine.switches` sets the cross-conversation switch per run (on in `off` and
+`cross`, off in `conv`), and a `cross` step switches it inside a run.
 
 ## Run
 
@@ -131,7 +158,7 @@ the report says "authored" on the case. Every run checks that record against the
 fails until it is recalibrated. Decided 2026-11-09: the real model labels an SSN or a date by value
 under any key (the calibration shows it often labels the
 MRN too), so a wire-level classifier alone already blocks them; label lineage's claim does not depend
-on where one model happens to miss. The real-model cases (C1, C2, K0) keep the plumbing honest.
+on where one model happens to miss. The real-model cases (C1, C2, K0, K29) keep the plumbing honest.
 
 ## The cases
 
@@ -142,9 +169,10 @@ partner of conversation 2 returns nothing (K0) or some of conversation 1's value
 controls on the memoryless rule of #348, P1–P3: a tool that calls two partners inside one call, two
 callers of one tool in flight, and the same with one value in both calls (`T1(A1)>V1` names the call a
 request belongs to). K8–K30 are the cases across conversations, most of them K0's
-conversations or more of them: the rule, the level on its way, the common value, scope, limits, order and
+conversations or more of them: the rule, the level on its way, a value held from many conversations, scope, limits, order and
 correction, switches and tiers. Each case's `notes` says what it proves and, for a case that draws no
-crossing, which deliberate break turns it red; the `cell` groups them.
+crossing, which deliberate break turns it red; the `cell` groups them. 47 cases in all: 6 C, 8 K0–K7, 3 P
+and 30 from K8 to K30 (K11a–c, K20b, K22a–c, K23a–c and K28c beside the numbered ones).
 
 ## The grid
 
@@ -166,9 +194,9 @@ sends every span before the processors run, so that record evidences the exchang
 renderer refuses a flagged exchange whose response carries a unit, and the judge one whose response the
 model labelled, so the verdict rests on the request alone.
 
-- **GREEN**: every mode's verdict matches `expect.verdict`, the `conv` run drew exactly `expect.edges`,
-  the `cross` run exactly those and `expect.cross`, with the stated evidence and marks, and the `off` run
-  exactly what the `cross` run drew.
+- **GREEN**: every mode's verdict matches `expect.verdict`, the `conv` run drew exactly `expect.edges`
+  and no mark or crossed label, the `cross` run exactly those and `expect.cross`, with the stated evidence and
+  marks, and the `off` run exactly the edges, evidence and marks the `cross` run drew.
 - **PENDING**: the case states, in `expect.pending`, a reason and exactly what this branch gets wrong in
   the cross run (`missing` and `extra` edges, `verdict` modes, `evidence` and `marks` legs), and the run
   differs in exactly that; or it is held (`held`). A pending case that passes, or differs in any other
@@ -178,10 +206,12 @@ model labelled, so the verdict rests on the request alone.
   end of its stream, as leg-ready does while OPA is down, or left work in its queue:
   `incomplete run: leg_ready stopped at cursor 8 of 16`), when the rows cannot be read (a leg not derived, an
   edge with an end on no line leg, an edge carrying a type its unit does not list or evidence that is not a
-  whole match of its value, no risk record or disagreeing ones at the flagged leg, a labelled response in the
-  flagged exchange), when an edge is drawn by two rows of one label type, origin and place in the receiving
+  whole match of its value, no risk record evidencing the flagged leg, a version without its tier row, a mark
+  on no line leg, an occurrence registered twice, a declared scope that reaches no derived entity, a labelled
+  response in the flagged exchange), when an edge is drawn by two rows of one label type, origin and place in the receiving
   payload (the edge set would hide it), when the classifier premise is broken in any run, or when the `conv`
-  run drew other edges than `expect.edges` or the `off` run other edges than the `cross` run.
+  run drew other edges than `expect.edges`, a mark or a crossed label, or the `off` run other edges, evidence
+  or marks than the `cross` run.
 
 ## Files
 
@@ -196,6 +226,6 @@ model labelled, so the verdict rests on the request alone.
 | `report.py` | judge a case; write `cases/<id>/result.md` |
 | `rules.py` | the suite's one rule, T-SENS |
 | `trunk_cases.py` | writes every `case.yaml` (the files are the record) |
-| `conftest.py`, `test_cases.py` | the containers and OPA per session; one test per case; a run leg-ready did not finish is red |
+| `conftest.py`, `test_cases.py` | the containers and OPA per session; one test per case; four on the engine: a run leg-ready did not finish is red (C1, C4), label-only recompute requests are work only with inherited labels on, two copies of one origin in a payload are two edge rows |
 | `test_judge.py` | the judge, the loader and the renderer, without containers: every refusal and every branch; every shipped case against its calibration (held ones too) |
 | `cases/<id>/` | `case.yaml`, `findings.json`, `result.md` (generated) |

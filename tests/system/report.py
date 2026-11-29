@@ -25,11 +25,13 @@ def _types(case: Case, unit: str) -> str:
     return "|".join([case.units[unit]] + sorted(case.accepts[unit] - {case.units[unit]}))
 
 
-def premise(case: Case, on: Observation) -> list[str]:
+def premise(case: Case, on: Observation, cells=None) -> list[str]:
     """Where the model's findings break what the case states about the classifier (red: the case then tests
-    something other than it says)."""
+    something other than it says). The rows hold the last classification: a unit a reclassify step took from a
+    leg must be unlabelled there (``case.final_premise``); *cells*, (must see, must miss), checks another (the
+    engine checks the premise before each reclassify step on the rows as they stand)."""
     notes: list[str] = []
-    for want, cells in ((True, case.must_see), (False, case.must_miss)):
+    for want, cells in zip((True, False), cells or case.final_premise):
         for leg_index, units in sorted(cells.items()):
             c = on.legs[leg_index].classification if leg_index in on.legs else None
             if c is None:
@@ -46,7 +48,8 @@ def premise(case: Case, on: Observation) -> list[str]:
 
 def calibration_problems(case: Case) -> list[str]:
     """What the case's files say against each other, read without a run: every payload calibrated and the authored
-    record the one the case states now (:func:`classify.recorded_findings`), the classifier premise, the types
+    record the one the case states now (:func:`classify.recorded_findings`), the classifier premise the case
+    starts with (the files hold the first classification; a reclassify step replaces rows, not files), the types
     the evidence states (R8), a kind stated wherever a crossing reaches (a run draws one there, and is red on a
     crossed label at a cell the case does not state), and nothing labelled in the flagged exchange's response. A
     held case is judged on this and on its ``pending.held``."""
@@ -60,7 +63,7 @@ def calibration_problems(case: Case) -> list[str]:
     except OSError as exc:
         return [f"calibration: {exc}"]
     legs = {i: LegRows(i, None, "request", None, {"findings": f}, [], None) for i, f in found.items()}
-    notes = premise(case, Observation("files", legs, set(), [], None, {}, 0))
+    notes = premise(case, Observation("files", legs, set(), [], None, {}, 0), (case.must_see, case.must_miss))
     if case.line.sink:
         notes += flagged_response_problems(renderer.rendered, legs, case.line.sink.index)
     for i, cells in case.evidence.items():
@@ -80,10 +83,11 @@ def _kinds(kinds) -> str:
 
 def judge(case: Case, runs: dict[str, Observation]) -> Outcome:
     """Exact: GREEN when every run is what the case states. The conv run (the cross switch off) draws exactly
-    ``expect.edges``; the cross run draws those and ``expect.cross``, with the stated evidence and marks; the off run
-    (the cross switch on, inherited labels off) draws exactly what the cross run draws, and only its verdict differs.
-    Problems reading the rows, a broken classifier premise, an edge drawn twice and an off or conv run with other
-    edges are RED whatever the case says; a pending case is PENDING only when it differs in exactly what it states,
+    ``expect.edges``, with no mark and no crossed label; the cross run draws those and ``expect.cross``, with the
+    stated evidence and marks; the off run (the cross switch on, inherited labels off) draws exactly what the cross
+    run draws, edges, evidence and marks, and only its verdict differs. Problems reading the rows, a broken
+    classifier premise, an edge drawn twice and an off or conv run that draws otherwise are RED whatever the case
+    says; a pending case is PENDING only when it differs in exactly what it states,
     and RED when it differs otherwise or passes."""
     wrong_verdict: set[str] = set()
     reasons: list[str] = []
@@ -127,7 +131,19 @@ def judge(case: Case, runs: dict[str, Observation]) -> Outcome:
             hard.append(f"the {mode} run drew other edges than {what}: "
                         f"missing {fmt_edges(want - runs[mode].edges) or '-'}, "
                         f"extra {fmt_edges(runs[mode].edges - want) or '-'}")
-    notes = [f"{mode}: {n}" for mode in MODES for n in premise(case, runs[mode])]
+    conv, off = runs["conv"], runs["off"]
+    crossed = sorted(leg for leg, cells in conv.evidence.items()
+                     if any(k.startswith("crossed") for kinds in cells.values() for k in kinds))
+    if conv.marks or crossed:
+        hard.append(f"the conv run (the cross switch off) drew marks at {sorted(conv.marks) or '-'}, "
+                    f"crossed labels at {crossed or '-'}")
+    for what, got in (("marks", off.marks), ("evidence", off.evidence)):
+        want = getattr(cross, what)
+        legs = sorted(leg for leg in set(got) | set(want) if (got.get(leg) or {}) != (want.get(leg) or {}))
+        if legs:
+            hard.append(f"the off run drew other {what} than the cross run at legs {legs} "
+                        f"(inherited labels off changes the verdict only)")
+    notes =[f"{mode}: {n}" for mode in MODES for n in premise(case, runs[mode])]
     hard += [f"classifier premise, {n}" for n in notes]
 
     p = case.pending

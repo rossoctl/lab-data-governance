@@ -70,10 +70,11 @@ carries what reached it; the trace is `partial` until every payload-bearing leg 
 | `label_lineage_trace_status` | derived trace | `complete` / `partial`, unclassified legs, unanchored findings |
 | `risk_recompute_requests` | interaction | its inherited summary changed after it may have been decided |
 
-Across conversations (migration 0031, written only with `LABEL_CROSS_CONVERSATION=on`):
+Across conversations (migrations 0031 and 0032, written only with `LABEL_CROSS_CONVERSATION=on`):
 `label_occurrences` (what a persistent entity received), `label_crossings` (a crossing's rule level
-beside its edge, or a common value's count) and `label_crossed_edges` (per edge whose value rests on a
-crossing: its level and whether ambiguous at its to leg).
+beside its edge, a value whose edges were capped, or the limit that cut a leaving leg), `label_crossed_edges`
+(per edge whose value rests on a crossing: its level and whether ambiguous at its to leg) and
+`label_sends` (each leg a persistent entity sent, with its event time: what a correction reads).
 
 The processor (`python -m data_governance.processors.label_lineage`, `deploy/k8s/93-label-lineage.yaml`)
 drains `interaction_legs` readiness-gated on `dg_interaction_leg_ready` (a leg is delivered once its
@@ -90,32 +91,41 @@ risk flag says, as the rest of label lineage). The policy reads a crossed label 
 has `RISK_INHERITED_LABELS=on` and this switch on (below). Every `LABEL_CROSS_*` setting is read at startup whether the switch is on or off, and an
 invalid one exits 2: a label type in `LABEL_CROSS_ANCHORS` that is not in the classifier's tag table
 (the TAG column of `processors/classification/_config_data/EntityTypesForTokenClassification_with_tags.csv`),
-a retention that reaches past the last date, a limit that is not a positive integer. An anchor name is
+a retention that reaches past the last date from the latest time a leg can carry (2554-07-21, a span's
+unsigned 64-bit nanoseconds; one day of margin keeps the end a date in any time zone), a limit that is not a positive integer, and a `LABEL_CROSS_HOLDINGS_PER_ENTITY` past
+2^63 − 2 (the load counts one past it as a database bigint). An anchor name is
 checked against that file, not against the label set of the loaded model: a type the model emits and
 the file lacks cannot be made an anchor. With it on, at each leg in wire order:
 
 1. **match** — a payload a `persistent` entity sends is searched for the values it received in
    other conversations (and in earlier calls of this one, R7): exact, the whole bounded value, an
    occurrence valid strictly inside `(received, received + LABEL_CROSS_RETENTION_SECONDS)` in event
-   time. A value held from more than `LABEL_CROSS_COMMON_LIMIT` (M, default 3) other conversations is
-   *common*: no edge, the count is written. The rest pass the rule table, per record of the leg
-   that received them: no anchoring identifier (`LABEL_CROSS_ANCHORS`, the person identifiers by
+   time (one received by way of a crossing from no earlier than that crossing). What is found
+   passes the rule table, per record of the leg that received it: no anchoring identifier (`LABEL_CROSS_ANCHORS`, the person identifiers by
    default) draws nothing; an identifier alone is `value_only`; an identifier and another value of
    the same record are `corroborated`. A record is the object a value is the whole member of in a
    structured payload; a value in prose or inside a string has none and is value-only at most.
+   No value is dropped for being held from many conversations: one value draws
+   `LABEL_CROSS_EDGES_PER_VALUE` (default 30) edges at one payload, the surest by the level the edge
+   carries and then the newest, and beside them the best edge of every place in the payload and label
+   (type, level, tags) they leave without one: at most the cap plus places times labels, so the cap
+   never hides a label or a place. A value held at several places of one received leg is one edge, at
+   the strongest of their levels.
 2. **crossing edge** — one `payload_label_edges` row per occurrence that passes, from the leg that
-   received it (`from_trace_id`) with its origin unit (`origin_trace_id`); its level, or a common
-   value's count, is a `label_crossings` row. A crossing never claims a finding of the leg.
+   received it (`from_trace_id`) with its origin unit (`origin_trace_id`); its level is a `label_crossings` row, with the
+   count of other conversations the value was held from; a value whose edges were capped has one
+   more row, without an edge. A crossing never claims a finding of the leg.
 3. **carry** — the fold carries the crossed occurrence on to later legs as ordinary edges with that
    origin, and keeps it *crossed* with a level (R3): a crossing's step is the weakest of
    its rule level and the level its holding was registered with; an ordinary edge carries its
    carrier's level; of several paths of one origin the best holds, and an origin known inside the
    conversation is *certain* (it reads `inherited`). Of the crossed occurrences on one span of a leg
    the value carries the strongest level and is *ambiguous* when they are of more than one origin
-   unit. Every edge into such a value has a `label_crossed_edges` row (`level`, `ambiguous`); a
+   unit, counting the origins the match found at that place and label that the cap did not draw. Every
+   edge into such a value has a `label_crossed_edges` row (`level`, `ambiguous`); a
    change there alone queues a recompute like a changed summary.
 4. **register** — every labelled value a `persistent` entity receives is a `label_occurrences` row
-   with its record, interval and evidence (`classified`, `inherited`, or `crossed` with the level it
+   with its record, interval and label basis (`classified`, `inherited`, or `crossed` with the level it
    arrived with, at any leg after a crossing),
    replaced when the conversation is derived again. A value the finder finds at several places of
    the payload is a row at each, with the record of that place.
@@ -126,11 +136,20 @@ the file lacks cannot be made an anchor. With it on, at each leg in wire order:
    back" means no conversation is derived because the switch changed.
    A row keeps the interval it was registered with: a changed `LABEL_CROSS_RETENTION_SECONDS`
    applies to values registered after the change, and to a conversation derived again after it.
+   `LABEL_CROSS_EDGES_PER_VALUE` and the three limits are the same: a changed value applies to
+   conversations derived after the change, and none is derived because a setting changed.
 
 A derivation loads only the occurrences of its persistent senders, from other conversations, valid in
 its time window, whose value is in a payload they send. Whose conversation an occurrence is, is read
 from its receiving interaction (`interactions.trace_id`), not from the trace its row was written under:
-when interactions move to another trace, the rows follow only once that trace is derived. A value found bounded
+when interactions move to another trace, the rows follow only once that trace is derived. An interaction
+that moves to another trace and back before either trace is derived again leaves one thing behind: a
+conversation that crossed with a holding of it and was derived in between read the holding as the other
+trace's, the two derivations after the move back find every occurrence as it was and queue nothing, and
+that conversation's crossing rows keep naming the trace in between (`from_trace_id` and `origin_trace_id`
+of the crossing edge, and that trace counted in `label_crossings.conversations`) until it is derived again
+for another reason. Its labels, their levels and what reaches the policy are those of a fresh derivation;
+the labels endpoint (below) gives that trace as the value's `origin_trace_id`. A value found bounded
 begins and ends at word boundaries of the payload, so its core (first letter or digit to last) is a run
 of its own number of consecutive payload words; each occurrence stores the hash of its core and its word
 count, and the derivation hashes every run of 1..K words of each payload a sender sends (K the most
@@ -138,10 +157,76 @@ words among that sender's occurrences the load could return: other conversations
 loads by those hashes. K is read from an index on (entity, `valid_to`) that includes the columns it
 filters on, so its scan covers the sender's occurrences still valid at the window's start, not its
 history. The cost per payload is its words times K hashes and index probes, whatever the values look
-like; a long value that expired, or one held only in this conversation, does not count. The match then costs one lookup per start
-boundary and distinct held length. An occurrence row is deleted only when its conversation is derived
+like; a long value that expired, or one held only in this conversation, does not count. The match
+then costs one lookup per start boundary and distinct held length. An occurrence row is deleted only when its conversation is derived
 again: there is no expiry job, so `label_occurrences` keeps every value a persistent entity received
 (the index on `valid_to` keeps expired rows out of the load).
+
+`tools/bench_crossings.py` (run by hand, not part of the test suite; the command is in its docstring)
+shows both on a real Postgres: one identifier in 200 conversations (at most 30 edges, then the capped mark; what is
+loaded bounded by the retention; time per derivation flat), and a 10 kB payload against 100 and 100,000
+holdings, for values with distinct first words and for values that all begin with one word.
+
+**The correction.** A derivation that adds, removes or changes an occurrence (a late conversation, a
+late classification, a re-derivation with a label gone, a corrected receiver or time, a deleted leg,
+interactions that moved to another trace) queues, in its own transaction and through
+`dg_queue_label_trace`, every other conversation with a leg the entity sent strictly inside that
+occurrence's interval (`label_sends`); the dirty arm derives them again, re-reading the queue until it is
+empty or a batch is spent. Everything a match at such a leg reads from other conversations is the
+entity's occurrences valid at its time, so every leg whose result can change is in that set (the payload
+is not looked at, so a leg that does not hold the changed value is derived again too, with no change), and
+the final rows do not depend on which conversation was derived first. A conversation is queued at most
+once at a time (the queue's key), and a changed summary or level reaches the decision through
+`risk_recompute_requests` as a new version. The correction runs with the switch off too: a derivation
+then deletes the trace's occurrences, and what rested on them is queued (with the switch always off, one
+read of `label_occurrences`, which finds nothing, and two deletes per derivation: of the rows whose interaction
+moved to another trace, and of the trace's `label_sends`). It terminates because a match reads only occurrences
+strictly earlier in event time, and an occurrence whose label arrived through a crossing begins no
+earlier than that crossing (its `valid_from` is the later of the leg that received it and the crossing),
+so a clock that stamps a received leg before the crossing that fed it cannot make the correction go
+round; a re-derivation that changes no occurrence queues nothing. It ends, but one change can cost
+more than one derivation per conversation: when holdings rest on crossings in a chain (each
+conversation's holding crossed from the one before), one changed holding can derive the chain's
+conversations again many times, and the derivations can grow with the square of the chain's length.
+Measured for one changed holding at the chain's start: 56 derivations for a chain of 10 and 821 for 40
+(trace ids sorted against event order), 2754 for 100 (random trace ids, 78 s); without a chain, 1001
+derivations for 1000 conversations (11.3 s), one per conversation. The cursor arm, which derives
+several conversations in one transaction, queues their corrections once at its end, in sorted order.
+Each wake runs the cursor arm first, and it takes batch after batch while each batch is full and wholly
+ready; the correction arm runs after it, and a shutdown request is seen only between wakes. So while
+ready legs keep arriving, or a replay of history runs, the queued corrections and a stop wait until that
+backlog is derived (measured with batches of 2 legs: a queued conversation was derived 42nd of 42, and
+six batches ran after the stop was asked). The final rows do not depend on it. It needs one
+label-lineage worker at a time: the processor holds a session lock
+(`consumer:label_lineage`), so a second one, an evicted pod overlapping its replacement included, waits
+for it; without the lock a derivation could read the occurrences before another commits a change and
+miss its correction for good. The lock is a session-level advisory lock on a connection of its own,
+opened from `DATABASE_URL` outside the pool, so that URL must reach Postgres directly or through a pooler
+in session mode: behind a pooler in transaction mode a session lock does not hold. The lock is
+checked before every derivation, and each derivation's transaction is fenced on the processor's cursor row: it commits only if nothing else wrote the row
+since the derivation began; otherwise it rolls back whole, its queue entry stays, and the worker exits 5.
+The interactions processor's `streaming` and `graph` algorithms take no trace lock: one of their
+transactions upserts several interactions and their legs in the order it derived them, and where an upsert
+changes an interaction's endpoints or a leg's time or payload (or inserts a leg behind a cursor), 0028's
+triggers queue the trace and write that interaction's `risk_recompute_requests` row, while a derivation
+writes those rows in interaction order; so Postgres can end a derivation or such a writer as a deadlock
+victim. Neither loop retries it: the process exits and restarts, the transaction is rolled back whole and
+done again, and nothing is lost. The shipped manifests run the `sidecar` algorithm, whose reconciler takes
+the trace lock first.
+
+**The limits**, each unset by default (no limit) and applied where a persistent entity sends a payload:
+`LABEL_CROSS_HOLDINGS_PER_ENTITY` (more occurrences valid at the payload's time than the limit, the other
+conversations' and those this conversation registered before the leg counted together: nothing is
+searched for that leg; when the other conversations' alone are over the limit nothing is loaded for it
+either, the count is its cost),
+`LABEL_CROSS_PAYLOAD_BYTES` (only the first bytes of the projected payload are searched: what is found in
+that prefix is asserted, at a level that may be lower than the whole text would give, and the leg is
+marked; with `LABEL_CROSS_CANDIDATES_PER_PAYLOAD` also set, the candidates counted are the prefix's, so
+the prefix can assert what the whole text, over that limit, would not, the leg marked `payload_bytes`), `LABEL_CROSS_CANDIDATES_PER_PAYLOAD` (more candidates than the limit: nothing is asserted). A leg a limit cut has a `label_crossings` row naming it (`cut`), whether or not the cut hid
+anything. None has a default number because none can be reasoned to without traffic: the producer
+already caps a payload (`max_payload_bytes`, 4096 by default), `LABEL_CROSS_EDGES_PER_VALUE` bounds the
+edges of each value, and how many values an entity holds at once is its arrival rate times the retention. A cut result
+is marked on rows only: a decision downstream of the cut leg does not see it.
 
 The policy reads a crossed label when leg-ready has `LABEL_CROSS_CONVERSATION=on` too (its value must
 equal this processor's): the crossed edges into a leg are one more document-level data item of that
@@ -245,13 +330,31 @@ implements one (`docs/LIVE-E2E.md` numbers its live scenarios with an R too; tho
 
 - **R1** A holding is valid strictly after the time its value was received and strictly before that
   time plus the retention, in event time: `from < t < to`. A value cannot leave at the instant it
-  arrives, and whether it has expired does not depend on rounding.
-- **R2** A value held from more than M other conversations is a *common value*: it draws no
-  crossing, only a count on the leg. The count is taken when the payload is matched, over the
-  holdings valid at the payload's time, by distinct conversation (three holdings in one conversation
-  count once); a stored count is only a cache.
+  arrives, and whether it has expired does not depend on rounding. A holding whose value arrived
+  through a crossing begins no earlier than that crossing; if that leaves no interval, nothing is
+  held.
+- **R2** No value is dropped for being held from many conversations: a value the classifier
+  labelled crosses however often it is held. One value draws a fixed number of edges at one
+  payload: the surest first, by the level the edge carries (corroborated before value-only, so the
+  cap does not lower the level a value crosses at), then those of the newest holdings; and, in the
+  same order, the best edge of each place in the payload and label it would leave without one, so a
+  label or a place is never dropped: at most the cap plus places times labels. A value the cap
+  dropped an edge of is marked on the leg.
+  Every crossing carries the count of other conversations the value was held from, taken when the
+  payload is matched, over the holdings valid at the payload's time, by distinct conversation (three
+  holdings in one conversation count once). The cap bounds the edges a value draws, not the search:
+  that costs one lookup per start boundary and held length, a whole-value check per type and place,
+  and one entry per holding found at each place, which only `LABEL_CROSS_HOLDINGS_PER_ENTITY` and
+  `LABEL_CROSS_PAYLOAD_BYTES` bound. The cap still chooses which origins of one place and label are
+  drawn, so an origin beyond it is not shown (the value still reads *ambiguous*). A limit set on the
+  leg comes first: with `LABEL_CROSS_CANDIDATES_PER_PAYLOAD` set, a value held very often counts toward
+  that limit like any other and can cut the leg (marked incomplete). A candidate is one holding found
+  at one place of the sent payload: a value held at several places of one received leg is as many
+  candidates, though it draws one edge, and a value sent at several places is a candidate per place.
 - **R3** A value with several origins carries the strongest of their levels and is marked
-  *ambiguous*; along one path the weakest step holds.
+  *ambiguous*; inside its conversation that holds whether or not the cap drew every origin. A
+  persistent entity that receives a capped value holds only the origins that were drawn, so a later
+  conversation it sends the value in reads the mark from those. Along one path the weakest step holds.
 - **R4** A value's record is the innermost object of a structured payload that holds the value as
   the whole of one member. A payload with no structure, or a value inside a longer string, has no
   record: its crossings are value-only at most.
@@ -266,22 +369,21 @@ implements one (`docs/LIVE-E2E.md` numbers its live scenarios with an R too; tho
   conversation's own edge stands alone.
 - **R8** Whether a value anchors follows the label type the classifier gave it at the leg where the
   entity received it; a case states that type.
-- **R9** The defaults, each a setting: M = 3, and a retention of 15 minutes.
+- **R9** The defaults, each a setting: 30 edges per value at one payload (past them only the best edge of a place
+  and label they leave out), and a retention of 15 minutes.
 - **R10** A persistent entity needs nothing beyond its scope (its kind's, or declared) to cross: a
   shared agent mixes its users by definition, and declaring it is the acceptance.
 
+**Sensitivity and doubt stay apart.** A crossed label's sensitivity is its origin label's: the type,
+the tags and the sensitivity level the classifier gave the value where it was first seen. How sure
+the crossing is (its level, and *ambiguous*) is stated beside the label and never folded into it: a
+value-only crossing of an SSN is still an SSN at its full sensitivity. The policy is the one place
+where the two meet, and nothing here weighs one against the other.
+
 All ten are built, in `label_lineage/cross.py` and the fold (R5 through leg-ready, with
-`RISK_INHERITED_LABELS` and `LABEL_CROSS_CONVERSATION` on). Not yet: a conversation derived before a
-value it would cross arrived is not derived again, so R1 and R2 hold at the payload's time only when
-conversations are derived in event order.
-Nor is a conversation derived again when the interactions of a conversation it crossed from move to
-another trace: its crossing edges name the old trace (`from_trace_id`) and its chain ends at the
-crossing, until it is derived again.
-Nor when a correction changes what another conversation holds (a receiver, a time, a deleted leg): a
-conversation derived before the correction is replayed matched the holdings as they were before it
-(it can cross with one the correction removes, or miss one it adds) and keeps that until it is
-derived again. The processor derives the legs that are ready before it replays corrections, so this
-includes a conversation that arrives together with the correction.
+`RISK_INHERITED_LABELS` and `LABEL_CROSS_CONVERSATION` on). A conversation whose matches another
+derivation changes is derived again (the correction above), so R1 and R2 hold at the payload's time
+whatever order the conversations are derived in.
 
 ## What this does not do yet
 
@@ -289,8 +391,9 @@ includes a conversation that arrives together with the correction.
   spelled-out email is not the unit (structural transformations come next).
 - No fragments: a value split across fields or cut to its last four reaches nothing; `recombined`
   is always false.
-- A conversation derived before an earlier one arrived is not matched again (comes next). The
-  verdict does not yet ask in tiers (classification, in-conversation, cross-conversation).
+- The verdict is asked in tiers (classification, in-conversation, cross-conversation) at the level of the
+  decision record only (`docs/verdict-service.md`): no answer is given before label lineage is ready. A leg
+  cut by a limit is not part of the policy input.
 - No semantic judge. Data lineage keeps its own `SEMANTIC_MATCHER`; label lineage's finders are not offered there.
 - No floor on a unit's length: a short finding (a two-digit age, a misread word) is found wherever
   those bytes stand whole and bounded, so its labels travel as far as the bytes do.
