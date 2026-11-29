@@ -15,6 +15,7 @@ from psycopg.types.json import Jsonb
 
 from data_governance import db, retrieval
 from data_governance.label_lineage import find, fold
+from data_governance.processors import _driver
 from data_governance.processors.data_lineage import memory
 from data_governance.processors.data_lineage import driver as data_lineage
 from data_governance.processors.label_lineage import driver
@@ -1437,8 +1438,10 @@ def test_a_worker_that_lost_the_lock_cannot_commit_a_derivation_beside_its_repla
     is not there yet), then stalls; it has lost its lock. T1 arrives and the replacement derives it: v holds the SSN
     and the birthdate. Unfenced, the replacement's correction looks for v's sends before the old worker's T2 has
     any, so it queues nothing; the old worker then commits T2 without the crossings and acknowledges its queue
-    entry, and the next wake finds nothing to do. Fenced, one of the two derivations rolls back, and the next wake
-    ends with both crossings and an empty queue."""
+    entry, and the next wake finds nothing to do. Fenced, the old worker's transaction holds the cursor row from
+    before it reads anything, so the replacement's stamp read waits for its commit: nothing rolls back, the
+    replacement derives T1 after T2's sends are committed and its correction queues T2 again, and the next wake
+    ends with both crossings and an empty queue. (A unit that finds the row written rolls back: the tests below.)"""
     import threading
 
     from data_governance.processors.data_lineage.traversal import Entity
@@ -1484,11 +1487,86 @@ def test_a_worker_that_lost_the_lock_cannot_commit_a_derivation_beside_its_repla
     new = work("new", lambda: driver._drain_ready(driver._spec(), cursor, config))
     waiting = "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'"
     assert _wait_for(lambda: not new.is_alive() or _q(configured_db, waiting)[0][0] > 0)
+    assert new.is_alive()                                 # the replacement waits for the old worker's commit
     release.set()
     old.join(30)
     new.join(30)
     assert not old.is_alive() and not new.is_alive()
-    assert all(isinstance(e, db.LockLost) for e in errors.values()), errors
+    assert errors == {}
+    assert _q(configured_db, "SELECT trace_id FROM label_lineage_dirty_traces") == [("T2",)]
     driver.drain(_cursor_row(configured_db), config)      # the next wake of the worker that holds the lock
     assert _q(configured_db, "SELECT count(*) FROM label_lineage_dirty_traces") == [(0,)]
     assert _crossings(configured_db) == [("DOB", "T1", "corroborated"), ("SSN", "T1", "corroborated")]
+
+
+def _stamp(dsn: str):
+    return _q(dsn, "SELECT updated_at FROM processor_state WHERE processor_name = %s", (driver.PROCESSOR_NAME,))[0][0]
+
+
+def test_a_cursor_run_from_a_cursor_behind_the_row_stops_and_leaves_the_row(configured_db: str) -> None:
+    """A worker whose cursor is behind the row (a replacement moved the row on) derives nothing and does not move
+    the row back."""
+    from tests.label_lineage.test_cross import _first, _second
+    _seed_input(configured_db, _first())                  # seqs 1-2
+    _seed_input(configured_db, _second())                 # seqs 3-5
+    end = driver.drain(0, OFF)
+    with psycopg.connect(configured_db) as conn:
+        conn.execute("DELETE FROM leg_inherited_labels WHERE trace_id = 'T2'")
+    with pytest.raises(db.LockLost):
+        driver._drain_ready(driver._spec(), 2, OFF)
+    assert _cursor_row(configured_db) == end
+    assert _q(configured_db, "SELECT count(*) FROM leg_inherited_labels WHERE trace_id = 'T2'") == [(0,)]
+
+
+def test_a_cursor_run_whose_row_is_restamped_after_it_read_the_stamp_rolls_back(configured_db: str,
+                                                                                 monkeypatch) -> None:
+    """Another writer restamps the row, leaving its seq, between the run's stamp read and its write: the run rolls
+    back and the row keeps that writer's stamp."""
+    from tests.label_lineage.test_cross import _first
+    _seed_input(configured_db, _first())
+    with db.transaction() as tx:
+        _driver.read_stamp(tx, driver.PROCESSOR_NAME)    # the row at 0, as after a first start
+    real = driver._fetch_batch
+
+    def fetch(tx, cursor, limit):
+        with psycopg.connect(configured_db, autocommit=True) as other:
+            other.execute("UPDATE processor_state SET updated_at = clock_timestamp() WHERE processor_name = %s",
+                          (driver.PROCESSOR_NAME,))
+        return real(tx, cursor, limit)
+
+    monkeypatch.setattr(driver, "_fetch_batch", fetch)
+    with pytest.raises(db.LockLost):
+        driver._drain_ready(driver._spec(), 0, OFF)
+    assert _cursor_row(configured_db) == 0
+    assert _q(configured_db, "SELECT count(*) FROM leg_inherited_labels") == [(0,)]
+
+
+def test_a_correction_after_the_row_was_reset_by_hand_rolls_back_and_stays_queued(configured_db: str) -> None:
+    """The row reset to 0 as the recovery runbook does (its stamp untouched): an idle wake does not see it, the next
+    derivation does, rolls back, and leaves its queue entry."""
+    from tests.label_lineage.test_cross import _first
+    _seed_input(configured_db, _first())
+    cursor = driver.drain(0, OFF)
+    _set_cursor(configured_db, 0)
+    assert driver.drain(cursor, OFF) == cursor
+    with psycopg.connect(configured_db) as conn:
+        conn.execute("SELECT dg_queue_label_trace('T1')")
+    with pytest.raises(db.LockLost):
+        driver.drain(cursor, OFF)
+    assert _cursor_row(configured_db) == 0
+    assert _q(configured_db, "SELECT trace_id FROM label_lineage_dirty_traces") == [("T1",)]
+
+
+def test_a_derivation_that_leaves_the_cursor_restamps_the_row(configured_db: str) -> None:
+    """A correction leaves the seq and writes a new stamp, so a unit holding the stamp read before it fails."""
+    from tests.label_lineage.test_cross import _first
+    _seed_input(configured_db, _first())
+    cursor = driver.drain(0, OFF)
+    before = _stamp(configured_db)
+    with psycopg.connect(configured_db) as conn:
+        conn.execute("SELECT dg_queue_label_trace('T1')")
+    driver.drain(cursor, OFF)
+    assert _cursor_row(configured_db) == cursor and _stamp(configured_db) > before
+    with pytest.raises(db.LockLost):
+        with db.transaction() as tx:
+            _driver.advance_from(tx, driver.PROCESSOR_NAME, cursor, cursor, before)
