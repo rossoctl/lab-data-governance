@@ -107,11 +107,12 @@ def test_a_lost_notify_still_delivers_by_cursor(configured_db: str) -> None:
     assert _risk_versions(configured_db, _B) == [(1, ["request"])]
 
 
-def test_an_unready_named_leg_waits_then_is_decided(configured_db: str) -> None:
+def test_an_unready_named_leg_waits_then_is_decided(configured_db: str, caplog) -> None:
     observer = make_risk_observer(_FakeOpaClient())
     arm = priority_decision.PriorityDecisionArm(observer)
     arm.want(_B)
     assert arm.serve() == 0 and _B in arm.pending, "no leg yet: pending"
+    assert not [m for m in caplog.messages if "failed" in m], "and nothing was computed on the missing leg"
     with psycopg.connect(configured_db) as conn:
         conn.execute("INSERT INTO interaction_payloads (content_hash, content, byte_size) VALUES ('h-b', '{}'::jsonb, 2)")
         conn.commit()
@@ -572,14 +573,16 @@ def test_what_was_asked_early_goes_with_its_pending_entry(configured_db: str, mo
     assert list(arm.pending) == [_A] and arm.asked_early == {}, "evicted together"
 
 
-def test_without_the_early_observer_the_arm_waits_as_before(configured_db: str, monkeypatch) -> None:
-    """``LEG_READY_EARLY_BLOCK=off``: no early observer is handed to the arm."""
+def test_without_the_early_observer_the_arm_waits_as_before(configured_db: str, monkeypatch, caplog) -> None:
+    """``LEG_READY_EARLY_BLOCK=off``: no early observer is handed to the arm, and a classified leg that is not
+    ready is not worth a turn."""
     monkeypatch.setattr(driver.risk_config, "inherited_labels_mode", lambda: "on")
     _unready_prefix_then_ready_leg(configured_db)
     opa = _Opa("block")
     arm = priority_decision.PriorityDecisionArm(make_risk_observer(opa))
     arm.want(_B)
     assert arm.serve() == 0 and opa.calls == [] and _records(configured_db) == []
+    assert not [m for m in caplog.messages if "failed" in m]
 
 
 def test_with_inherited_labels_off_a_classified_leg_is_a_ready_leg(configured_db: str) -> None:
@@ -601,6 +604,31 @@ def test_a_classifier_block_is_released_while_a_correction_is_pending(configured
     arm = _early_arm(_Opa("block"), monkeypatch)
     arm.want(_B)
     assert arm.serve() == 1 and _records(configured_db) == [(1, "block", 0, False)]
+
+
+def test_a_request_leg_without_a_payload_is_asked_early_once(configured_db: str, monkeypatch) -> None:
+    """A request leg with no payload, its trace with a correction pending: it is asked early once, and not again
+    on the next re-checks."""
+    _insert_leg(configured_db, interaction_id=_B, leg_type="request", payload_hash=None)
+    with psycopg.connect(configured_db) as conn:
+        conn.execute("INSERT INTO label_lineage_dirty_traces (trace_id) VALUES ('t-158')")
+        conn.commit()
+    opa = _Opa("allow")
+    arm = _early_arm(opa, monkeypatch)
+    arm.want(_B)
+    for _ in range(3):
+        assert arm.serve() == 0
+    assert len(opa.calls) == 1 and arm.asked_early == {_B: None}
+
+
+def test_the_early_question_on_a_missing_interaction_asks_nothing(configured_db: str) -> None:
+    """A leg whose interaction row does not exist: the early observer logs it and returns no write, as the full
+    observer does for a poison leg."""
+    _insert_leg(configured_db, interaction_id=_B, leg_type="request", with_interaction=False)
+    opa = _Opa("block")
+    with db.transaction() as tx:
+        leg = driver.one_leg(tx, _B, "request")
+    assert make_early_block_observer(opa)(leg) is None and opa.calls == []
 
 
 def test_an_early_block_leaves_the_recompute_queue_alone(configured_db: str, monkeypatch) -> None:
@@ -641,9 +669,12 @@ def test_a_second_ask_after_an_early_block_writes_nothing_and_says_so(configured
     _unready_prefix_then_ready_leg(configured_db)
     arm = _early_arm(_Opa("block"), monkeypatch)
     caplog.set_level(logging.INFO, logger=priority_decision.log.name)
+    said = []
     for _ in range(2):
+        caplog.clear()
         arm.want(_B)
         assert arm.serve() == 1
+        said.append(" ".join(m for m in caplog.messages if _B in m))
     assert _records(configured_db) == [(1, "block", 0, False)] and metrics.early_blocks_total._value.get() == 1
-    lines = [r.getMessage() for r in caplog.records if _B in r.getMessage()]
-    assert sum("blocked early" in m for m in lines) == 1 and sum("wrote nothing" in m for m in lines) == 1
+    assert "blocked early" in said[0] and "wrote nothing" not in said[0]
+    assert "wrote nothing" in said[1] and "blocked early" not in said[1]

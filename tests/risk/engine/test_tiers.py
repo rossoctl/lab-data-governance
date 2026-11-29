@@ -556,6 +556,13 @@ def test_the_early_question_writes_nothing_unless_it_blocks(interaction: str, mo
     assert metrics.early_blocks_total._value.get() == 0
 
 
+@pytest.mark.parametrize("answer", ["redact", "unranked-type", None])
+def test_the_early_question_releases_only_a_block(interaction: str, monkeypatch, answer) -> None:
+    """Any answer but a block could still be made stricter by a later tier: the early question writes nothing."""
+    assert not _early(monkeypatch, _evidence(LABELLED, ON_CROSS), _ByTier(answer))
+    assert _rows(interaction) == [] and _cached_decisions(interaction) == 0
+
+
 def test_an_early_block_never_replaces_a_record_of_the_same_legs(interaction: str, monkeypatch) -> None:
     """The full record landed first: the early block, computed on older readiness, writes nothing."""
     metrics.make_registry()
