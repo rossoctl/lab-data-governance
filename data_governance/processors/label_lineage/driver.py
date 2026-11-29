@@ -272,12 +272,15 @@ def _holding(r: tuple) -> cross.Holding:
 
 
 def derive_and_persist(tx: db.Transaction, trace_id: str, config: Config,
-                       corrections: set[str] | None = None) -> set[str]:
+                       corrections: set[str] | None = None, requests: set[str] | None = None) -> set[str]:
     """Re-derive *trace_id* and write it within *tx*. Returns the interactions whose
-    inherited summary changed, and queues their recompute in the same transaction; with
-    crossing on, also the conversations a changed occurrence bears on
-    (:func:`.store.affected`): queued now, or added to *corrections* for the caller to
-    queue at the end of its transaction. The correction runs whatever the switch says: a
+    inherited summary changed, and requests their recompute in the same transaction
+    (:func:`_request_recompute`): now, or added to *requests* for the caller to write at
+    the end of its transaction; with crossing on, also the conversations a changed
+    occurrence bears on (:func:`.store.affected`): queued now, or added to *corrections*
+    likewise. Queue rows come before request rows, the order in which migration 0028's
+    update triggers take them; a caller that collects both writes them in that order
+    (:func:`_drain_ready`). The correction runs whatever the switch says: a
     derivation with it off deletes the trace's occurrences, and what rested on them is
     queued too. With the switch always off that is one read of ``label_occurrences``,
     which finds nothing, and two deletes per derivation (of the rows whose interaction
@@ -311,21 +314,37 @@ def derive_and_persist(tx: db.Transaction, trace_id: str, config: Config,
     # The rows just written are what leg-ready's readiness waits for with the risk
     # flag on: wake it at commit instead of leaving it to its poll backstop.
     tx.execute("SELECT pg_notify(%s, '')", (NOTIFY_CHANNEL,))
-    if changed:
+    if requests is None:
+        _request_recompute(tx, changed)
+    else:
+        requests.update(changed)
+    return changed
+
+
+def _request_recompute(tx: db.Transaction, interactions: set[str]) -> None:
+    """Write a recompute request for each of *interactions*, in sorted order."""
+    if interactions:
         tx.execute_many(
             "INSERT INTO risk_recompute_requests (interaction_id, reason) VALUES (%s, %s) "
             "ON CONFLICT (interaction_id) DO UPDATE SET requested_at = now(), "
             "reason = EXCLUDED.reason, labels_pending = true",
-            [(interaction_id, "inherited labels changed") for interaction_id in sorted(changed)],
+            [(interaction_id, "inherited labels changed") for interaction_id in sorted(interactions)],
         )
-    return changed
 
 
 def _drain_ready(spec: _driver.StreamSpec[ReadyLeg], cursor: int, config: Config,
                  guard: Callable[[], None] | None = None) -> int:
     """The cursor arm: take the leading ready run past *cursor* (holding at the first
     unready leg), derive each trace it touches once, and advance the cursor to the
-    run's last leg — one transaction per run."""
+    run's last leg — one transaction per run. The run's queue rows and then its
+    recompute requests are written at its end, each sorted. While it derives, a run
+    holds no queue or request row, and it takes them in the order in which migration
+    0028's update triggers take a conversation's queue row and then an interaction's
+    request row: on those rows a run and such a trigger cannot wait for each other in a
+    cycle. That is all this order guarantees: a writer that takes no trace lock can
+    still take rows in another order (several interactions in one transaction, the
+    interactions delete trigger, which takes the request row first, or a label row
+    after a queue row) and meet a run in a deadlock."""
     while True:
         if guard is not None:
             guard()
@@ -354,11 +373,13 @@ def _drain_ready(spec: _driver.StreamSpec[ReadyLeg], cursor: int, config: Config
             # In any order: a conversation derived before another of the run registered what it
             # depends on is queued by that derivation and derived again (the correction).
             corrections: set[str] = set()
+            requests: set[str] = set()
             for trace_id in traces:
                 if guard is not None:
                     guard()                  # raising here rolls the whole run back
-                derive_and_persist(tx, trace_id, config, corrections)
+                derive_and_persist(tx, trace_id, config, corrections, requests)
             store.queue(tx, corrections)     # sorted, at the end: queue rows in one order
+            _request_recompute(tx, requests)  # then the request rows, as the triggers take them
         _ack_dirty(queued)
         cursor = result.cursor
         if len(result.delivered) < len(batch) or len(batch) < spec.batch_size:

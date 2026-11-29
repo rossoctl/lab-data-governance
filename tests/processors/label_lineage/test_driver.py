@@ -1699,3 +1699,144 @@ def test_what_a_derivation_sends_to_the_occurrences_and_the_sends(configured_db:
     assert _q(configured_db, "SELECT count(*) FROM label_occurrences") == [(upserts,)]
     queued = [r[0] for r in _q(configured_db, "SELECT trace_id FROM label_lineage_dirty_traces")]
     assert queued == (["T2"] if held == "before" else [])
+
+
+# --- the order a cursor run takes queue rows and recompute-request rows in -------------------------------------------
+
+def _reset(dsn: str) -> None:
+    tables = [r[0] for r in _q(dsn, "SELECT tablename FROM pg_tables WHERE schemaname = 'public' "
+                                    "AND tablename <> 'alembic_version'")]
+    with psycopg.connect(dsn) as conn:
+        conn.execute("TRUNCATE " + ", ".join(tables) + " RESTART IDENTITY CASCADE")
+
+
+def _derived(dsn: str) -> tuple:
+    return (*_snapshot(dsn), _crossings(dsn),
+            _q(dsn, "SELECT occurrence_id, trace_id, valid_from, valid_to, level FROM label_occurrences ORDER BY 1"),
+            _q(dsn, "SELECT interaction_id, leg_type::text, trace_id FROM label_sends ORDER BY 1, 2"),
+            _q(dsn, "SELECT trace_id FROM label_lineage_dirty_traces ORDER BY 1"),
+            _q(dsn, "SELECT interaction_id, reason, base_recompute, labels_pending FROM risk_recompute_requests "
+                    "ORDER BY 1"))
+
+
+def _settle(dsn: str, config: driver.Config) -> tuple:
+    for _ in range(8):
+        driver.drain(_cursor_row(dsn), config)
+        if not _q(dsn, "SELECT 1 FROM label_lineage_dirty_traces"):
+            return _derived(dsn)
+    raise AssertionError("the queue did not empty")
+
+
+def _three_conversations(dsn: str) -> int:
+    """T2 derived; T1 (its derivation bears on T2) and T5 past the cursor, one ready run."""
+    from tests.label_lineage.test_cross import SSN, T0, _first, _second, _trace
+    _seed_input(dsn, _second())
+    cursor = driver.drain(0, _crossed())
+    _seed_input(dsn, _first())
+    _seed_input(dsn, _trace("T5", [("51", "request", "a", "t", {"ssn": SSN}, [("SSN", SSN)]),
+                                   ("51", "response", "a", "t", {"echo": SSN}, [])], T0))
+    return cursor
+
+
+def _correct_by_hand(dsn: str, between=None) -> None:
+    """What an interactions writer without the trace lock does in one transaction: correct interaction 2's parent
+    (the trigger takes T2's queue row, then 2's request row), then the time of leg 51 (51's request row)."""
+    with psycopg.connect(dsn) as conn:
+        conn.execute("SET lock_timeout = '20s'")
+        conn.execute("UPDATE interactions SET parent_interaction_id = '3' WHERE id = '2'")
+        if between is not None:
+            between()
+        conn.execute("UPDATE interaction_legs SET occurred_at = occurred_at + interval '1 ms' "
+                     "WHERE interaction_id = '51' AND leg_type = 'request'")
+
+
+@pytest.mark.parametrize("run", range(10))
+def test_a_cursor_run_and_a_writer_without_the_trace_lock_both_commit(configured_db: str, monkeypatch,
+                                                                       run: int) -> None:
+    """The run (T1, T5) has derived T5, whose request row 51 changed; the writer takes T2's queue row and waits until
+    the run waits for it, then takes 51's request row. The run writes its request rows after its queue rows, as the
+    triggers take them, so the writer commits and then the run does; once settled the rows are those of the writer's
+    transaction committed first."""
+    import threading
+
+    from tests.processors.leg_ready.test_entrypoint import _wait_for
+    config = _crossed()
+    cursor = _three_conversations(configured_db)
+    derived, go = threading.Event(), threading.Event()
+    real = driver.derive_and_persist
+
+    def derive(tx, trace_id, *rest):
+        out = real(tx, trace_id, *rest)
+        if trace_id == "T5":
+            assert "51" in out
+            derived.set()
+            assert go.wait(30)
+        return out
+
+    monkeypatch.setattr(driver, "derive_and_persist", derive)
+    errors: dict[str, Exception] = {}
+
+    def work(name: str, fn) -> threading.Thread:
+        def target() -> None:
+            try:
+                fn()
+            except Exception as exc:  # noqa: BLE001 — collected and checked below
+                errors[name] = exc
+        thread = threading.Thread(target=target, name=name)
+        thread.start()
+        return thread
+
+    waiting = "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'"
+    run_ = work("run", lambda: driver._drain_ready(driver._spec(), cursor, config))
+    assert derived.wait(30)
+    writer = work("writer", lambda: _correct_by_hand(
+        configured_db, lambda: (go.set(), _wait_for(lambda: _q(configured_db, waiting)[0][0] > 0))))
+    writer.join(40)
+    run_.join(40)
+    assert not run_.is_alive() and not writer.is_alive()
+    assert errors == {}
+    monkeypatch.setattr(driver, "derive_and_persist", real)
+    together = _settle(configured_db, config)
+    _reset(configured_db)
+    _three_conversations(configured_db)
+    _correct_by_hand(configured_db)
+    assert together == _settle(configured_db, config)
+
+
+def test_a_cursor_run_writes_the_request_rows_one_derivation_at_a_time_writes_after_its_queue_rows(
+        configured_db: str, monkeypatch) -> None:
+    """One run derives T1, T2 and T5: it writes, once and sorted, the recompute requests that the three derived one
+    transaction each write, after its corrections are queued (here none: T2 is derived after T1)."""
+    from tests.label_lineage.test_cross import SSN, T0, _first, _second, _trace
+
+    def seed() -> None:
+        for t in (_second(), _first(), _trace("T5", [("51", "request", "a", "t", {"ssn": SSN}, [("SSN", SSN)]),
+                                                     ("51", "response", "a", "t", {"echo": SSN}, [])], T0)):
+            _seed_input(configured_db, t)
+
+    def requests() -> list[tuple]:
+        return _q(configured_db, "SELECT interaction_id, reason, labels_pending FROM risk_recompute_requests "
+                                 "ORDER BY 1")
+
+    config = _crossed()
+    seed()
+    calls: list[tuple] = []
+    real_many = db.Transaction.execute_many
+
+    def execute_many(self, sql, params_seq):
+        params = list(params_seq)
+        for marker in ("dg_queue_label_trace", "risk_recompute_requests"):
+            if marker in sql:
+                calls.append((marker, [p[0] for p in params]))
+        return real_many(self, sql, params)
+
+    with monkeypatch.context() as m:
+        m.setattr(db.Transaction, "execute_many", execute_many)
+        driver._drain_ready(driver._spec(), 0, config)
+    in_one_run = requests()
+    assert calls == [("dg_queue_label_trace", []), ("risk_recompute_requests", ["2", "3", "51"])]
+    _reset(configured_db)
+    seed()
+    for trace_id in ("T1", "T2", "T5"):
+        driver._derive_fenced(0, trace_id, config, None)
+    assert requests() == in_one_run
