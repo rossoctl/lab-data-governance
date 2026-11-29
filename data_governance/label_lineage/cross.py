@@ -21,7 +21,7 @@ than the limit: nothing is asserted). A leg
 a limit cut is marked with the limit's name (:data:`LIMITS`); a cut result is never
 silently partial. No limit has a default number, because none can be reasoned to
 without traffic: the producer already caps a payload (``max_payload_bytes``, 4096 by
-default), the cap on edges per value bounds what one value draws, and how many values an entity
+default), the cap on edges per value bounds the edges one value draws, and how many values an entity
 holds at once is its arrival rate times the retention, which nothing here knows.
 
 The rule table: in one record of the in-leg, no anchoring identifier among the
@@ -95,8 +95,9 @@ class InvalidCrossing(ValueError):
 @dataclasses.dataclass(frozen=True)
 class Crossing:
     """What a cross-conversation derivation runs with: the anchoring label types, the
-    most edges one value draws at one payload (the surest, then the newest, first), the
-    retention, and the limits (``None``: no limit)."""
+    edges one value draws at one payload (the surest, then the newest, first; past them
+    only the best edge of a place and label they leave out), the retention, and the
+    limits (``None``: no limit)."""
 
     anchors: frozenset[str] = DEFAULT_ANCHORS
     edges_per_value: int = DEFAULT_EDGES_PER_VALUE
@@ -242,9 +243,9 @@ class Carried:
 
 @dataclasses.dataclass(frozen=True, slots=True)
 class Capped:
-    """A value at a leaving leg that would draw more edges than the cap: only the
-    surest and then the newest are drawn, and this says so, with how many other conversations the value
-    was held from (R2)."""
+    """A value at a leaving leg the cap dropped an edge of: the surest and then the
+    newest are drawn, with the best of each place and label they leave out, and this
+    says so, with how many other conversations the value was held from (R2)."""
 
     leg: LegKey
     value: str
@@ -349,9 +350,12 @@ def leaving(memory: Memory, crossing: Crossing, entity_id: str, output: Projecte
        received leg reaches a span here by one edge, the strongest of its crossings
        (R3), and of equal ones the holding first by its occurrence.
     3. Cap: no value is dropped for being held from many conversations; one value
-       draws at most ``edges_per_value`` edges here: the surest first, by the level the
-       edge carries (corroborated before value-only, so the cap does not lower the level
-       the value crosses at), then those of the newest holdings. A value cut this way
+       draws ``edges_per_value`` edges here: the surest first, by the level the edge
+       carries (corroborated before value-only, so the cap does not lower the level the
+       value crosses at), then those of the newest holdings; and, in the same order, the
+       best edge of every (place here, label) pair those leave without one, so no label
+       (type, level, tags) and no place loses its last edge: at most ``edges_per_value``
+       plus places x labels. A value the cap dropped an edge of
        is returned with the count of other conversations it was held from (R2; this
        conversation's own holdings never count, so the count can be 0: one holding
        found many times in a payload is capped too). The rule table reads every
@@ -409,8 +413,14 @@ def leaving(memory: Memory, crossing: Crossing, entity_id: str, output: Projecte
         newest = sorted(by_value[value], key=lambda a: (-_RANK[step(a[2], a[1])], -a[1].valid_from.timestamp(),
                                                         a[1].trace_id, a[1].occurrence.at.leg, a[0],
                                                         a[1].occurrence.key))
-        asserted += newest[:crossing.edges_per_value]
-        if len(newest) > crossing.edges_per_value:
+        kept = newest[:crossing.edges_per_value]
+        drawn = {(a[0], _label(a[1])) for a in kept}
+        for a in newest[crossing.edges_per_value:]:
+            if (a[0], _label(a[1])) not in drawn:
+                drawn.add((a[0], _label(a[1])))
+                kept.append(a)
+        asserted += kept
+        if len(kept) < len(newest):
             capped.append(Capped(output.site.leg, value, count.get(value, 0)))
     out = []
     for span, h, level in asserted:
@@ -419,6 +429,12 @@ def leaving(memory: Memory, crossing: Crossing, entity_id: str, output: Projecte
                          matched_text=output.text[span[0]:span[1]], source=o)
         out.append((occ, Crossed(level, h, count.get(h.value, 0))))
     return out, capped, cuts
+
+
+def _label(h: Holding) -> tuple:
+    """What a reader of an edge takes from its unit: the type, the sensitivity level and the tags."""
+    u = h.occurrence.unit
+    return u.entity_type, u.sensitivity_level, tuple(sorted(u.regulatory_tags))
 
 
 def records(text: str) -> dict[tuple[int, int], tuple[int, int]]:

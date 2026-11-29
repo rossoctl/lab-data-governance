@@ -8,6 +8,7 @@ from __future__ import annotations
 import dataclasses
 import datetime as dt
 import json
+import random
 
 import pytest
 
@@ -276,14 +277,15 @@ def test_the_cap_ranks_by_the_level_the_edge_carries():
         [(SSN, cross.CORROBORATED, "T0"), (DOB, cross.CORROBORATED, "T1")], [(SSN, 2), (DOB, 2)])
 
 
-def test_two_origins_held_from_one_leg_are_cut_by_their_origin_whatever_order_they_come_in():
-    """The same bytes received once as an SSN and once as an MRN tie on everything but their origin unit."""
+def test_two_origins_held_from_one_leg_are_drawn_in_one_order_whatever_order_they_come_in():
+    """The same bytes received once as an SSN and once as an MRN tie on everything but their origin unit; they are
+    two labels, so a cap of one keeps an edge of each, first by their origin."""
     held = _holdings("T1", {"id": SSN}, ("SSN", SSN), ("MRN", SSN))
     output = ProjectedPayload(Site("T9", "ix-out", "response", "h-out"), project({"subject": SSN}))
     one = dataclasses.replace(ON, edges_per_value=1)
     for order in (held, held[::-1]):
-        found = cross.leaving(cross.Memory(order), one, "v", output, T0 + dt.timedelta(minutes=5), ())[0]
-        assert [o.unit.entity_type for o, _ in found] == ["MRN"]
+        found, capped, _ = cross.leaving(cross.Memory(order), one, "v", output, T0 + dt.timedelta(minutes=5), ())
+        assert ([o.unit.entity_type for o, _ in found], capped) == (["MRN", "SSN"], [])
 
 
 def test_the_cap_is_per_value():
@@ -454,11 +456,97 @@ def test_the_cap_counts_edges_not_the_places_a_value_is_held_at():
 
 def test_one_holding_found_at_two_spans_of_a_payload_is_two_edges():
     """The span reached is part of an edge: a value sent twice in one payload draws two edges from one holding,
-    and a cap of one cuts one of them."""
+    and a cap of one cuts neither, since each place keeps its best edge."""
     held = _holdings("T1", {"ssn": SSN}, ("SSN", SSN))
     assert _leaving(held, {"a": SSN, "b": SSN}) == ([(SSN, cross.VALUE_ONLY, "T1")] * 2, [])
     found, capped = _leaving(held, {"a": SSN, "b": SSN}, crossing=dataclasses.replace(ON, edges_per_value=1))
-    assert (found, capped) == ([(SSN, cross.VALUE_ONLY, "T1")], [(SSN, 1)])
+    assert (found, capped) == ([(SSN, cross.VALUE_ONLY, "T1")] * 2, [])
+
+
+def _as(holdings, kind: str, level: str, tags: tuple[str, ...] = ()) -> list[cross.Holding]:
+    """*holdings* with their unit labelled *kind* / *level* / *tags* (the classifier read the same text another way)."""
+    return [dataclasses.replace(h, occurrence=dataclasses.replace(h.occurrence, unit=dataclasses.replace(
+        h.occurrence.unit, entity_type=kind, sensitivity_level=level, regulatory_tags=tags))) for h in holdings]
+
+
+def test_the_cap_keeps_every_label_of_a_value():
+    """The SSN held once labelled SSN / RESTRICTED / PII, then from 31 newer conversations labelled LPN / INTERNAL:
+    the cap keeps the 30 newest edges and the best edge of the label they leave out, so the leg still carries the
+    strictest label, and the value is marked capped for the LPN edge it dropped."""
+    old = _holdings("P0", {"ssn": SSN}, ("SSN", SSN))
+    newer = [h for i in range(1, 32) for h in _as(_holdings(f"P{i}", {"ssn": SSN}, ("SSN", SSN),
+                                                            at=T0 + dt.timedelta(seconds=i)), "LPN", "INTERNAL")]
+    d = fold.derive(_second(old + newer), find.exact, crossing=ON)
+    leg = d.legs[("2", "response")]
+    assert (leg.max_inherited_level, leg.inherited_tags_whole) == ("RESTRICTED", ("PII",))
+    types = [e.unit.entity_type for e in d.edges if e.key in d.levels]
+    assert (types.count("SSN"), types.count("LPN")) == (1, 30)
+    assert [(m.value, m.conversations) for m in d.capped] == [(SSN, 32)]
+
+
+ALONE_FIRST, ALONE_LAST = [{"ssn": SSN}, {"ssn": SSN, "dob": DOB}], [{"ssn": SSN, "dob": DOB}, {"ssn": SSN}]
+
+
+@pytest.mark.parametrize("records", [ALONE_FIRST, ALONE_LAST], ids=["alone-first", "alone-last"])
+def test_the_cap_keeps_every_place_of_a_value(records):
+    """v holds the SSN and its DOB, and answers w with the SSN in two records, one with the DOB. Under a cap of one
+    the SSN still draws an edge at each place, so w holds it in each record, and a later conversation's level does
+    not follow the order of the records."""
+    w = {**ENTITIES, "w": Entity("w", "service:other", "service")}
+    one = dataclasses.replace(ON, edges_per_value=1)
+    t1 = _trace("T1", [("1", "request", "a", "v", RECORD, [("SSN", SSN), ("DOB", DOB)]),
+                       ("1", "response", "a", "v", {"ok": True}, [])], T0, w)
+    t2 = _trace("T2", [("2", "request", "w", "v", {"q": "lookup"}, []), ("2", "response", "w", "v", records, [])],
+                T0 + dt.timedelta(minutes=5), w)
+    d2 = fold.derive(dataclasses.replace(t2, priors=fold.derive(t1, find.exact, crossing=one).holdings),
+                     find.exact, crossing=one)
+    held = [h for h in d2.holdings if h.holder_entity_id == "w"]
+    assert sorted(h.value for h in held) == [SSN, SSN, DOB] and len({h.record for h in held}) == 2
+    t3 = _trace("T3", [("3", "request", "w", "t", {"subject": SSN, "since": DOB}, [])], T0 + dt.timedelta(minutes=8), w)
+    d3 = fold.derive(dataclasses.replace(t3, priors=tuple(held)), find.exact, crossing=one)
+    assert sorted({(e.unit.entity_type, d3.levels[e.key].level) for e in d3.edges if e.key in d3.levels}) == [
+        ("DOB", cross.CORROBORATED), ("SSN", cross.CORROBORATED)]
+
+
+def _labelled_pool() -> list[cross.Holding]:
+    """The SSN from three conversations under each of three labels, one second apart."""
+    return [h for i, kind in enumerate(["SSN", "LPN", "MRN"] * 3)
+            for h in _as(_holdings(f"T{i}", {"ssn": SSN}, ("SSN", SSN), at=T0 + dt.timedelta(seconds=i)), kind,
+                         "RESTRICTED")]
+
+
+def test_the_cap_adds_one_edge_per_place_and_label_it_leaves_out_and_no_more():
+    """The SSN at two places of the sent payload, held under three labels: a cap of one keeps the newest edge and
+    the best edge of each of the five other (place, label) pairs, six in all, at most the cap plus places x labels."""
+    output = ProjectedPayload(Site("T9", "ix-out", "response", "h-out"), project({"a": SSN, "b": SSN}))
+    found, capped, _ = cross.leaving(cross.Memory(_labelled_pool()), dataclasses.replace(ON, edges_per_value=1), "v",
+                                     output, T0 + dt.timedelta(minutes=5), ())
+    pairs = [(o.span, o.unit.entity_type) for o, _ in found]
+    assert len(pairs) == len(set(pairs)) == 6 <= 1 + 2 * 3
+    assert {kind: max(c.holding.valid_from for o, c in found if o.unit.entity_type == kind)
+            for kind in ("SSN", "LPN", "MRN")} == {"MRN": T0 + dt.timedelta(seconds=8),
+                                                   "LPN": T0 + dt.timedelta(seconds=7),
+                                                   "SSN": T0 + dt.timedelta(seconds=6)}     # the newest of each
+    assert [(m.value, m.conversations) for m in capped] == [(SSN, 9)]
+    every = cross.leaving(cross.Memory(_labelled_pool()), dataclasses.replace(ON, edges_per_value=18), "v", output,
+                          T0 + dt.timedelta(minutes=5), ())
+    assert (len(every[0]), every[1]) == (18, [])                                            # nothing dropped: no mark
+
+
+@pytest.mark.parametrize("cap", [1, 2, 5, 30])
+def test_the_edges_the_cap_keeps_are_the_same_whatever_order_the_holdings_come_in(cap):
+    output = ProjectedPayload(Site("T9", "ix-out", "response", "h-out"), project({"a": SSN, "b": SSN}))
+    crossing = dataclasses.replace(ON, edges_per_value=cap)
+
+    def kept(pool):
+        found, capped, _ = cross.leaving(cross.Memory(pool), crossing, "v", output, T0 + dt.timedelta(minutes=5), ())
+        return sorted((o.span, o.unit.key, c.holding.occurrence.key, c.level) for o, c in found), capped
+
+    pool = _labelled_pool()
+    for seed in range(20):
+        shuffled = pool[:]
+        random.Random(seed).shuffle(shuffled)
+        assert kept(shuffled) == kept(pool)
 
 
 def test_nothing_is_registered_without_the_switch():

@@ -103,9 +103,11 @@ the file lacks cannot be made an anchor. With it on, at each leg in wire order:
    default) draws nothing; an identifier alone is `value_only`; an identifier and another value of
    the same record are `corroborated`. A record is the object a value is the whole member of in a
    structured payload; a value in prose or inside a string has none and is value-only at most.
-   No value is dropped for being held from many conversations: one value draws at most
+   No value is dropped for being held from many conversations: one value draws
    `LABEL_CROSS_EDGES_PER_VALUE` (default 30) edges at one payload, the surest by the level the edge
-   carries and then the newest. A value held at several places of one received leg is one edge, at
+   carries and then the newest, and beside them the best edge of every place in the payload and label
+   (type, level, tags) they leave without one: at most the cap plus places times labels, so the cap
+   never hides a label or a place. A value held at several places of one received leg is one edge, at
    the strongest of their levels.
 2. **crossing edge** — one `payload_label_edges` row per occurrence that passes, from the leg that
    received it (`from_trace_id`) with its origin unit (`origin_trace_id`); its level is a `label_crossings` row, with the
@@ -297,10 +299,12 @@ implements one (`docs/LIVE-E2E.md` numbers its live scenarios with an R too; tho
   through a crossing begins no earlier than that crossing; if that leaves no interval, nothing is
   held.
 - **R2** No value is dropped for being held from many conversations: a value the classifier
-  labelled crosses however often it is held. One value draws at most a fixed number of edges at one
+  labelled crosses however often it is held. One value draws a fixed number of edges at one
   payload: the surest first, by the level the edge carries (corroborated before value-only, so the
-  cap does not lower the level a value crosses at), then those of the newest holdings; a value cut
-  this way is marked on the leg.
+  cap does not lower the level a value crosses at), then those of the newest holdings; and, in the
+  same order, the best edge of each place in the payload and label it would leave without one, so a
+  label or a place is never dropped: at most the cap plus places times labels. A value the cap
+  dropped an edge of is marked on the leg.
   Every crossing carries the count of other conversations the value was held from, taken when the
   payload is matched, over the holdings valid at the payload's time, by distinct conversation (three
   holdings in one conversation count once). The number bounds the cost; it still chooses which
@@ -324,8 +328,8 @@ implements one (`docs/LIVE-E2E.md` numbers its live scenarios with an R too; tho
   conversation's own edge stands alone.
 - **R8** Whether a value anchors follows the label type the classifier gave it at the leg where the
   entity received it; a case states that type.
-- **R9** The defaults, each a setting: at most 30 edges per value at one payload, and a retention
-  of 15 minutes.
+- **R9** The defaults, each a setting: 30 edges per value at one payload (past them only the best edge of a place
+  and label they leave out), and a retention of 15 minutes.
 - **R10** A persistent entity needs nothing beyond its scope (its kind's, or declared) to cross: a
   shared agent mixes its users by definition, and declaring it is the acceptance.
 
