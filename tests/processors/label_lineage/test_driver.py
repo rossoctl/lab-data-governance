@@ -1570,3 +1570,56 @@ def test_a_derivation_that_leaves_the_cursor_restamps_the_row(configured_db: str
     with pytest.raises(db.LockLost):
         with db.transaction() as tx:
             _driver.advance_from(tx, driver.PROCESSOR_NAME, cursor, cursor, before)
+
+
+def _queue_again_during(monkeypatch, dsn: str, trace: str) -> None:
+    """Queue *trace* again from another connection while its derivation runs (a correction arriving meanwhile)."""
+    real = driver.derive_and_persist
+
+    def derive(tx, trace_id, *args):
+        out = real(tx, trace_id, *args)
+        if trace_id == trace:
+            with psycopg.connect(dsn, autocommit=True) as other:
+                other.execute("SELECT dg_queue_label_trace(%s)", (trace,))
+        return out
+
+    monkeypatch.setattr(driver, "derive_and_persist", derive)
+
+
+def _generations(dsn: str) -> list[tuple]:
+    return _q(dsn, "SELECT trace_id, generation FROM label_lineage_dirty_traces ORDER BY 1")
+
+
+@pytest.mark.parametrize("arm", ["correction", "cursor"])
+def test_a_trace_queued_again_while_it_is_derived_stays_queued(configured_db: str, monkeypatch, arm: str) -> None:
+    """The acknowledgement deletes the generation the arm read: a newer one, queued during the derivation, stays."""
+    from tests.label_lineage.test_cross import _first
+    _seed_input(configured_db, _first())
+    cursor = driver.drain(0, OFF) if arm == "correction" else 0
+    with psycopg.connect(configured_db) as conn:
+        conn.execute("SELECT dg_queue_label_trace('T1')")
+    ((_, read),) = _generations(configured_db)
+    _queue_again_during(monkeypatch, configured_db, "T1")
+    if arm == "correction":
+        driver._redrive_dirty(cursor, OFF, limit=1)
+    else:
+        driver._drain_ready(driver._spec(), cursor, OFF)
+    ((trace_id, newer),) = _generations(configured_db)
+    assert trace_id == "T1" and newer > read
+
+
+def test_a_derivation_outside_a_cursor_run_queues_every_conversation_it_bears_on(configured_db: str) -> None:
+    """A correction of C gives V an SSN; V sent in X1 to X3 inside its interval: each of the three is queued, in the
+    derivation's transaction."""
+    from tests.label_lineage.test_cross import SSN, T0, _trace
+    config = _crossed()
+    for n, x in enumerate(["X3", "X1", "X2"]):
+        _seed_input(configured_db, _trace(x, [(x, "request", "a", "v", {"q": "lookup"}, []),
+                                              (x, "response", "a", "v", {"subject": SSN}, [])],
+                                          T0 + dt.timedelta(seconds=30 + 10 * n)))
+    cursor = driver.drain(0, config)
+    _seed_input(configured_db, _trace("C", [("c1", "request", "a", "v", {"ssn": SSN}, [("SSN", SSN)])], T0))
+    with psycopg.connect(configured_db) as conn:
+        conn.execute("DELETE FROM label_lineage_dirty_traces")
+    driver._derive_fenced(cursor, "C", config, None)
+    assert [r[0] for r in _generations(configured_db)] == ["X1", "X2", "X3"]
