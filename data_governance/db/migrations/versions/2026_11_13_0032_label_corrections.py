@@ -20,7 +20,9 @@ compares, is served by 0031's ``label_occurrences_valid_idx`` (entity, valid_to,
 including valid_from and interaction_id), so it needs no index of its own.
 
 The downgrade deletes the cut rows (derived, re-derivable) before it restores the
-NOT NULLs, so it leaves exactly the schema of 0031.
+NOT NULLs, so it leaves exactly the schema of 0031, and queues every conversation the
+upgrade queues, so 0031's code derives each again under its own rules: until then a leg
+a limit cut shows neither a crossing nor its cut, and a capped row reads as a common value.
 
 ``label_occurrences`` — two columns get the names the code uses: ``evidence`` becomes
 ``label_basis`` (how the leg knew the label: classified, inherited, crossed) and
@@ -52,6 +54,15 @@ down_revision: Union[str, Sequence[str], None] = "0031_label_crossings"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
+# Every conversation that has legs or that label lineage has derived (the set 0028 queued).
+_QUEUE_EVERY_CONVERSATION = """
+    SELECT dg_queue_label_trace(trace_id) FROM (
+        SELECT trace_id FROM label_lineage_trace_status
+        UNION
+        SELECT i.trace_id FROM interactions i JOIN interaction_legs l ON l.interaction_id = i.id
+    ) t ORDER BY trace_id
+    """
+
 
 def upgrade() -> None:
     op.execute("ALTER TABLE label_occurrences RENAME COLUMN evidence TO label_basis")
@@ -80,15 +91,7 @@ def upgrade() -> None:
     )
     op.execute("CREATE INDEX label_sends_entity_idx ON label_sends (entity_id, occurred_at)")
     op.execute("CREATE INDEX label_sends_trace_idx ON label_sends (trace_id)")
-    op.execute(
-        """
-        SELECT dg_queue_label_trace(trace_id) FROM (
-            SELECT trace_id FROM label_lineage_trace_status
-            UNION
-            SELECT i.trace_id FROM interactions i JOIN interaction_legs l ON l.interaction_id = i.id
-        ) t ORDER BY trace_id
-        """
-    )
+    op.execute(_QUEUE_EVERY_CONVERSATION)
 
 
 def downgrade() -> None:
@@ -105,3 +108,4 @@ def downgrade() -> None:
     )
     op.execute("ALTER TABLE label_occurrences RENAME COLUMN holder_entity_id TO entity_id")
     op.execute("ALTER TABLE label_occurrences RENAME COLUMN label_basis TO evidence")
+    op.execute(_QUEUE_EVERY_CONVERSATION)
