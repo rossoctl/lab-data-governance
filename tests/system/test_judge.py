@@ -985,6 +985,25 @@ def test_the_loader_names_the_case_for_a_shape_it_cannot_read(tmp_path: Path, to
         load_case(_yaml(tmp_path, top + "expect:\n" + VERDICT + "  edges: []\n" + expect + see, line=line))
 
 
+@pytest.mark.parametrize("body, error", [
+    ("expect:\n" + VERDICT + "  edges: []\n  evidence: {x: {s1: []}}\n" + SEE_ALL,
+     "Y: expect.evidence names leg 'x', which is no leg index"),
+    ("expect:\n" + VERDICT + "  edges: []\n  marks: {x: [capped 4]}\n" + SEE_ALL,
+     "Y: expect.marks names leg 'x', which is no leg index"),
+    ("expect:\n" + VERDICT + "  edges: []\nclassifier:\n  must_see: {x: [s1]}\n",
+     "Y: classifier.must_see names leg 'x', which is no leg index"),
+    ("steps: [{send: 1-6}, {reclassify: {x: [s1]}}, drain]\nexpect:\n" + VERDICT + "  edges: []\n" + SEE_ALL,
+     "Y: reclassify names leg 'x', which is no leg index"),
+    ("expect:\n  verdict: {'off': allow, 'off': block, conv: block, cross: block}\n  edges: []\n" + SEE_ALL,
+     "Y: duplicated key(s) ['off'] at line"),
+    ("expect:\n" + SEE_ALL, "Y: expect is a mapping of its keys, got None"),
+    ("expect:\n" + VERDICT + "  edges: []\nclassifier:\n", "Y: classifier is a mapping of its keys, got None"),
+])
+def test_the_loader_names_the_case_and_the_key_it_cannot_read(tmp_path: Path, body, error):
+    with pytest.raises(ValueError, match=re.escape(error)):
+        load_case(_yaml(tmp_path, body))
+
+
 def test_the_example_in_the_loader_docstring_loads(tmp_path: Path):
     from . import cases
     text = cases.__doc__.split("every key shown:\n\n", 1)[1].split("\n\n", 1)[0]

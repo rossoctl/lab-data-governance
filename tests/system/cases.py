@@ -185,11 +185,19 @@ def _order(e: Edge):
     return e[0], e[1], e[2], e[3] or ""
 
 
+def _index(name: str, where: str, k: Any) -> int:
+    """A leg key as its index: ``3`` and ``'3'`` are leg 3; anything else is refused."""
+    try:
+        return int(k)
+    except (TypeError, ValueError):
+        raise ValueError(f"{name}: {where} names leg {k!r}, which is no leg index") from None
+
+
 def _cells(name: str, where: str, d: dict | None) -> dict[int, list[str]]:
     """leg index -> units, each leg once (``3`` and ``'3'`` are one leg) and each unit once per leg."""
     out: dict[int, list[str]] = {}
     for k, units in (d or {}).items():
-        if int(k) in out:
+        if _index(name, where, k) in out:
             raise ValueError(f"{name}: {where} names leg {int(k)} twice")
         if len(set(units)) != len(units):
             raise ValueError(f"{name}: {where} lists a unit twice at leg {int(k)}: {units}")
@@ -270,7 +278,7 @@ def _evidence(name: str, line: cl.CaseLine, accepts: dict[str, frozenset[str]], 
     wire = _wire(line)
     out: dict[int, dict[str, frozenset[str]]] = {}
     for k, cells in (d or {}).items():
-        leg = wire.get(int(k))
+        leg = wire.get(_index(name, "expect.evidence", k))
         if leg is None or int(k) in out:
             raise ValueError(f"{name}: expect.evidence names leg {k}, which the line lacks or which it names twice")
         out[int(k)] = {}
@@ -298,7 +306,7 @@ def _marks(name: str, line: cl.CaseLine, d: dict | None) -> dict[int, frozenset[
     wire = _wire(line)
     out: dict[int, frozenset[str]] = {}
     for k, marks in (d or {}).items():
-        if int(k) in out:
+        if _index(name, "expect.marks", k) in out:
             raise ValueError(f"{name}: expect.marks names leg {int(k)} twice")
         if not isinstance(marks, list):
             raise ValueError(f"{name}: expect.marks at leg {k}: a list of marks, got {marks!r}")
@@ -406,7 +414,13 @@ CLASSIFIER_KEYS = {"must_see", "must_miss", "authored"}
 
 def load_case(case_dir: Path) -> Case:
     name = case_dir.name
-    d: dict[str, Any] = yaml.load((case_dir / "case.yaml").read_text(), Loader=_StrictLoader)
+    try:
+        d: dict[str, Any] = yaml.load((case_dir / "case.yaml").read_text(), Loader=_StrictLoader)
+    except ValueError as exc:
+        raise ValueError(f"{name}: {exc}") from None
+    for key in ("expect", "classifier"):
+        if key in d and not isinstance(d[key], dict):
+            raise ValueError(f"{name}: {key} is a mapping of its keys, got {d[key]!r}")
     expect = d.get("expect", {})
     classifier = d.get("classifier", {})
     for where, keys, allowed in (("top-level ", d, TOP_KEYS), ("expect ", expect, EXPECT_KEYS),
