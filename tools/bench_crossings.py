@@ -106,9 +106,9 @@ def measured():
         driver.derive_and_persist, driver.load_priors = real_derive, real_load
 
 
-def rows(dsn: str, sql: str) -> list[tuple]:
+def rows(dsn: str, sql: str, params: tuple = ()) -> list[tuple]:
     with psycopg.connect(dsn) as conn:
-        return conn.execute(sql).fetchall()
+        return conn.execute(sql, params).fetchall()
 
 
 def constant(dsn: str, gap_s: int, n: int = 200) -> None:
@@ -125,10 +125,10 @@ def constant(dsn: str, gap_s: int, n: int = 200) -> None:
             cursor = driver.drain(cursor, CONFIG)
             times.append(seen["derive_s"][trace])
             if i in (2, 3, 4, 5, 10, 15, 16, 50, 100, 150, 200):
-                (edges,), = rows(dsn, f"SELECT count(*) FROM label_crossings c JOIN payload_label_edges e "
-                                      f"USING (edge_id) WHERE c.trace_id = '{trace}'")
-                capped = rows(dsn, f"SELECT conversations FROM label_crossings WHERE trace_id = '{trace}' "
-                                   f"AND edge_id IS NULL")
+                (edges,), = rows(dsn, "SELECT count(*) FROM label_crossings c JOIN payload_label_edges e "
+                                      "USING (edge_id) WHERE c.trace_id = %s", (trace,))
+                capped = rows(dsn, "SELECT conversations FROM label_crossings WHERE trace_id = %s "
+                                   "AND edge_id IS NULL", (trace,))
                 print(f"| {i} | {times[-1] * 1e3:.1f} | {statistics.median(times[-10:]) * 1e3:.1f} | "
                       f"{seen['loaded'][trace]} | {edges} | {capped[0][0] if capped else '-'} |")
     (occ,), = rows(dsn, "SELECT count(*) FROM label_occurrences")
@@ -171,7 +171,7 @@ def many(dsn: str) -> None:
                 t = time.perf_counter()
                 d = fold.derive(trace, CONFIG.finder, CONFIG.scopes, CONFIG.crossing)
                 folds.append(time.perf_counter() - t)
-        (k,), = rows(dsn, f"SELECT max(word_count) FROM label_occurrences WHERE holder_entity_id = '{p}'")
+        (k,), = rows(dsn, "SELECT max(word_count) FROM label_occurrences WHERE holder_entity_id = %s", (p,))
         print(f"| {p} | {size:,} | {len(texts[p].encode()):,} | {k} | {len(cross.window_hashes(texts[p], k)):,} | "
               f"{len(trace.priors):,} | {statistics.median(loads) * 1e3:.1f} | "
               f"{statistics.median(folds) * 1e3:.1f} | {seen['derive_s'][f'S-{p}'] * 1e3:.1f} | {len(d.levels)} |")
