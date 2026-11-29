@@ -523,6 +523,35 @@ def test_the_verdict_is_the_decision_history_of_the_records_that_evidence_the_fl
     assert (got, why) == (verdict, problem)
 
 
+@pytest.mark.parametrize("mode", MODES)
+def test_a_version_with_no_tier_row_is_a_problem_in_every_mode(monkeypatch, mode):
+    """Every version is written with its tier row, so a version without one is red in every mode, whether or not
+    the case names a tier. The engine's own read runs on a connection that holds only the risk records."""
+    from . import engine
+    risk = [("i1", 1, "low", "allow", [], ["request"], {}, 0, False),
+            ("i1", 2, "high", "block", [], ["request"], {}, None, None)]
+
+    class Rows(list):
+        def fetchall(self):
+            return self
+
+    class Conn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def execute(self, sql, *args):
+            return Rows(risk if "interaction_risk_records" in sql else [])
+
+    monkeypatch.setattr(engine.psycopg, "connect", lambda dsn: Conn())
+    case = _case()
+    obs = engine._read(case, render(case.id, case.units, case.line).rendered, "dsn", mode)
+    assert [p for p in obs.problems if "tier row" in p] == ["risk record i1 v2 has no tier row"]
+    assert _judge(case, problems=obs.problems).status == "RED"
+
+
 def test_a_stated_history_shows_every_late_finding_and_a_named_tier_on_every_version():
     records = [_record(1, ["request"], "allow", 1), _record(2, ["request"], "block", 2, True)]
     assert verdict_at(records, "request", listed=True)[1] == ("allow", "block late")
