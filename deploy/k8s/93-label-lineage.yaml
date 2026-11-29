@@ -17,7 +17,9 @@
 # (RISK_INHERITED_LABELS on 85-leg-ready.yaml) whether to act on it.
 #
 # Same slim image as the receiver (deployments differ only by `command:`), the
-# migrate init container like every sibling (ADR-0002), single replica with no
+# migrate init container like every sibling (ADR-0002; with LABEL_CROSS_CONVERSATION
+# on, an upgrade across migration 0032 scales this Deployment to zero first, see
+# deploy/k8s/README.md), single replica with no
 # surge for the same single-cursor reason as 90-data-lineage.yaml. maxSurge: 0
 # does not stop an evicted pod overlapping its replacement, so the processor holds
 # a session lock (consumer:label_lineage) and a second pod waits for it rather than
