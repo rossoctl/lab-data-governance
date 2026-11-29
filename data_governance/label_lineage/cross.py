@@ -29,8 +29,8 @@ matched values draws nothing; one anchoring identifier alone is *value-only*; an
 anchoring identifier and another matched value of the same record are
 *corroborated*. A value without a record (an unstructured payload, part of a longer
 string) is value-only at most. Pure: the driver loads the holdings, the fold calls
-this module, nothing here reads the database, and the clock only at startup
-(:func:`configured` checks that the retention fits the calendar).
+this module, nothing here reads the database or the clock (:func:`configured` checks
+that the retention fits the calendar from the latest time a leg can carry).
 """
 
 from __future__ import annotations
@@ -86,6 +86,12 @@ HOLDINGS_PER_ENTITY = "holdings_per_entity"
 PAYLOAD_BYTES = "payload_bytes"
 CANDIDATES_PER_PAYLOAD = "candidates_per_payload"
 LIMITS = (HOLDINGS_PER_ENTITY, PAYLOAD_BYTES, CANDIDATES_PER_PAYLOAD)
+#: The largest holdings limit: the load counts one past it, as a database bigint. The other limits meet
+#: only Python's integers (a slice, a comparison), so they have none.
+MOST_HOLDINGS = 2**63 - 2
+#: The latest event time a leg can carry: a leg's time is a span's, which the wire carries as unsigned 64-bit
+#: nanoseconds since 1970 and the receiver keeps to the microsecond (2554-07-21).
+LATEST_LEG_TIME = dt.datetime(1970, 1, 1, tzinfo=dt.timezone.utc) + dt.timedelta(microseconds=(2**64 - 1) // 1000)
 
 
 class InvalidCrossing(ValueError):
@@ -128,7 +134,8 @@ def configured(env: Mapping[str, str] = os.environ) -> Crossing | None:
     """The crossing configuration from the environment, ``None`` while the switch is
     off (unset: off). Every setting is parsed whether the switch is on or off, so an
     invalid one stops the processor at startup either way: anything but on/off, a
-    limit that is not a positive integer, a retention the calendar cannot hold, an
+    limit that is not a positive integer (a holdings limit past :data:`MOST_HOLDINGS`
+    included), a retention the calendar cannot hold, an
     empty anchor list or an anchor that is no label type of the classifier raises;
     nothing falls back. A limit left unset is no limit."""
     on = switch_on(env)
@@ -138,7 +145,7 @@ def configured(env: Mapping[str, str] = os.environ) -> Crossing | None:
     crossing = Crossing(anchors=_anchors(env),
                         edges_per_value=_positive(env, EDGES_PER_VALUE_ENV_VAR, DEFAULT_EDGES_PER_VALUE),
                         retention=_retention(env),
-                        holdings_limit=_positive(env, HOLDINGS_LIMIT_ENV_VAR, None),
+                        holdings_limit=_positive(env, HOLDINGS_LIMIT_ENV_VAR, None, most=MOST_HOLDINGS),
                         payload_bytes=_positive(env, PAYLOAD_BYTES_ENV_VAR, None),
                         candidates_limit=_positive(env, CANDIDATES_LIMIT_ENV_VAR, None))
     return crossing if on else None
@@ -162,19 +169,22 @@ def _anchors(env: Mapping[str, str]) -> frozenset[str]:
 
 
 def _retention(env: Mapping[str, str]) -> dt.timedelta:
-    """``LABEL_CROSS_RETENTION_SECONDS``, checked by building an interval the way the fold
-    does (``received + retention``) from now, so one the calendar cannot hold stops the
-    processor here, not at the first derivation."""
+    """``LABEL_CROSS_RETENTION_SECONDS``, checked by building the interval the fold does
+    (``received + retention``) from the latest time a leg can carry
+    (:data:`LATEST_LEG_TIME`), and one day further, so that its end is also a date in a
+    session of any time zone: a retention that passes never overflows at a leg, and one
+    the calendar cannot hold stops the processor here, not at a derivation."""
     seconds = _positive(env, RETENTION_ENV_VAR, int(DEFAULT_RETENTION.total_seconds()))
     try:
         retention = dt.timedelta(seconds=seconds)
-        dt.datetime.now(dt.timezone.utc) + retention
+        LATEST_LEG_TIME + retention + dt.timedelta(days=1)
     except OverflowError:
-        raise InvalidCrossing(f"{RETENTION_ENV_VAR}={seconds} is longer than a date can reach") from None
+        raise InvalidCrossing(f"{RETENTION_ENV_VAR}={seconds} is longer than a date can reach from the latest "
+                              f"time a leg can carry ({LATEST_LEG_TIME:%Y-%m-%d})") from None
     return retention
 
 
-def _positive(env: Mapping[str, str], name: str, default: int | None) -> int | None:
+def _positive(env: Mapping[str, str], name: str, default: int | None, most: int | None = None) -> int | None:
     raw = env.get(name)
     if raw is None or not raw.strip():
         return default
@@ -182,8 +192,9 @@ def _positive(env: Mapping[str, str], name: str, default: int | None) -> int | N
         value = int(raw)
     except ValueError:
         value = 0
-    if value < 1:
-        raise InvalidCrossing(f"{name} must be a positive integer; got {raw!r}")
+    if value < 1 or (most is not None and value > most):
+        raise InvalidCrossing(f"{name} must be a positive integer{'' if most is None else f' of at most {most}'}; "
+                              f"got {raw!r}")
     return value
 
 

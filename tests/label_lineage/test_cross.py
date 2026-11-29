@@ -102,6 +102,16 @@ def test_an_invalid_configuration_raises(env):
         cross.configured(env)
 
 
+def test_a_holdings_limit_the_database_cannot_count_past_is_refused():
+    """The load counts one past the holdings limit as a database bigint, so the largest limit is 2**63 - 2."""
+    most = 2**63 - 2
+    assert cross.configured({cross.SWITCH_ENV_VAR: "on", cross.HOLDINGS_LIMIT_ENV_VAR: str(most)}).holdings_limit == most
+    for raw in (str(most + 1), "1" * 80):
+        with pytest.raises(cross.InvalidCrossing, match=rf"{cross.HOLDINGS_LIMIT_ENV_VAR} must be a positive integer "
+                                                        rf"of at most {most}; got '{raw}'"):
+            cross.configured({cross.HOLDINGS_LIMIT_ENV_VAR: raw})          # with the switch off too
+
+
 def test_an_unknown_anchor_is_named_with_where_the_label_types_are():
     with pytest.raises(cross.InvalidCrossing, match=r"'SNN', which the classifier does not label; a label type is "
                                                     r"one of the TAG column of .*EntityTypesForTokenClassification"):
@@ -880,3 +890,25 @@ def test_a_holding_fed_by_two_crossings_begins_at_the_later():
     d = fold.derive(dataclasses.replace(t, legs=legs, priors=tuple(priors)), find.exact, crossing=ON)
     assert sorted(e.came_from.at.interaction_id for e in d.edges if e.to.at.interaction_id == "a2") == ["a1", "a1b"]
     assert [(h.occurrence.at.interaction_id, h.valid_from) for h in d.holdings] == [("a2", s(25))]
+
+
+def test_the_latest_leg_time_is_what_the_receiver_reads_from_the_largest_wire_time():
+    from data_governance.processors.otlp_receiver.translate import _ns_to_dt
+    assert cross.LATEST_LEG_TIME == _ns_to_dt(2**64 - 1)
+
+
+def test_the_longest_retention_never_overflows_at_a_leg_and_one_second_more_is_refused():
+    """The startup check adds the retention to the latest time a leg can carry, and a day more. The longest it
+    accepts, at a leg of that time, ends a date that is a date in every time zone; one second more stops startup."""
+    last = dt.datetime.max.replace(tzinfo=dt.timezone.utc)
+    longest = (last - cross.LATEST_LEG_TIME - dt.timedelta(days=1)) // dt.timedelta(seconds=1)
+    c = cross.configured({cross.SWITCH_ENV_VAR: "on", cross.RETENTION_ENV_VAR: str(longest)})
+    assert c.retention == dt.timedelta(seconds=longest)
+    t = _trace("T1", [("1", "request", "a", "v", {"ssn": SSN}, [("SSN", SSN)]),
+                      ("1", "response", "a", "v", {"ok": True}, [])], cross.LATEST_LEG_TIME - dt.timedelta(seconds=2))
+    (h,) = fold.derive(t, find.exact, crossing=c).holdings
+    assert h.valid_to == cross.LATEST_LEG_TIME - dt.timedelta(seconds=2) + c.retention
+    assert (h.valid_to + dt.timedelta(hours=23)).year == 9999
+    with pytest.raises(cross.InvalidCrossing, match=rf"{cross.RETENTION_ENV_VAR}={longest + 1} is longer than a date "
+                                                    r"can reach from the latest time a leg can carry \(2554-07-21\)"):
+        cross.configured({cross.RETENTION_ENV_VAR: str(longest + 1)})          # with the switch off too

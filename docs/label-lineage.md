@@ -91,7 +91,9 @@ risk flag says, as the rest of label lineage). The policy reads a crossed label 
 has `RISK_INHERITED_LABELS=on` and this switch on (below). Every `LABEL_CROSS_*` setting is read at startup whether the switch is on or off, and an
 invalid one exits 2: a label type in `LABEL_CROSS_ANCHORS` that is not in the classifier's tag table
 (the TAG column of `processors/classification/_config_data/EntityTypesForTokenClassification_with_tags.csv`),
-a retention that reaches past the last date, a limit that is not a positive integer. An anchor name is
+a retention that reaches past the last date from the latest time a leg can carry (2554-07-21, a span's
+unsigned 64-bit nanoseconds; one day of margin keeps the end a date in any time zone), a limit that is not a positive integer, and a `LABEL_CROSS_HOLDINGS_PER_ENTITY` past
+2^63 − 2 (the load counts one past it as a database bigint). An anchor name is
 checked against that file, not against the label set of the loaded model: a type the model emits and
 the file lacks cannot be made an anchor. With it on, at each leg in wire order:
 
