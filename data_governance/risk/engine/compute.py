@@ -445,7 +445,10 @@ def prepare_interaction_risk(
     re-delivered, never silently skipped). The closure re-checks idempotency
     at write time (FR-DAS-014), under the interaction lock so no concurrent
     writer can interleave: identical to the latest stored version ⇒ no
-    insert, no NOTIFY. The lock is held until the caller's transaction ends.
+    insert, no NOTIFY. The tier is not compared: a version's tier is the tier
+    it was decided at when it was written, and a later computation that
+    reaches the same record at another tier writes nothing, so the stored
+    tier stays. The lock is held until the caller's transaction ends.
 
     Raises whatever gathering or deciding raises —
     :class:`~.evidence.InteractionNotFoundError`, the typed

@@ -20,7 +20,7 @@ GitHub clones only, and `run-all.sh` runs the whole experiment and checks each s
 | `exchange_id`, `waited_ms` | always | the exchange asked about; the time this request waited |
 | `verdict`, `version` | decided, unjudged | the record's enforcement type as the policy wrote it (a gate denies only those in its `deny_on`, by default `block`), and its version |
 | `reason` | unjudged | `body_not_captured` or `body_truncated` |
-| `tier` | decided, unjudged, when the record has a tier row | the tier of evidence that decided the record: `0` classification, `1` the labels known inside the conversation, `2` the crossed labels (below); on a non-block, the highest tier asked; left out for a record with no tier row (written before migration 0033, or by a leg-ready pod still on an older image during a rollout) |
+| `tier` | decided, unjudged, when the record has a tier row | the tier of evidence that decided the record: `0` classification, `1` the labels known inside the conversation, `2` the crossed labels (below); on a non-block, the highest tier asked; left out for a record with no tier row (below) |
 | `rules` | decided, unjudged | the rule ids that fired on the record; `[]` when none |
 | `labels` | decided, unjudged | the sorted distinct categories of the request payload's own findings (a finding's entity type when its category is empty); `[]` when none or not classified |
 | `redacted_payload` | a `block`, decided or unjudged, whose payload renders | the classifier's text of the payload, each finding replaced by `[<label>]` |
@@ -38,11 +38,19 @@ GitHub clones only, and `run-all.sh` runs the whole experiment and checks each s
 crossed labels), keeps the strictest decision on the catalog's enforcement order (among equals the highest tier's; an
 enforcement type the order does not rank, or none, ranks with `allow`, so a lower tier's `allow` never replaces the
 full evidence's answer, and a lower tier's `block` or `redact` does), and records the tier that decided it: the first
-tier that blocks, else the highest asked (`interaction_risk_tiers`, one row per record version, `0` with inherited labels off). When a lower
-tier cannot be asked, a block already answered stands, at the first tier that blocked; if only the full evidence's
-answer blocks, the record says the first tier past the failure that has the full evidence (the highest, unless
-nothing crossed into the leg), and that tier is not revised when the policy answers again (the record is unchanged,
-so no version and no tier row is written). A version
+tier that blocks, else the highest asked (`interaction_risk_tiers`, one row per record version, `0` with inherited
+labels off). A version's tier is the tier it was decided at when it was written: a later computation that reaches the
+same record at another tier writes nothing, so the stored and served tier stays. When a lower tier cannot be asked, a
+block already answered stands, at the first tier that blocked; if only the full evidence's answer blocks, the record
+says the first tier past the failure that has the full evidence (the highest, unless nothing crossed into the leg),
+and that tier stays when the policy answers again. A version with no tier row has no tier: one written before
+migration 0033 or while the database was below it, one written by a leg-ready pod still on an older image during a
+rollout, and every version written before a downgrade of 0033, which drops the table with its rows for good. Each
+computation of a leg asks the policy for the full evidence when the evidence changed, and for each lower tier whose
+input differs from the full evidence's and from the tier below it every time: with inherited labels off one round
+trip, none for a leg re-delivered with unchanged evidence; with `RISK_INHERITED_LABELS=on` up to two, one on such a
+leg; with the cross switch on too up to three, two on such a leg. A priority decision waits for each of those round
+trips before its record is written. A version
 stricter than the latest earlier one that evidenced the same legs is a late finding (`late` on its row, leg-ready's
 `late_findings_total`); it does not reach back. What is built is the tiers at the level of the decision record. What
 is not: an answer before label lineage is ready. A record is still written only once its leg is ready with all the

@@ -470,3 +470,48 @@ def test_an_unusable_answer_at_a_lower_tier_keeps_a_known_block(monkeypatch, inh
         return
     decision, tier = compute._decide(interaction_id=_IX, opa_client=client, evidence=_evidence(inherited=inherited))
     assert (decision.enforcement_type, tier, decision.triggered_rules[0]) == recorded
+
+
+# --- what a version's tier is when nothing new is written -----------------------------------------------
+
+
+class _OnSsn(_Policy):
+    """Blocks on an SSN anywhere in the request flow, with one rule id whatever the tier."""
+
+    def evaluate(self, *, interaction_id: str, opa_input: dict) -> OpaDecision:
+        self.calls.append(opa_input)
+        items = opa_input["flows"]["request"]["data_items"]
+        ssn = any(e.get("entity_type") == "SSN" for item in items for e in item.get("entities", []))
+        return OpaDecision(risk_level="high" if ssn else "low", enforcement_type="block" if ssn else "allow",
+                           allowed_actions=[], explanation=None, triggered_rules=["R"], confidence=0.5,
+                           policy_version="1")
+
+
+def test_a_tier_change_with_an_unchanged_record_writes_nothing(interaction: str, monkeypatch) -> None:
+    """The SSN moves from the conversation's own label to the crossed one (same tags, levels and counts, so the
+    record is unchanged): the block is decided at tier 2 now, and the stored tier stays 1, the tier the version was
+    decided at when it was written."""
+    dob = dataclasses.replace(INSIDE, entity_type="DOB")
+    first = labels.Inherited(mode="on", cross=True,
+                             by_leg={"request": [INSIDE, dataclasses.replace(CROSSED, entity_type="DOB")]})
+    then = labels.Inherited(mode="on", cross=True, by_leg={"request": [dob, CROSSED]})
+    _compute(monkeypatch, _evidence(inherited=first), _OnSsn())
+    _decision, tier = compute._decide(interaction_id=_IX, opa_client=_OnSsn(), evidence=_evidence(inherited=then))
+    _compute(monkeypatch, _evidence(inherited=then), _OnSsn())
+    assert tier == 2
+    assert [(v, e, t, late) for v, e, _r, t, late in _rows(interaction)] == [(1, "block", 1, False)]
+
+
+@pytest.mark.parametrize("inherited, first, again", [
+    (None, 1, 0),           # off: the full evidence when it changed, the cache when not
+    (ON, 2, 1),             # on: tier 0 asked again on every computation
+    (ON_CROSS, 3, 2),       # both switches: tiers 0 and 1 asked again
+])
+def test_the_policy_is_asked_once_per_tier_and_again_below_the_full_evidence(interaction: str, monkeypatch,
+                                                                             inherited, first, again) -> None:
+    """A leg computed, then re-delivered with unchanged evidence: one version, and the round trips per computation."""
+    p1, p2 = _Policy(), _Policy()
+    _compute(monkeypatch, _evidence(inherited=inherited), p1)
+    _compute(monkeypatch, _evidence(inherited=inherited), p2)
+    assert (len(p1.calls), len(p2.calls)) == (first, again)
+    assert len(_rows(interaction)) == 1
