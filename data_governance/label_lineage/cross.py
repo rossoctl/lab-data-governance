@@ -17,7 +17,8 @@ is searched), payload bytes (only the first bytes of the projected payload are s
 is found there is asserted, at a level the whole text could raise; with the candidates
 limit also set, the candidates counted are the prefix's, so the prefix can assert what
 the whole text, over that limit, would not), candidates per payload (more candidates
-than the limit: nothing is asserted). A leg
+than the limit: nothing is asserted; a candidate is one holding found at one place of
+the payload). A leg
 a limit cut is marked with the limit's name (:data:`LIMITS`); a cut result is never
 silently partial. No limit has a default number, because none can be reasoned to
 without traffic: the producer already caps a payload (``max_payload_bytes``, 4096 by
@@ -356,14 +357,15 @@ def leaving(memory: Memory, crossing: Crossing, entity_id: str, output: Projecte
     and the limits that cut the result (:data:`LIMITS`).
 
     0. The limits: when the entity holds more than its limit (*held*: its occurrences
-       valid at *t*, in every conversation), nothing is searched; only the payload's
-       first bytes are searched when it is longer than its limit.
+       valid at *t*, other conversations' and this one's so far), nothing is searched;
+       only the payload's first bytes are searched when it is longer than its limit.
     1. Match by text: the holdings found in the payload and valid at *t*. One of this
        conversation's own holdings whose leg the fold already routes here (*routed*)
        is that edge already, never drawn again (R7).
     2. Assert by origin: the holdings found, grouped by the leg and record they were
        received in, under the rule table, unless they are more than the candidates
-       limit: then nothing is asserted. One occurrence per edge, remembering its
+       limit (each holding counts once per place it is found at here): then nothing is
+       asserted. One occurrence per edge, remembering its
        holding's occurrence as its source: an origin held at several places of one
        received leg reaches a span here by one edge, the strongest of its crossings
        (R3), and of equal ones the holding first by its occurrence.

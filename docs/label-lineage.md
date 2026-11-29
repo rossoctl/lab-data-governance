@@ -185,8 +185,10 @@ transaction is fenced on the processor's cursor row: it commits only if nothing 
 since the derivation began; otherwise it rolls back whole, its queue entry stays, and the worker exits 5.
 
 **The limits**, each unset by default (no limit) and applied where a persistent entity sends a payload:
-`LABEL_CROSS_HOLDINGS_PER_ENTITY` (more occurrences valid at the payload's time, in every conversation,
-than the limit: nothing is searched or loaded for that leg, the count is its cost),
+`LABEL_CROSS_HOLDINGS_PER_ENTITY` (more occurrences valid at the payload's time than the limit, the other
+conversations' and those this conversation registered before the leg counted together: nothing is
+searched for that leg; when the other conversations' alone are over the limit nothing is loaded for it
+either, the count is its cost),
 `LABEL_CROSS_PAYLOAD_BYTES` (only the first bytes of the projected payload are searched: what is found in
 that prefix is asserted, at a level that may be lower than the whole text would give, and the leg is
 marked; with `LABEL_CROSS_CANDIDATES_PER_PAYLOAD` also set, the candidates counted are the prefix's, so
@@ -310,11 +312,15 @@ implements one (`docs/LIVE-E2E.md` numbers its live scenarios with an R too; tho
   dropped an edge of is marked on the leg.
   Every crossing carries the count of other conversations the value was held from, taken when the
   payload is matched, over the holdings valid at the payload's time, by distinct conversation (three
-  holdings in one conversation count once). The number bounds the cost; it still chooses which
-  origins are drawn, so an origin beyond it is not shown (the value still reads *ambiguous*). A limit set on the leg comes first: with
-  `LABEL_CROSS_CANDIDATES_PER_PAYLOAD` set, a value held very often counts toward that limit like any
-  other and can cut the leg (marked incomplete). A candidate is a holding found: a value held at
-  several places of one received leg is as many candidates, though it draws one edge.
+  holdings in one conversation count once). The cap bounds the edges a value draws, not the search:
+  that costs one lookup per start boundary and held length, a whole-value check per type and place,
+  and one entry per holding found at each place, which only `LABEL_CROSS_HOLDINGS_PER_ENTITY` and
+  `LABEL_CROSS_PAYLOAD_BYTES` bound. The cap still chooses which origins of one place and label are
+  drawn, so an origin beyond it is not shown (the value still reads *ambiguous*). A limit set on the
+  leg comes first: with `LABEL_CROSS_CANDIDATES_PER_PAYLOAD` set, a value held very often counts toward
+  that limit like any other and can cut the leg (marked incomplete). A candidate is one holding found
+  at one place of the sent payload: a value held at several places of one received leg is as many
+  candidates, though it draws one edge, and a value sent at several places is a candidate per place.
 - **R3** A value with several origins carries the strongest of their levels and is marked
   *ambiguous*; inside its conversation that holds whether or not the cap drew every origin. A
   persistent entity that receives a capped value holds only the origins that were drawn, so a later
