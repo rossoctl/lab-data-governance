@@ -205,11 +205,18 @@ def test_a_changed_level_alone_is_a_change(configured_db: str) -> None:
 
 # --- the correction and the limits ------------------------------------------------------------------
 
+def _correct(tx: db.Transaction, trace_id: str, before: set[tuple]) -> list[str]:
+    """What a derivation outside a cursor run does after its write: queue what :func:`store.affected` returns."""
+    traces = store.affected(tx, trace_id, before)
+    store.queue(tx, traces)
+    return traces
+
+
 def _write_and_correct(d: fold.Derivation) -> list[str]:
     with db.transaction() as tx:
         before = store.occurrences(tx, d.trace_id)
         store.write(tx, d, "exact")
-        return store.correct(tx, d.trace_id, before)
+        return _correct(tx, d.trace_id, before)
 
 
 def _queued(dsn: str) -> list[str]:
@@ -284,7 +291,7 @@ def test_a_row_taken_over_from_another_trace_becomes_the_new_trace_s(configured_
         before = store.occurrences(tx, "T9")
         taken = store.taken_over(tx, moved)
         store.write(tx, moved, "exact")
-        queued = store.correct(tx, "T9", before | taken)
+        queued = _correct(tx, "T9", before | taken)
     assert len(taken) == len(first.holdings)
     assert queued == ["S05", "S20", "T1"]          # T1 sent inside the old interval only
     assert _rows(configured_db, "SELECT DISTINCT trace_id FROM label_occurrences") == [("T9",)]

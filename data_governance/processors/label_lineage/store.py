@@ -1,6 +1,7 @@
 """Writing a :class:`~data_governance.label_lineage.summary.Derivation` to the four
 tables of migration 0024 and the four of 0031 and 0032, reading back what risk needs to know
-changed, and queueing the conversations a changed occurrence bears on (:func:`correct`).
+changed, and finding the conversations a changed occurrence bears on (:func:`affected`), which the driver
+queues with :func:`queue`.
 
 The rows mirror the dataclasses: an edge row is the edge's two occurrences
 flattened, a leg row is a :class:`LegSummary`, the status row is the trace's
@@ -223,7 +224,7 @@ def _write_sends(tx: db.Transaction, derivation: Derivation) -> None:
 
 def occurrences(tx: db.Transaction, trace_id: str) -> set[tuple]:
     """The trace's ``label_occurrences`` rows as (entity, valid from, valid to, the whole
-    row): what :func:`correct` compares before and after a derivation."""
+    row): what :func:`affected` compares before and after a derivation."""
     return set(tx.fetch_all("SELECT holder_entity_id, valid_from, valid_to, to_jsonb(o)::text FROM label_occurrences o "
                             "WHERE trace_id = %s", (trace_id,)))
 
@@ -261,13 +262,6 @@ SELECT DISTINCT s.trace_id
  WHERE s.trace_id <> %s
  ORDER BY s.trace_id
 """
-
-
-def correct(tx: db.Transaction, trace_id: str, before: set[tuple]) -> list[str]:
-    """Queue, in *tx*, what :func:`affected` returns. Returns the queued traces."""
-    traces = affected(tx, trace_id, before)
-    queue(tx, traces)
-    return traces
 
 
 def queue(tx: db.Transaction, traces) -> None:
