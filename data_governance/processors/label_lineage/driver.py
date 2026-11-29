@@ -15,8 +15,10 @@ The discipline is leg-ready's and data lineage's, nothing new:
   ``label_lineage`` cursor to the run's last leg: edges upserted, leg rows
   upserted, each trace's rows the derivation did not produce deleted (set
   membership), the status row upserted (:mod:`.store`). A crash re-does the run;
-  the derivation is idempotent and order-independent, a function of committed
-  state.
+  the derivation is idempotent, a function of committed state. With the cross
+  switch off it does not depend on the order traces are derived in; with it on a
+  derivation reads what other conversations registered, and the correction (below)
+  is what makes the final rows independent of that order.
 - **Correction replay.** An independent dirty-trace queue re-derives corrected
   parents, endpoints, times, trace membership and deleted legs after the cursor
   has passed them. Each derivation takes the shared trace lock before reading;

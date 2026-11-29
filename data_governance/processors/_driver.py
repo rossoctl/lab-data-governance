@@ -128,10 +128,13 @@ def advance_from(tx: db.Transaction, processor_name: str, expected: int, seq: in
 
     A sole-consumer lock check and the unit's transaction run on different
     connections: a consumer that stalls between them can lose its lock while a
-    replacement does the same work. This conditional update closes that window. It
-    takes the cursor row's lock, so the stalled writer waits for the
-    replacement's commit, then finds the row moved and rolls back its whole unit
-    instead of landing an older result and moving the cursor backwards."""
+    replacement does the same work. Together the two calls fence the unit from its
+    stamp read on: this update holds the cursor row's lock until the unit ends, so a
+    :func:`read_stamp` meanwhile waits for that commit, and a unit that finds the row
+    written since its read rolls back whole instead of landing an older result and
+    moving the cursor backwards. A stall before :func:`read_stamp` is not fenced: the
+    stalled unit reads the replacement's stamp, and the row lock orders the two units
+    one after the other."""
     if tx.fetch_one(
         "UPDATE processor_state SET last_processed_seq = %s, updated_at = clock_timestamp() "
         "WHERE processor_name = %s AND last_processed_seq = %s AND updated_at = %s RETURNING 1",

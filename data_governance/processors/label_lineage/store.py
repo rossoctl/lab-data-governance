@@ -265,8 +265,12 @@ SELECT DISTINCT s.trace_id
 
 
 def queue(tx: db.Transaction, traces) -> None:
-    """Queue *traces* for derivation again, in sorted order: one transaction that queues
-    several takes their queue rows in the order every other queue writer takes them."""
+    """Queue *traces* for derivation again, in sorted order. Python sorts by code point; for
+    lowercase-hex trace ids that is also the database's ``ORDER BY trace_id``, which the
+    0028 triggers and the 0032 upgrade queue in, so those writers and this one take the
+    queue rows of several traces in one order. The order covers queue rows only: a writer
+    that takes no trace lock can take a queue row and then wait for another row that a
+    transaction queueing here already holds."""
     tx.execute_many("SELECT dg_queue_label_trace(%s)", [(t,) for t in sorted(set(traces))])
 
 
