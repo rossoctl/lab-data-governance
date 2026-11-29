@@ -51,8 +51,9 @@ The keys of a case across conversations (`cases.py` shows each; R1–R10 are the
 
 - **`expect.cross`**: what the `cross` run draws beside `expect.edges`. A crossing carries its level,
   `s1 11>22 vo` (value-only) or `co` (corroborated); the edges that rest on it inside the conversation
-  carry none (`s1 22>23`). The `conv` run must draw exactly `expect.edges`, and the `off` run exactly
-  what the `cross` run draws (inherited labels off changes the verdict only); no pending block excuses either.
+  carry none (`s1 22>23`). The `conv` run must draw exactly `expect.edges`, with no mark and no crossed
+  label, and the `off` run exactly what the `cross` run draws, its edges, evidence and marks (inherited labels
+  off changes the verdict only); no pending block excuses either.
 - **`expect.evidence`**: at a leg, per unit, how the cross run knows it: `classified SSN` (the type the
   model gave the unit's own bytes there; R8 states it at the leg the partner received the value),
   `inherited`, `crossed vo|co`, with ` ambiguous` for several origins. A stated cell is compared exactly;
@@ -182,9 +183,9 @@ sends every span before the processors run, so that record evidences the exchang
 renderer refuses a flagged exchange whose response carries a unit, and the judge one whose response the
 model labelled, so the verdict rests on the request alone.
 
-- **GREEN**: every mode's verdict matches `expect.verdict`, the `conv` run drew exactly `expect.edges`,
-  the `cross` run exactly those and `expect.cross`, with the stated evidence and marks, and the `off` run
-  exactly what the `cross` run drew.
+- **GREEN**: every mode's verdict matches `expect.verdict`, the `conv` run drew exactly `expect.edges`
+  and no mark or crossed label, the `cross` run exactly those and `expect.cross`, with the stated evidence and
+  marks, and the `off` run exactly the edges, evidence and marks the `cross` run drew.
 - **PENDING**: the case states, in `expect.pending`, a reason and exactly what this branch gets wrong in
   the cross run (`missing` and `extra` edges, `verdict` modes, `evidence` and `marks` legs), and the run
   differs in exactly that; or it is held (`held`). A pending case that passes, or differs in any other
@@ -197,7 +198,8 @@ model labelled, so the verdict rests on the request alone.
   whole match of its value, no risk record or disagreeing ones at the flagged leg, a labelled response in the
   flagged exchange), when an edge is drawn by two rows of one label type, origin and place in the receiving
   payload (the edge set would hide it), when the classifier premise is broken in any run, or when the `conv`
-  run drew other edges than `expect.edges` or the `off` run other edges than the `cross` run.
+  run drew other edges than `expect.edges`, a mark or a crossed label, or the `off` run other edges, evidence
+  or marks than the `cross` run.
 
 ## Files
 

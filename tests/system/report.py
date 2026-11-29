@@ -83,10 +83,11 @@ def _kinds(kinds) -> str:
 
 def judge(case: Case, runs: dict[str, Observation]) -> Outcome:
     """Exact: GREEN when every run is what the case states. The conv run (the cross switch off) draws exactly
-    ``expect.edges``; the cross run draws those and ``expect.cross``, with the stated evidence and marks; the off run
-    (the cross switch on, inherited labels off) draws exactly what the cross run draws, and only its verdict differs.
-    Problems reading the rows, a broken classifier premise, an edge drawn twice and an off or conv run with other
-    edges are RED whatever the case says; a pending case is PENDING only when it differs in exactly what it states,
+    ``expect.edges``, with no mark and no crossed label; the cross run draws those and ``expect.cross``, with the
+    stated evidence and marks; the off run (the cross switch on, inherited labels off) draws exactly what the cross
+    run draws, edges, evidence and marks, and only its verdict differs. Problems reading the rows, a broken
+    classifier premise, an edge drawn twice and an off or conv run that draws otherwise are RED whatever the case
+    says; a pending case is PENDING only when it differs in exactly what it states,
     and RED when it differs otherwise or passes."""
     wrong_verdict: set[str] = set()
     reasons: list[str] = []
@@ -130,7 +131,19 @@ def judge(case: Case, runs: dict[str, Observation]) -> Outcome:
             hard.append(f"the {mode} run drew other edges than {what}: "
                         f"missing {fmt_edges(want - runs[mode].edges) or '-'}, "
                         f"extra {fmt_edges(runs[mode].edges - want) or '-'}")
-    notes = [f"{mode}: {n}" for mode in MODES for n in premise(case, runs[mode])]
+    conv, off = runs["conv"], runs["off"]
+    crossed = sorted(leg for leg, cells in conv.evidence.items()
+                     if any(k.startswith("crossed") for kinds in cells.values() for k in kinds))
+    if conv.marks or crossed:
+        hard.append(f"the conv run (the cross switch off) drew marks at {sorted(conv.marks) or '-'}, "
+                    f"crossed labels at {crossed or '-'}")
+    for what, got in (("marks", off.marks), ("evidence", off.evidence)):
+        want = getattr(cross, what)
+        legs = sorted(leg for leg in set(got) | set(want) if (got.get(leg) or {}) != (want.get(leg) or {}))
+        if legs:
+            hard.append(f"the off run drew other {what} than the cross run at legs {legs} "
+                        f"(inherited labels off changes the verdict only)")
+    notes =[f"{mode}: {n}" for mode in MODES for n in premise(case, runs[mode])]
     hard += [f"classifier premise, {n}" for n in notes]
 
     p = case.pending

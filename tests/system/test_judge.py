@@ -46,12 +46,13 @@ def _at(index: int, *findings: tuple[str, str]) -> LegRows:
 
 def _judge(case: Case, cross_edges=None, verdicts=None, legs=None, problems=(), edges=None, evidence=None,
            marks=None):
-    """The conv run draws *edges* (by default the case's own), the cross and off runs *cross_edges* (both with the
-    cross switch on); *problems*, the evidence and the marks are the cross run's."""
+    """The conv run draws *edges* (by default the case's own), the cross and off runs *cross_edges*, the evidence and
+    the marks (both with the cross switch on); *problems* are the cross run's."""
     edges = case.edges if edges is None else edges
     cross_edges = edges | case.cross if cross_edges is None else cross_edges
     verdicts = {**VERDICT_OF, **(verdicts or {})}
-    runs = {"off": _obs("off", cross_edges, verdicts["off"], legs), "conv": _obs("conv", edges, verdicts["conv"], legs)}
+    runs = {"off": _obs("off", cross_edges, verdicts["off"], legs, evidence=evidence, marks=marks),
+            "conv": _obs("conv", edges, verdicts["conv"], legs)}
     runs["cross"] = _obs("cross", cross_edges, verdicts["cross"], legs, problems, evidence, marks)
     return judge(case, runs)
 
@@ -214,6 +215,42 @@ def test_a_stated_mark_and_an_unstated_one_are_both_compared():
     assert _judge(case, marks={3: frozenset({"capped 6"})}).reasons == ["marks at 3: want [capped 4], got [capped 6]"]
     out = _judge(_case(), marks={2: frozenset({"incomplete payload_bytes"})})
     assert out.status == "RED" and out.reasons == ["marks at 2: want [], got [incomplete payload_bytes]"]
+
+
+@pytest.mark.parametrize("marks, evidence, reason", [
+    ({3: frozenset({"incomplete payload_bytes"})}, {}, "marks at [3], crossed labels at -"),
+    ({}, {3: {"s1": frozenset({"crossed vo", "inherited"})}}, "marks at -, crossed labels at [3]"),
+])
+def test_the_conv_run_draws_no_mark_and_no_crossed_label_even_for_a_pending_case(marks, evidence, reason):
+    """With the cross switch off nothing crosses and no limit is applied: a mark or a crossed label in the conv run
+    is red, whatever the case states."""
+    for case in (_case(), _case(pending=Pending("waits", marks=frozenset({3}), evidence=frozenset({3})))):
+        runs = _runs(EDGES)
+        runs["conv"].marks, runs["conv"].evidence = marks, evidence
+        out = judge(case, runs)
+        assert out.status == "RED" and out.reasons[0] == f"the conv run (the cross switch off) drew {reason}"
+    runs = _runs(EDGES)
+    runs["conv"].evidence = {3: {"s1": frozenset({"inherited", "classified MRN"})}}
+    assert judge(_case(), runs).status == "GREEN"
+
+
+@pytest.mark.parametrize("what, off", [
+    ("marks", {"marks": {3: frozenset({"capped 6"})}}),
+    ("marks", {"marks": {}}),
+    ("evidence", {"evidence": {3: {"s1": frozenset({"crossed co"})}}}),
+    ("evidence", {"evidence": {3: {"s1": frozenset()}}}),
+])
+def test_the_off_run_draws_the_marks_and_the_evidence_the_cross_run_draws(what, off):
+    """Inherited labels off changes the verdict only: the off run's marks and evidence are the cross run's."""
+    case = _case(evidence={3: {"s1": frozenset({"crossed vo"})}}, marks={3: frozenset({"capped 4"})})
+    drawn = {"evidence": {3: {"s1": frozenset({"crossed vo"})}}, "marks": {3: frozenset({"capped 4"})}}
+    assert _judge(case, **drawn).status == "GREEN"
+    runs = {m: _obs(m, EDGES, VERDICT_OF[m], **drawn) for m in ("off", "cross")}
+    runs["conv"] = _obs("conv", EDGES, VERDICT_OF["conv"])
+    runs["off"] = _obs("off", EDGES, VERDICT_OF["off"], **{**drawn, **off})
+    out = judge(case, runs)
+    assert out.status == "RED" and out.reasons[0] == (f"the off run drew other {what} than the cross run at legs [3] "
+                                                      f"(inherited labels off changes the verdict only)")
 
 
 # --- a pending case is excused for exactly what it states -----------------------------------------------------
