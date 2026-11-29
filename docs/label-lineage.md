@@ -142,7 +142,14 @@ the file lacks cannot be made an anchor. With it on, at each leg in wire order:
 A derivation loads only the occurrences of its persistent senders, from other conversations, valid in
 its time window, whose value is in a payload they send. Whose conversation an occurrence is, is read
 from its receiving interaction (`interactions.trace_id`), not from the trace its row was written under:
-when interactions move to another trace, the rows follow only once that trace is derived. A value found bounded
+when interactions move to another trace, the rows follow only once that trace is derived. An interaction
+that moves to another trace and back before either trace is derived again leaves one thing behind: a
+conversation that crossed with a holding of it and was derived in between read the holding as the other
+trace's, the two derivations after the move back find every occurrence as it was and queue nothing, and
+that conversation's crossing rows keep naming the trace in between (`from_trace_id` and `origin_trace_id`
+of the crossing edge, and that trace counted in `label_crossings.conversations`) until it is derived again
+for another reason. Its labels, their levels and what reaches the policy are those of a fresh derivation;
+the labels endpoint (below) gives that trace as the value's `origin_trace_id`. A value found bounded
 begins and ends at word boundaries of the payload, so its core (first letter or digit to last) is a run
 of its own number of consecutive payload words; each occurrence stores the hash of its core and its word
 count, and the derivation hashes every run of 1..K words of each payload a sender sends (K the most
@@ -177,12 +184,26 @@ moved to another trace, and of the trace's `label_sends`). It terminates because
 strictly earlier in event time, and an occurrence whose label arrived through a crossing begins no
 earlier than that crossing (its `valid_from` is the later of the leg that received it and the crossing),
 so a clock that stamps a received leg before the crossing that fed it cannot make the correction go
-round; a re-derivation that changes no occurrence queues nothing. The cursor arm, which derives
-several conversations in one transaction, queues their corrections once at its end, in sorted order. It needs one label-lineage worker at a time: the processor holds a session lock
+round; a re-derivation that changes no occurrence queues nothing. It ends, but one change can cost
+more than one derivation per conversation: when holdings rest on crossings in a chain (each
+conversation's holding crossed from the one before), one changed holding can derive the chain's
+conversations again many times, and the derivations can grow with the square of the chain's length.
+Measured for one changed holding at the chain's start: 56 derivations for a chain of 10 and 821 for 40
+(trace ids sorted against event order), 2754 for 100 (random trace ids, 78 s); without a chain, 1001
+derivations for 1000 conversations (11.3 s), one per conversation. The cursor arm, which derives
+several conversations in one transaction, queues their corrections once at its end, in sorted order.
+Each wake runs the cursor arm first, and it takes batch after batch while each batch is full and wholly
+ready; the correction arm runs after it, and a shutdown request is seen only between wakes. So while
+ready legs keep arriving, or a replay of history runs, the queued corrections and a stop wait until that
+backlog is derived (measured with batches of 2 legs: a queued conversation was derived 42nd of 42, and
+six batches ran after the stop was asked). The final rows do not depend on it. It needs one
+label-lineage worker at a time: the processor holds a session lock
 (`consumer:label_lineage`), so a second one, an evicted pod overlapping its replacement included, waits
 for it; without the lock a derivation could read the occurrences before another commits a change and
-miss its correction for good. The lock is checked before every derivation, and each derivation's
-transaction is fenced on the processor's cursor row: it commits only if nothing else wrote the row
+miss its correction for good. The lock is a session-level advisory lock on a connection of its own,
+opened from `DATABASE_URL` outside the pool, so that URL must reach Postgres directly or through a pooler
+in session mode: behind a pooler in transaction mode a session lock does not hold. The lock is
+checked before every derivation, and each derivation's transaction is fenced on the processor's cursor row: it commits only if nothing else wrote the row
 since the derivation began; otherwise it rolls back whole, its queue entry stays, and the worker exits 5.
 
 **The limits**, each unset by default (no limit) and applied where a persistent entity sends a payload:

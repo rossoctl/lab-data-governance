@@ -22,8 +22,10 @@
 # deploy/k8s/README.md), single replica with no
 # surge for the same single-cursor reason as 90-data-lineage.yaml. maxSurge: 0
 # does not stop an evicted pod overlapping its replacement, so the processor holds
-# a session lock (consumer:label_lineage) and a second pod waits for it rather than
-# deriving beside it (exit 5 if the lock's session is lost, or if anything else
+# a session lock (consumer:label_lineage, a session-level advisory lock on its own
+# connection: DATABASE_URL reaches Postgres directly, as below, or through a pooler
+# in session mode, never one in transaction mode) and a second pod waits for it
+# rather than deriving beside it (exit 5 if the lock's session is lost, or if anything else
 # wrote the processor's cursor row meanwhile; any other error, a derivation that
 # raises among them, rolls its transaction back and exits 1). With
 # LABEL_CROSS_CONVERSATION on that is what keeps a correction from being missed: a
