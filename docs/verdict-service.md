@@ -57,16 +57,28 @@ and the UI show neither).
 
 **The early block.** A decision is released when it is a block, or when the evidence is complete. With
 `RISK_INHERITED_LABELS=on` a request leg is ready only once label lineage has derived it, and a request the classifier
-alone would block used to wait for that. Now, when a waited request is classified and label lineage is not ready
-for it (not derived yet, or a correction pending), leg-ready's priority decision arm asks the policy once on the classification alone. A block is written at once,
-at tier 0, and the service answers from it like any record; no later tier relaxes a block. Any other answer is
-not written and the exchange waits for the full computation as before. The early record is only ever the first for
-its legs: it is not written when one exists. The full computation follows when label lineage is ready and writes a
-new version if the labels change the record; until then the latest record of that
+alone would block used to wait for that. Now, when a waited request is classified and label lineage is not ready for
+it (not derived yet, or a correction pending), leg-ready's priority decision arm asks the policy once on the
+classification alone. A block is written at once, at tier 0, and the service answers from it like any record; no later
+tier relaxes a block. Any other answer is not written and the exchange waits for the full computation as before. The
+early record is only ever the first for its legs: it is not written when one exists. The full computation follows when
+label lineage is ready and writes a new version if the labels change the record; until then the latest record of that
 exchange, in the console and in the trace's record too, carries the classification alone. `LEG_READY_EARLY_BLOCK=off`
 on leg-ready restores the wait; leg-ready counts `early_blocks_total`. The service itself is unchanged: it reads
 records and never calls the policy. What is not built: an allow on incomplete evidence at the gate's limit, marked
 with the tier reached; nothing changes in what the gate receives there.
+
+**The tier after an early block.** The version that follows an early block states the tier its own computation
+reached, which can be higher than the early record's when a lower tier cannot be asked. An example, with both switches
+on:
+
+1. The early block writes version 1 at tier 0.
+2. Label lineage becomes ready, the labels change the record, and the full computation asks the policy again.
+3. Its calls for tier 0 and tier 1 time out; the full evidence blocks.
+4. Version 2 is written at tier 2 (the rule above for a tier that cannot be asked), and this route then serves
+   tier 2 for a block the classification alone gives.
+
+Both versions are a block and the second is not a late finding; the tier of version 1 stays in its row.
 
 **What the gate does with `unjudged`.** It refuses the answer unless its verdict is one it denies anyway, with one
 exception: with `capture_io` off it lets a `body_not_captured` body through, because whoever turned capture off gave up

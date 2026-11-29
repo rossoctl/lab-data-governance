@@ -584,6 +584,18 @@ def test_the_full_computation_follows_an_early_block(interaction: str, monkeypat
     assert metrics.late_findings_total._value.get() == 0
 
 
+def test_the_version_after_an_early_block_states_the_tier_its_own_computation_reached(interaction: str,
+                                                                                      monkeypatch) -> None:
+    """The early block is version 1 at tier 0. The full computation follows and cannot ask the lower tiers: its
+    block is recorded at tier 2, not late, and stays there when the policy answers again."""
+    metrics.make_registry()
+    assert _early(monkeypatch, _evidence(LABELLED, ON_CROSS), _Policy())
+    _compute(monkeypatch, _evidence(LABELLED, ON_CROSS), _LowerTiersTimeOut())
+    _compute(monkeypatch, _evidence(LABELLED, ON_CROSS), _Policy())
+    assert _rows(interaction) == [(1, "block", ["items-1"], 0, False), (2, "block", ["items-3"], 2, False)]
+    assert metrics.late_findings_total._value.get() == 0
+
+
 def test_the_early_record_carries_the_classification_alone(interaction: str, monkeypatch) -> None:
     """Nothing inherited reaches the early record: its summary is the one of a record with no labels to inherit."""
     assert _early(monkeypatch, _evidence(LABELLED, ON_CROSS), _Policy())
