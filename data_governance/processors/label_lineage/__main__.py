@@ -77,13 +77,25 @@ def main() -> int:
     # worker derives meanwhile (one could read the occurrences before this one commits a
     # change and miss its correction for good). maxSurge: 0 does not stop an evicted or
     # still-exiting pod from overlapping its replacement; the replacement waits here
-    # until the old process's connection closes. The lock's session is checked before
-    # every drain: if it died, run() raises db.LockLost and the process exits 5.
+    # until the old process's connection closes. The lock's session is checked at every
+    # wake and before every derivation, and every derivation is fenced on the cursor
+    # row: if the session died, or another worker wrote the row, run() raises
+    # db.LockLost and the process exits 5, saying which.
     log.info("waiting for the sole-consumer lock %r", driver.PROCESSOR_NAME)
     try:
         with db.session_lock(f"consumer:{driver.PROCESSOR_NAME}", dsn, stop=stop_event) as lock:
             log.info("sole-consumer lock held")
-            driver.run(stop_event, dsn, config, guard=lock.check)
+            try:
+                driver.run(stop_event, dsn, config, guard=lock.check)
+            except db.LockLost as exc:
+                lock.check()    # a dead session stays dead: alive, it was the fence that raised
+                sys.stderr.write(
+                    f"the {driver.PROCESSOR_NAME} cursor row in processor_state was written by another worker or by "
+                    f"hand while this process held the sole-consumer lock (LockLost: {exc}); exiting. If the row was "
+                    "reset on purpose, the restart derives from it; otherwise stop the other writer before "
+                    "restarting\n")
+                log.error("cursor row written by another writer: %s; exiting", exc)
+                return 5
     except db.LockWaitStopped:
         log.info("stopped while waiting for the sole-consumer lock")
     except db.LockLost as exc:

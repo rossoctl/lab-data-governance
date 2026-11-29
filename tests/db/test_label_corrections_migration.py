@@ -112,6 +112,64 @@ def test_downgrade_leaves_the_0031_schema_and_upgrade_restores_0032(pg_dsn: str,
     assert _schema(pg_dsn) == at_head
 
 
+def test_the_upgrade_queues_every_derived_conversation(pg_dsn: str, monkeypatch) -> None:
+    """Derived before 0032, a conversation has no send rows and 0031's rule on its rows: the upgrade queues each,
+    one already queued included (its generation moves, so an acknowledgment taken before cannot drop it)."""
+    from alembic import command
+
+    from data_governance.db.migrate import _alembic_config
+
+    monkeypatch.setenv("DATABASE_URL", pg_dsn)
+    cfg = _alembic_config()
+    command.upgrade(cfg, "0031_label_crossings")
+    with psycopg.connect(pg_dsn) as conn:
+        for trace in ("T1", "T2", "T3"):
+            conn.execute("INSERT INTO label_lineage_trace_status (trace_id, status, unclassified_legs, "
+                         "unanchored_findings, derived_legs, edge_count, matcher) "
+                         "VALUES (%s, 'complete', 0, 0, 1, 0, 'exact')", (trace,))
+        (queued_before,), = conn.execute("INSERT INTO label_lineage_dirty_traces (trace_id) VALUES ('T3') "
+                                         "RETURNING generation").fetchall()
+    command.upgrade(cfg, "head")
+    with psycopg.connect(pg_dsn) as conn:
+        queued = dict(conn.execute("SELECT trace_id, generation FROM label_lineage_dirty_traces").fetchall())
+    assert sorted(queued) == ["T1", "T2", "T3"]
+    assert queued["T3"] > queued_before
+
+
+_EVERY_CONVERSATION = ("SELECT trace_id FROM label_lineage_trace_status "
+                       "UNION SELECT i.trace_id FROM interactions i JOIN interaction_legs l ON l.interaction_id = i.id")
+
+
+def test_the_downgrade_queues_every_conversation_the_upgrade_queues(pg_dsn: str, monkeypatch) -> None:
+    """Rows this revision derived stay after the downgrade until 0031's code derives their conversation again: the
+    downgrade queues each conversation that is derived or has legs, with the queue drained before it."""
+    from alembic import command
+
+    from data_governance.db.migrate import _alembic_config
+
+    monkeypatch.setenv("DATABASE_URL", pg_dsn)
+    cfg = _alembic_config()
+    command.upgrade(cfg, "head")
+    with psycopg.connect(pg_dsn) as conn:
+        for trace in ("T1", "T2"):
+            conn.execute("INSERT INTO label_lineage_trace_status (trace_id, status, unclassified_legs, "
+                         "unanchored_findings, derived_legs, edge_count, matcher) "
+                         "VALUES (%s, 'complete', 0, 0, 1, 0, 'exact')", (trace,))
+        conn.execute("INSERT INTO interactions (id, trace_id, caller_entity_id, callee_entity_id, summary) "
+                     "VALUES ('ix3', 'T3', 'a', 'b', '')")        # legs, not derived yet
+        conn.execute("INSERT INTO interaction_legs (interaction_id, leg_type, seq, occurred_at, payload_hash, error) "
+                     "VALUES ('ix3', 'request', 1, now(), NULL, false)")
+        _insert(conn, "label_crossings", _CUT)
+        conn.execute("DELETE FROM label_lineage_dirty_traces")           # as label lineage leaves it
+    command.downgrade(cfg, "0031_label_crossings")
+    with psycopg.connect(pg_dsn) as conn:
+        expected = sorted(r[0] for r in conn.execute(_EVERY_CONVERSATION).fetchall())
+        queued = [r[0] for r in conn.execute(
+            "SELECT trace_id FROM label_lineage_dirty_traces ORDER BY generation").fetchall()]
+    assert expected == ["T1", "T2", "T3"]
+    assert queued == expected                                    # in trace-id order, as the upgrade queues
+
+
 def test_0032_follows_0031_in_the_chain() -> None:
     from alembic.config import Config
     from alembic.script import ScriptDirectory

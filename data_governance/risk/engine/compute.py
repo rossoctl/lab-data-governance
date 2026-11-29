@@ -27,7 +27,8 @@ Each version gets one ``interaction_risk_tiers`` row in the same write: the tier
 decided it, and ``late`` when it is stricter than the latest earlier version that
 evidenced the same legs (a finding after the same evidence could have been answered;
 counted by ``late_findings_total``). The record itself is what it was before tiers whenever
-the policy never relaxes on more evidence.
+the policy never relaxes on more evidence (on ``ENFORCEMENT_ORDER``, where an enforcement type
+it does not rank, or none, ranks with ``allow``, so a lower tier's allow never replaces it).
 
 Concurrent recomputes of one interaction are serialized, not retried. Both
 writes (the policy decision and the risk record) are a read → compare →
@@ -245,9 +246,11 @@ def _decide(*, interaction_id: str, opa_client: OpaClient, evidence) -> tuple[ut
     With nothing inherited every tier's input is the same: one decision.
 
     A lower tier the policy cannot answer (:class:`~.opa.OpaError`) never discards a
-    block already known: the full evidence's block stands, decided at the highest
-    tier (what is known). Any other full decision is deferred with the error, as
-    before: the missing tier could still be stricter."""
+    block already known: when a lower tier answered so far or the full evidence
+    blocks, the decision is taken from those answers by the same rule, the full
+    evidence counting at the first tier past them whose input is the full evidence's
+    (the highest, unless nothing crossed into the leg). Otherwise it is deferred with
+    the error, as before: the missing tier could still be stricter."""
     views = labels.tiers(evidence.inherited)
     top = _get_or_refresh_decision(interaction_id=interaction_id, opa_client=opa_client, evidence=evidence)
     inputs = [_opa_input(evidence, view) for view in views]
@@ -261,9 +264,11 @@ def _decide(*, interaction_id: str, opa_client: OpaClient, evidence) -> tuple[ut
             else:
                 decisions.append(_ask(opa_client, interaction_id, opa_input))
     except OpaError:
-        if top.enforcement_type != "block":
+        decision, tier = utils.strictest(decisions + [top])
+        if decision.enforcement_type != "block":
             raise
-        return top, len(views) - 1
+        full_at = next(k for k in range(len(decisions), len(inputs)) if inputs[k] == inputs[-1])
+        return decision, tier if tier < len(decisions) else full_at
     return utils.strictest(decisions + [top])
 
 
@@ -445,7 +450,10 @@ def prepare_interaction_risk(
     re-delivered, never silently skipped). The closure re-checks idempotency
     at write time (FR-DAS-014), under the interaction lock so no concurrent
     writer can interleave: identical to the latest stored version ⇒ no
-    insert, no NOTIFY. The lock is held until the caller's transaction ends.
+    insert, no NOTIFY. The tier is not compared: a version's tier is the tier
+    it was decided at when it was written, and a later computation that
+    reaches the same record at another tier writes nothing, so the stored
+    tier stays. The lock is held until the caller's transaction ends.
 
     Raises whatever gathering or deciding raises —
     :class:`~.evidence.InteractionNotFoundError`, the typed

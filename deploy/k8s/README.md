@@ -165,10 +165,12 @@ See [ADR-0031](../../docs/adr/0031-non-reversible-namespace-lineage-activation.m
   migrations 0031 and 0032 and draws crossings from persistent entities, whatever the risk flag says
   (it reads no risk configuration); set it to leg-ready's value, which hands
   crossed labels to the policy only with `RISK_INHERITED_LABELS=on` there
-  (`docs/label-lineage.md`). With it on, a derivation that changes what a
-  persistent entity holds queues the other conversations it bears on, in its own
-  transaction; the processor holds a session lock (`consumer:label_lineage`), so a
-  second replica or an overlapping pod waits instead of missing a correction.
+  (`docs/label-lineage.md`). A derivation that changes what a persistent
+  entity holds queues the other conversations it bears on, in its own
+  transaction, whatever the switch says (with it off, that is a derivation
+  deleting occurrences written while it was on); the processor holds a session
+  lock (`consumer:label_lineage`), so a second replica or an overlapping pod
+  waits instead of missing a correction.
   `LABEL_CROSS_HOLDINGS_PER_ENTITY`, `LABEL_CROSS_PAYLOAD_BYTES` and
   `LABEL_CROSS_CANDIDATES_PER_PAYLOAD` are limits, unset = none; a cut leg is
   marked on rows.
@@ -177,8 +179,10 @@ See [ADR-0031](../../docs/adr/0031-non-reversible-namespace-lineage-activation.m
   image, `maxSurge:0`. Delivers each ready interaction leg and, per leg,
   recomputes the interaction's risk record: the OPA call happens outside any
   transaction, and the record write commits with the cursor advance (issue
-  #158). With OPA unreachable or answering unusably, the stream **holds**
-  (WARNING per wake) rather than skipping legs;
+  #158). When a policy answer the leg needs cannot be had (OPA unreachable or
+  answering unusably) and no answer in hand blocks, the stream **holds** (WARNING per
+  wake) rather than skipping legs; a block one tier of evidence already
+  answered is written although another tier cannot be asked;
   `RISK_ENGINE_OBSERVER=off` runs the bare consumer without OPA.
   `RISK_INTERNAL_URL_WHITELIST_PATTERNS` is load-bearing (see the manifest).
   `RISK_INHERITED_LABELS` (default `off`): `on` hands each flow the labels that
@@ -356,6 +360,33 @@ first, then restart every Deployment in the list, and do not apply a
 single manifest in isolation expecting only that component to be affected.
 If you applied one and reads started failing, restarting the rest is the
 fix (see ADR-0028 D10 for why the rename was accepted in this shape).
+
+Migration 0032 renames two columns of `label_occurrences` (`evidence` to
+`label_basis`, `entity_id` to `holder_entity_id`). Only the label-lineage
+processor uses that table, and an image from before 0032 names those columns
+only with `LABEL_CROSS_CONVERSATION=on`. Its own rollout removes the old pod
+before the new one starts, but any other Deployment with a migrate init
+container can move the schema to head first. With the switch on, the old pod
+then fails on the first derivation that reads or writes what a persistent
+entity holds (`UndefinedColumn`; the transaction rolls back, nothing is lost)
+and no leg is derived until a pod of the new image runs. So with the switch
+on, an upgrade across 0032 takes a maintenance window for this one Deployment
+(ADR-0002):
+
+```sh
+kubectl -n data-governance scale deployment/data-governance-label-lineage --replicas=0
+# build, load and restart as above (or dg.sh component install)
+kubectl -n data-governance scale deployment/data-governance-label-lineage --replicas=1
+```
+
+With the switch off no window is needed. Whatever the switch, the upgrade
+queues every stored conversation and label lineage derives each once more
+(about 27 ms each on the test fixtures; with the switch off every row comes
+out as it was and no risk recompute request is written). While that queue
+drains, a new leg waits for the batch of up to 500 re-derivations in
+progress, seconds at that rate; with `RISK_INHERITED_LABELS=on` leg-ready
+waits for that leg, so a verdict asked meanwhile can answer `pending` at its
+`wait_ms` and the gate's `fallback` decides.
 
 ## Wire the rossoctl collector to our receiver
 

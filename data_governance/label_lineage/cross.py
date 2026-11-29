@@ -17,11 +17,12 @@ is searched), payload bytes (only the first bytes of the projected payload are s
 is found there is asserted, at a level the whole text could raise; with the candidates
 limit also set, the candidates counted are the prefix's, so the prefix can assert what
 the whole text, over that limit, would not), candidates per payload (more candidates
-than the limit: nothing is asserted). A leg
+than the limit: nothing is asserted; a candidate is one holding found at one place of
+the payload). A leg
 a limit cut is marked with the limit's name (:data:`LIMITS`); a cut result is never
 silently partial. No limit has a default number, because none can be reasoned to
 without traffic: the producer already caps a payload (``max_payload_bytes``, 4096 by
-default), the cap on edges per value bounds what one value draws, and how many values an entity
+default), the cap on edges per value bounds the edges one value draws, and how many values an entity
 holds at once is its arrival rate times the retention, which nothing here knows.
 
 The rule table: in one record of the in-leg, no anchoring identifier among the
@@ -29,8 +30,8 @@ matched values draws nothing; one anchoring identifier alone is *value-only*; an
 anchoring identifier and another matched value of the same record are
 *corroborated*. A value without a record (an unstructured payload, part of a longer
 string) is value-only at most. Pure: the driver loads the holdings, the fold calls
-this module, nothing here reads the database, and the clock only at startup
-(:func:`configured` checks that the retention fits the calendar).
+this module, nothing here reads the database or the clock (:func:`configured` checks
+that the retention fits the calendar from the latest time a leg can carry).
 """
 
 from __future__ import annotations
@@ -86,6 +87,12 @@ HOLDINGS_PER_ENTITY = "holdings_per_entity"
 PAYLOAD_BYTES = "payload_bytes"
 CANDIDATES_PER_PAYLOAD = "candidates_per_payload"
 LIMITS = (HOLDINGS_PER_ENTITY, PAYLOAD_BYTES, CANDIDATES_PER_PAYLOAD)
+#: The largest holdings limit: the load counts one past it, as a database bigint. The other limits meet
+#: only Python's integers (a slice, a comparison), so they have none.
+MOST_HOLDINGS = 2**63 - 2
+#: The latest event time a leg can carry: a leg's time is a span's, which the wire carries as unsigned 64-bit
+#: nanoseconds since 1970 and the receiver keeps to the microsecond (2554-07-21).
+LATEST_LEG_TIME = dt.datetime(1970, 1, 1, tzinfo=dt.timezone.utc) + dt.timedelta(microseconds=(2**64 - 1) // 1000)
 
 
 class InvalidCrossing(ValueError):
@@ -95,8 +102,9 @@ class InvalidCrossing(ValueError):
 @dataclasses.dataclass(frozen=True)
 class Crossing:
     """What a cross-conversation derivation runs with: the anchoring label types, the
-    most edges one value draws at one payload (the surest, then the newest, first), the
-    retention, and the limits (``None``: no limit)."""
+    edges one value draws at one payload (the surest, then the newest, first; past them
+    only the best edge of a place and label they leave out), the retention, and the
+    limits (``None``: no limit)."""
 
     anchors: frozenset[str] = DEFAULT_ANCHORS
     edges_per_value: int = DEFAULT_EDGES_PER_VALUE
@@ -127,7 +135,8 @@ def configured(env: Mapping[str, str] = os.environ) -> Crossing | None:
     """The crossing configuration from the environment, ``None`` while the switch is
     off (unset: off). Every setting is parsed whether the switch is on or off, so an
     invalid one stops the processor at startup either way: anything but on/off, a
-    limit that is not a positive integer, a retention the calendar cannot hold, an
+    limit that is not a positive integer (a holdings limit past :data:`MOST_HOLDINGS`
+    included), a retention the calendar cannot hold, an
     empty anchor list or an anchor that is no label type of the classifier raises;
     nothing falls back. A limit left unset is no limit."""
     on = switch_on(env)
@@ -137,7 +146,7 @@ def configured(env: Mapping[str, str] = os.environ) -> Crossing | None:
     crossing = Crossing(anchors=_anchors(env),
                         edges_per_value=_positive(env, EDGES_PER_VALUE_ENV_VAR, DEFAULT_EDGES_PER_VALUE),
                         retention=_retention(env),
-                        holdings_limit=_positive(env, HOLDINGS_LIMIT_ENV_VAR, None),
+                        holdings_limit=_positive(env, HOLDINGS_LIMIT_ENV_VAR, None, most=MOST_HOLDINGS),
                         payload_bytes=_positive(env, PAYLOAD_BYTES_ENV_VAR, None),
                         candidates_limit=_positive(env, CANDIDATES_LIMIT_ENV_VAR, None))
     return crossing if on else None
@@ -161,19 +170,22 @@ def _anchors(env: Mapping[str, str]) -> frozenset[str]:
 
 
 def _retention(env: Mapping[str, str]) -> dt.timedelta:
-    """``LABEL_CROSS_RETENTION_SECONDS``, checked by building an interval the way the fold
-    does (``received + retention``) from now, so one the calendar cannot hold stops the
-    processor here, not at the first derivation."""
+    """``LABEL_CROSS_RETENTION_SECONDS``, checked by building the interval the fold does
+    (``received + retention``) from the latest time a leg can carry
+    (:data:`LATEST_LEG_TIME`), and one day further, so that its end is also a date in a
+    session of any time zone: a retention that passes never overflows at a leg, and one
+    the calendar cannot hold stops the processor here, not at a derivation."""
     seconds = _positive(env, RETENTION_ENV_VAR, int(DEFAULT_RETENTION.total_seconds()))
     try:
         retention = dt.timedelta(seconds=seconds)
-        dt.datetime.now(dt.timezone.utc) + retention
+        LATEST_LEG_TIME + retention + dt.timedelta(days=1)
     except OverflowError:
-        raise InvalidCrossing(f"{RETENTION_ENV_VAR}={seconds} is longer than a date can reach") from None
+        raise InvalidCrossing(f"{RETENTION_ENV_VAR}={seconds} is longer than a date can reach from the latest "
+                              f"time a leg can carry ({LATEST_LEG_TIME:%Y-%m-%d})") from None
     return retention
 
 
-def _positive(env: Mapping[str, str], name: str, default: int | None) -> int | None:
+def _positive(env: Mapping[str, str], name: str, default: int | None, most: int | None = None) -> int | None:
     raw = env.get(name)
     if raw is None or not raw.strip():
         return default
@@ -181,8 +193,9 @@ def _positive(env: Mapping[str, str], name: str, default: int | None) -> int | N
         value = int(raw)
     except ValueError:
         value = 0
-    if value < 1:
-        raise InvalidCrossing(f"{name} must be a positive integer; got {raw!r}")
+    if value < 1 or (most is not None and value > most):
+        raise InvalidCrossing(f"{name} must be a positive integer{'' if most is None else f' of at most {most}'}; "
+                              f"got {raw!r}")
     return value
 
 
@@ -216,12 +229,20 @@ class Holding:
 
 @dataclasses.dataclass(frozen=True, slots=True)
 class Crossed:
-    """A crossing asserted at a leaving leg: its level, the holding it rests on, and
-    how many other conversations held the value at the payload's time (R2)."""
+    """A crossing asserted at a leaving leg: its level, the holding it rests on, how
+    many other conversations held the value at the payload's time (R2), and whether its
+    place and label were found from more than one origin unit, drawn or not (R3)."""
 
     level: str
     holding: Holding
     conversations: int
+    several: bool = False
+
+
+def step(level: str, h: Holding) -> str:
+    """The level a crossing carries: the weakest of its rule *level* and the level its
+    holding was registered with (a holding that was itself crossed)."""
+    return weakest(level, h.level if h.label_basis == "crossed" else CERTAIN)
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -236,9 +257,9 @@ class Carried:
 
 @dataclasses.dataclass(frozen=True, slots=True)
 class Capped:
-    """A value at a leaving leg that would draw more edges than the cap: only the
-    surest and then the newest are drawn, and this says so, with how many other conversations the value
-    was held from (R2)."""
+    """A value at a leaving leg the cap dropped an edge of: the surest and then the
+    newest are drawn, with the best of each place and label they leave out, and this
+    says so, with how many other conversations the value was held from (R2)."""
 
     leg: LegKey
     value: str
@@ -302,7 +323,8 @@ class Memory:
         """Every holding of *entity_id* whose value is in *text* bounded and whole, by
         the exact finder's rules, with the span it is found at; with *within*, only a
         value that ends inside the first *within* characters (the boundaries are still
-        read from the whole text)."""
+        read from the whole text). Whether a value is whole is read once per type and
+        place, not per holding."""
         values = self._values.get(entity_id)
         if not values:
             return []
@@ -318,8 +340,12 @@ class Memory:
                     break
                 if j < len(text) and text[j].isalnum():
                     continue
+                whole: dict[str, bool] = {}     # by entity type: whether text[i:j] is a whole value there
                 for h in values.get(text[i:j], ()):
-                    if is_whole_value(h.occurrence.unit.entity_type, text, i, j):
+                    kind = h.occurrence.unit.entity_type
+                    if kind not in whole:
+                        whole[kind] = is_whole_value(kind, text, i, j)
+                    if whole[kind]:
                         hits.append(((i, j), h))
         return hits
 
@@ -331,23 +357,29 @@ def leaving(memory: Memory, crossing: Crossing, entity_id: str, output: Projecte
     and the limits that cut the result (:data:`LIMITS`).
 
     0. The limits: when the entity holds more than its limit (*held*: its occurrences
-       valid at *t*, in every conversation), nothing is searched; only the payload's
-       first bytes are searched when it is longer than its limit.
+       valid at *t*, other conversations' and this one's so far), nothing is searched;
+       only the payload's first bytes are searched when it is longer than its limit.
     1. Match by text: the holdings found in the payload and valid at *t*. One of this
        conversation's own holdings whose leg the fold already routes here (*routed*)
        is that edge already, never drawn again (R7).
     2. Assert by origin: the holdings found, grouped by the leg and record they were
        received in, under the rule table, unless they are more than the candidates
-       limit: then nothing is asserted. One occurrence per holding and span, each
-       remembering the holding's occurrence as its source.
+       limit (each holding counts once per place it is found at here): then nothing is
+       asserted. One occurrence per edge, remembering its
+       holding's occurrence as its source: an origin held at several places of one
+       received leg reaches a span here by one edge, the strongest of its crossings
+       (R3), and of equal ones the holding first by its occurrence.
     3. Cap: no value is dropped for being held from many conversations; one value
-       draws at most ``edges_per_value`` edges here: the surest first (corroborated
-       before value-only, so the cap does not lower the level the value crosses at),
-       then those of the newest holdings. A value cut this way is returned with the
-       count of other conversations it was held from (R2; this conversation's own
-       holdings never count, so the count can be 0: one holding found many times in
-       a payload is capped too). The rule table reads every holding found; the cap
-       comes after it.
+       draws ``edges_per_value`` edges here: the surest first, by the level the edge
+       carries (corroborated before value-only, so the cap does not lower the level the
+       value crosses at), then those of the newest holdings; and, in the same order, the
+       best edge of every (place here, label) pair those leave without one, so no label
+       (type, level, tags) and no place loses its last edge: at most ``edges_per_value``
+       plus places x labels. A value the cap dropped an edge of
+       is returned with the count of other conversations it was held from (R2; this
+       conversation's own holdings never count, so the count can be 0: one holding
+       found many times in a payload is capped too). The rule table reads every
+       holding found; the cap comes after it.
     """
     if crossing.holdings_limit is not None and held > crossing.holdings_limit:
         return [], [], [HOLDINGS_PER_ENTITY]
@@ -385,25 +417,46 @@ def leaving(memory: Memory, crossing: Crossing, entity_id: str, output: Projecte
             asserted += [(span, h, CORROBORATED) for span, h in members]
         else:
             asserted += [(span, h, VALUE_ONLY) for span, h in members if anchors(h)]
+    # One edge per span here, origin and received leg (the key of the edge the fold draws), so neither the choice
+    # nor the cap below follows how many places of that leg held the value, or the order the priors came in.
+    edges: dict[tuple, tuple] = {}
+    for a in sorted(asserted, key=lambda a: (-_RANK[step(a[2], a[1])], a[1].occurrence.key)):
+        o = a[1].occurrence
+        edges.setdefault((a[0], o.unit.key, o.at.leg, o.held_from, o.held_to), a)
     by_value: dict[str, list] = defaultdict(list)
-    for a in asserted:
+    origins: dict[tuple, set] = defaultdict(set)
+    for a in edges.values():
         by_value[a[1].value].append(a)
+        origins[(a[0], _label(a[1]))].add(a[1].occurrence.unit.key)
     asserted, capped = [], []
     for value in sorted(by_value):
-        # the surest level first, then the newest holdings; the rest of the key only makes the choice the same
-        # on every derivation
-        newest = sorted(by_value[value], key=lambda a: (-_RANK[a[2]], -a[1].valid_from.timestamp(), a[1].trace_id,
-                                                        a[1].occurrence.at.leg, a[0]))
-        asserted += newest[:crossing.edges_per_value]
-        if len(newest) > crossing.edges_per_value:
+        # the surest level the edge carries first, then the newest holdings; the rest of the key, down to the
+        # holding's origin, only makes the choice the same on every derivation
+        newest = sorted(by_value[value], key=lambda a: (-_RANK[step(a[2], a[1])], -a[1].valid_from.timestamp(),
+                                                        a[1].trace_id, a[1].occurrence.at.leg, a[0],
+                                                        a[1].occurrence.key))
+        kept = newest[:crossing.edges_per_value]
+        drawn = {(a[0], _label(a[1])) for a in kept}
+        for a in newest[crossing.edges_per_value:]:
+            if (a[0], _label(a[1])) not in drawn:
+                drawn.add((a[0], _label(a[1])))
+                kept.append(a)
+        asserted += kept
+        if len(kept) < len(newest):
             capped.append(Capped(output.site.leg, value, count.get(value, 0)))
     out = []
     for span, h, level in asserted:
         o = h.occurrence
         occ = Occurrence(unit=o.unit, at=output.site, span=span, held_from=o.held_from, held_to=o.held_to,
                          matched_text=output.text[span[0]:span[1]], source=o)
-        out.append((occ, Crossed(level, h, count.get(h.value, 0))))
+        out.append((occ, Crossed(level, h, count.get(h.value, 0), len(origins[(span, _label(h))]) > 1)))
     return out, capped, cuts
+
+
+def _label(h: Holding) -> tuple:
+    """What a reader of an edge takes from its unit: the type, the sensitivity level and the tags."""
+    u = h.occurrence.unit
+    return u.entity_type, u.sensitivity_level, tuple(sorted(u.regulatory_tags))
 
 
 def records(text: str) -> dict[tuple[int, int], tuple[int, int]]:

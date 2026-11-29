@@ -16,7 +16,7 @@ observed
               1      2      3      4      5      6      7      8      9      10     11     12     13     14     15     16     
               U>A    A>T2   T2>V1  V1>T2  T2>V2  V2>T2  T2>A   A>T3   T3>V2  V2>T3  T3>A   A>T4   T4>V4⚑ V4>T4  T4>A   A>U    
 SSN     s1    ·      ·      ·      ●      ━━━━━━●━━━━━━○·      ·      ·      ━━━━━━○━━━━━━○━━━━━━○━━━━━━○·      ·      ·      
-verdict at 13: expected off=allow / conv=allow / cross=block, observed off=allow / conv=allow / cross=block
+verdict at 13: expected off=allow / conv=allow / cross=[block tier 2], observed off=allow / conv=allow / cross=[block tier 2]
 ```
 
 **Rows (cross run).**

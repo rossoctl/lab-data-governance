@@ -1,6 +1,7 @@
 """Writing a :class:`~data_governance.label_lineage.summary.Derivation` to the four
 tables of migration 0024 and the four of 0031 and 0032, reading back what risk needs to know
-changed, and queueing the conversations a changed occurrence bears on (:func:`correct`).
+changed, and finding the conversations a changed occurrence bears on (:func:`affected`), which the driver
+queues with :func:`queue`.
 
 The rows mirror the dataclasses: an edge row is the edge's two occurrences
 flattened, a leg row is a :class:`LegSummary`, the status row is the trace's
@@ -82,6 +83,7 @@ INSERT INTO payload_label_edges (
 ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
           %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
 ON CONFLICT (edge_id) DO UPDATE SET
+    from_trace_id = EXCLUDED.from_trace_id,
     to_payload_hash = EXCLUDED.to_payload_hash, from_payload_hash = EXCLUDED.from_payload_hash,
     unit_text = EXCLUDED.unit_text, unit_value = EXCLUDED.unit_value,
     regulatory_tags = EXCLUDED.regulatory_tags, sensitivity_level = EXCLUDED.sensitivity_level,
@@ -153,6 +155,7 @@ INSERT INTO label_occurrences (
 ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
           %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
 ON CONFLICT (occurrence_id) DO UPDATE SET
+    trace_id = EXCLUDED.trace_id,
     payload_hash = EXCLUDED.payload_hash, record_start = EXCLUDED.record_start, record_end = EXCLUDED.record_end,
     unit_text = EXCLUDED.unit_text, regulatory_tags = EXCLUDED.regulatory_tags,
     sensitivity_level = EXCLUDED.sensitivity_level, category = EXCLUDED.category,
@@ -221,11 +224,36 @@ def _write_sends(tx: db.Transaction, derivation: Derivation) -> None:
 
 def occurrences(tx: db.Transaction, trace_id: str) -> set[tuple]:
     """The trace's ``label_occurrences`` rows as (entity, valid from, valid to, the whole
-    row): what :func:`correct` compares before and after a derivation."""
+    row): what :func:`affected` compares before and after a derivation."""
     return set(tx.fetch_all("SELECT holder_entity_id, valid_from, valid_to, to_jsonb(o)::text FROM label_occurrences o "
                             "WHERE trace_id = %s", (trace_id,)))
 
 
+def drop_departed(tx: db.Transaction, trace_id: str) -> None:
+    """Delete the occurrences *trace_id* wrote whose receiving interaction is in another
+    trace now, before its derivation loads anything. Its write, or the delete of a trace
+    left without legs, would remove them anyway. Left in place they are another
+    conversation's by their interaction, so the load returned them and the trace's own
+    later sends matched rows that were gone when the derivation ended; a derivation never
+    queues its own sends, so nothing derived it again. The trace that owns the interaction
+    registers the value again, and that queues this one."""
+    tx.execute("DELETE FROM label_occurrences o USING interactions i "
+               "WHERE o.trace_id = %s AND i.id = o.interaction_id AND i.trace_id <> %s", (trace_id, trace_id))
+
+
+def taken_over(tx: db.Transaction, derivation: Derivation) -> set[tuple]:
+    """The rows *derivation* is about to write that another trace's derivation wrote, in
+    the shape of :func:`occurrences`. An occurrence whose origin lies outside the
+    interactions that moved to another trace keeps its id, and the upsert takes its row
+    over. What the row was before belongs to the comparison of :func:`affected`: a leg
+    sent inside its old interval only is queued by nothing else."""
+    ids = [occurrence_id(h) for h in derivation.holdings]
+    return set(tx.fetch_all("SELECT holder_entity_id, valid_from, valid_to, to_jsonb(o)::text FROM label_occurrences o "
+                            "WHERE occurrence_id = ANY(%s) AND trace_id <> %s", (ids, derivation.trace_id)))
+
+
+# A send is read with the trace its row was written with. When its interaction has moved to another trace since,
+# the move itself queued both traces, and the new one is derived after this, reading what is held then.
 _AFFECTED_SQL = """
 SELECT DISTINCT s.trace_id
   FROM label_sends s
@@ -236,16 +264,13 @@ SELECT DISTINCT s.trace_id
 """
 
 
-def correct(tx: db.Transaction, trace_id: str, before: set[tuple]) -> list[str]:
-    """Queue, in *tx*, what :func:`affected` returns. Returns the queued traces."""
-    traces = affected(tx, trace_id, before)
-    queue(tx, traces)
-    return traces
-
-
 def queue(tx: db.Transaction, traces) -> None:
-    """Queue *traces* for derivation again, in sorted order: one transaction that queues
-    several takes their queue rows in the order every other queue writer takes them."""
+    """Queue *traces* for derivation again, in sorted order. Python sorts by code point; for
+    lowercase-hex trace ids that is also the database's ``ORDER BY trace_id``, which the
+    0028 triggers and the 0032 upgrade queue in, so those writers and this one take the
+    queue rows of several traces in one order. The order covers queue rows only: a writer
+    that takes no trace lock can take a queue row and then wait for another row that a
+    transaction queueing here already holds."""
     tx.execute_many("SELECT dg_queue_label_trace(%s)", [(t,) for t in sorted(set(traces))])
 
 
@@ -254,8 +279,9 @@ def affected(tx: db.Transaction, trace_id: str, before: set[tuple]) -> list[str]
     one with a leg sent by the entity of an occurrence that was added, removed or
     changed (*before* against the rows now), strictly inside that occurrence's
     interval (R1). Everything a match at such a leg reads from other conversations is
-    the entity's occurrences valid at its time, so this is every leg whose result can
-    differ, and no other. An unchanged derivation changes none."""
+    the entity's occurrences valid at its time, so every leg whose result can differ is
+    among them. The payload is not looked at: a leg sent inside the interval is taken
+    whether or not it holds the changed value. An unchanged derivation changes none."""
     changed = before ^ occurrences(tx, trace_id)
     if not changed:
         return []
