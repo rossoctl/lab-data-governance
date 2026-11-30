@@ -40,7 +40,9 @@ and the id is done, since no later tier relaxes it; anything else writes nothing
 the id stays pending for the full computation. The choice between the early question
 and the full computation is made on a readiness read inside the turn, and the early
 write inserts only when no record evidences its legs yet, so it is only ever the
-first answer for those legs and never replaces a record of them.
+first answer for those legs and never replaces a record of them. An early question
+the policy defers keeps its id pending and unasked; the pass goes on for the ready
+ids and asks no other early question (one failed call per pass in an outage).
 
 A named id whose request leg is not ready yet (the span is still in flight, the
 payload is not classified, label lineage has not derived it under this trace, or the
@@ -120,6 +122,8 @@ class PriorityDecisionArm:
         #: payload alone: the gate holds the request while it waits. A response that
         #: arrives after the gate gave up at its limit does not ask again.
         self.asked_early: dict[str, str | None] = {}
+        #: the policy deferred an early question in this pass: no other is asked until the next.
+        self._early_deferred = False
 
     def _drop(self, interaction_id: str) -> None:
         self.pending.pop(interaction_id, None)
@@ -132,7 +136,7 @@ class PriorityDecisionArm:
             return False
         if leg.ready:
             return True
-        return (self._early is not None and leg.classified
+        return (self._early is not None and not self._early_deferred and leg.classified
                 and self.asked_early.get(interaction_id, _NEVER) != leg.payload_hash)
 
     def want(self, interaction_id: str, now: float | None = None) -> None:
@@ -147,11 +151,14 @@ class PriorityDecisionArm:
 
     def serve(self, now: float | None = None) -> int:
         """Compute every pending interaction whose request leg is ready, ask the early
-        question of one that is classified and not asked yet; drop the expired ones. Returns how many were computed. Stops the pass at an
-        observer deferral (OPA unreachable): the ids stay pending. Any other fault
+        question of one that is classified and not asked yet; drop the expired ones. Returns how many were computed. Stops the pass at a
+        deferral of the full computation (OPA unreachable): the ids stay pending. A
+        deferred early question keeps its id pending and unasked, and the pass goes on
+        for the ready ids, without another early question. Any other fault
         keeps its one id pending until its TTL and the pass goes on; only a lost
         lock ends it."""
         now = time.monotonic() if now is None else now
+        self._early_deferred = False
         done = 0
         for interaction_id, deadline in list(self.pending.items()):
             if now > deadline:
@@ -201,7 +208,17 @@ class PriorityDecisionArm:
             if not self._worth_a_turn(leg.interaction_id if leg else "", leg):
                 return False
             early = not leg.ready
-            write = (self._early if early else self._observer)(leg)
+            try:
+                write = (self._early if early else self._observer)(leg)
+            except driver.LegDeferred as exc:
+                if not early:
+                    raise
+                # not remembered as asked: the next pass asks again. The ids behind
+                # this one may be ready and need no policy call.
+                self._early_deferred = True
+                log.warning("priority decision interaction_id=%s: the early question was deferred (%s); "
+                            "no other is asked in this pass", leg.interaction_id, exc.__cause__ or exc)
+                return False
             wrote = None
             if write is not None:
                 try:

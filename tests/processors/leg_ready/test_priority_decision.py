@@ -17,7 +17,8 @@ real observer and the real cursor arm:
 - every arm computes inside a turn and stamps the row;
 - with inherited labels on, the arm waits for label lineage, except for a block on the
   classification alone (the early block): released at once, asked once, never an allow,
-  never over a record that exists, fenced and retried like any write;
+  never over a record that exists, fenced and retried like any write; an early question
+  the policy defers does not stop the pass for the ready ids behind it;
 - the notify itself drives it (the listener thread), with the cursor arm idle;
 - a priority turn goes before a waiting cursor turn.
 """
@@ -716,3 +717,60 @@ def test_a_second_ask_after_an_early_block_writes_nothing_and_says_so(configured
     assert _records(configured_db) == [(1, "block", 0, False)] and metrics.early_blocks_total._value.get() == 1
     assert "blocked early" in said[0] and "wrote nothing" not in said[0]
     assert "wrote nothing" in said[1] and "blocked early" not in said[1]
+
+
+def test_a_deferred_early_question_does_not_starve_the_ready_work_behind_it(configured_db: str, monkeypatch) -> None:
+    """A is classified and waits for label lineage; B, behind it, is ready. The policy
+    fails on A's early question: B is still computed in the same pass and A stays
+    pending, unasked. (The two observers hold their own client here so that only the
+    early question fails; in a deployment B is a decision the cache already holds.)"""
+    monkeypatch.setattr(driver.risk_config, "inherited_labels_mode", lambda: "on")
+    _unready_prefix_then_ready_leg(configured_db)
+    _classify(configured_db, "h-a")
+    _derive(configured_db)
+    down = _Opa("block")
+    down.fail_with = OpaRequestError("OPA unreachable (injected)")
+    arm = priority_decision.PriorityDecisionArm(make_risk_observer(_Opa("allow")),
+                                                early=make_early_block_observer(down))
+    arm.want(_A)
+    arm.want(_B)
+    assert arm.serve() == 1, "B is computed although A's early question was deferred"
+    assert [r[:2] for r in _records(configured_db)] == [(1, "allow")]
+    assert _A in arm.pending and arm.asked_early == {}, "A is asked again"
+    down.fail_with = None
+    assert arm.serve() == 1
+    assert _records(configured_db, _A) == [(1, "block", 0, False)]
+
+
+def test_after_a_deferred_early_question_no_other_is_asked_in_that_pass(configured_db: str, monkeypatch) -> None:
+    """Two classified requests wait for label lineage and the policy is down: one
+    failed call in a pass, not one for each. The next pass asks again."""
+    _unready_prefix_then_ready_leg(configured_db)
+    _classify(configured_db, "h-a")
+    opa = _Opa("block")
+    opa.fail_with = OpaRequestError("OPA unreachable (injected)")
+    arm = _early_arm(opa, monkeypatch)
+    arm.want(_A)
+    arm.want(_B)
+    assert arm.serve() == 0 and len(opa.calls) == 1
+    assert list(arm.pending) == [_A, _B] and arm.asked_early == {}
+    assert arm.serve() == 0 and len(opa.calls) == 2, "a new pass asks again, once"
+    opa.fail_with = None
+    assert arm.serve() == 2
+    assert _records(configured_db, _A) == _records(configured_db, _B) == [(1, "block", 0, False)]
+
+
+def test_a_deferred_full_computation_still_stops_the_pass(configured_db: str, monkeypatch) -> None:
+    """A is ready and the policy fails on its full computation: the pass stops, as
+    without the early question. B, ready and behind it, is not computed in this pass."""
+    _unready_prefix_then_ready_leg(configured_db)
+    _classify(configured_db, "h-a")
+    _derive(configured_db, _A, "h-a")
+    _derive(configured_db)
+    opa = _Opa("block")
+    opa.fail_with = OpaRequestError("OPA unreachable (injected)")
+    arm = _early_arm(opa, monkeypatch)
+    arm.want(_A)
+    arm.want(_B)
+    assert arm.serve() == 0 and len(opa.calls) == 1
+    assert list(arm.pending) == [_A, _B]
