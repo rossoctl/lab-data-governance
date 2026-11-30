@@ -42,7 +42,8 @@ and the full computation is made on a readiness read inside the turn, and the ea
 write inserts only when no record evidences its legs yet, so it is only ever the
 first answer for those legs and never replaces a record of them. An early question
 the policy defers keeps its id pending and unasked; the pass goes on for the ready
-ids and asks no other early question (one failed call per pass in an outage).
+ids and asks no other early question (in an outage, one failed early question per
+pass; a ready id that needs the policy then fails too and stops the pass).
 
 A named id whose request leg is not ready yet (the span is still in flight, the
 payload is not classified, label lineage has not derived it under this trace, or the
@@ -192,7 +193,7 @@ class PriorityDecisionArm:
     def _compute(self, leg: driver.Leg) -> bool:
         """Compute *leg*'s interaction in one turn. Returns whether the id is done:
         the full computation ran, or the early question blocked. ``False`` keeps it
-        pending: the early question did not block, or the leg stopped being worth a
+        pending: the early question did not block or was deferred, or the leg stopped being worth a
         turn before the turn was taken.
 
         Readiness is read again inside the turn, with the cursor row's stamp: the

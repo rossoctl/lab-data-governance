@@ -66,7 +66,7 @@ early record is only ever the first for its legs: it is not written when one exi
 label lineage is ready and writes a new version if the labels change the record; until then the latest record of that
 exchange, in the console and in the trace's record too, carries the classification alone. The cost is
 one more round trip for every waited request that label lineage has not made ready, blocked or not: the early answer is not cached and the full computation asks as ever.
-When the policy cannot answer the early question, that request stays waiting and is asked again on the arm's next pass; the ready requests behind it are still computed in the same pass, and no other early question is asked in it.
+When the policy cannot answer the early question, that request stays waiting and is asked again on the arm's next pass; the ready requests behind it are still reached in the same pass (one that needs the policy and cannot have it stops the pass, as it always did), and no other early question is asked in it.
 `LEG_READY_EARLY_BLOCK=off` on leg-ready restores the wait; leg-ready counts `early_blocks_total`. The service itself is unchanged: it reads
 records and never calls the policy. What is not built: an allow on incomplete evidence at the gate's limit, marked
 with the tier reached; nothing changes in what the gate receives there.
