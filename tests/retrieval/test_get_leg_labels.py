@@ -491,6 +491,31 @@ def test_a_hop_shows_the_crossing_s_level_and_how_the_value_is_known_there(two_t
     assert _chain_marks("ix-x") == [(5, "origin", None, None), (12, "here", "corroborated", vo)]
 
 
+def test_a_derivation_committing_during_the_read_does_not_split_hops_from_crossings(
+        two_traces, configured_db, monkeypatch) -> None:
+    # The hops are read, then another transaction removes the trace's crossing rows and commits (the
+    # trace derived again), then the crossings are read: the response is the state the hops came from.
+    with psycopg.connect(configured_db) as conn:
+        _crossed(conn, "x-from-o", _LATER, "value_only", True, crossing="corroborated")
+        _crossed(conn, "y-from-x", _LATER, "value_only", True)
+        conn.commit()
+    fetch_all = db.Transaction.fetch_all
+
+    def commit_after_the_hops(tx, sql, params=None):
+        rows = fetch_all(tx, sql, params)
+        if sql == labels._HOPS_SQL:
+            with psycopg.connect(configured_db) as other:
+                other.execute("DELETE FROM label_crossed_edges WHERE trace_id = %s", (_LATER,))
+                other.execute("DELETE FROM label_crossings WHERE trace_id = %s", (_LATER,))
+        return rows
+
+    monkeypatch.setattr(db.Transaction, "fetch_all", commit_after_the_hops)
+    vo = labels.CrossedView(level="value_only", ambiguous=True)
+    assert _chain_marks("ix-y") == [(5, "origin", None, None), (12, "hop", "corroborated", vo), (19, "here", None, vo)]
+    monkeypatch.undo()
+    assert _chain_marks("ix-y") == [(5, "origin", None, None), (12, "hop", None, None), (19, "here", None, None)]
+
+
 def test_a_crossing_edge_without_a_carried_row_still_shows_its_level(two_traces, configured_db) -> None:
     # A unit that also reaches the leg inside its conversation is read as inherited there (no carried row);
     # the crossing still shows the rule's level.

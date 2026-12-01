@@ -843,8 +843,11 @@ def get_leg_labels(trace_id: str, interaction_id: str) -> GetLegLabelsResult:
     """Read the found-here and carried-in labels of *interaction_id*'s
     payload-bearing legs, each carried-in origin with the chains the value
     travelled (see the module docstring). Empty for an unknown interaction, one
-    of another trace, or a DB without the interactions migration."""
+    of another trace, or a DB without the interactions migration. The read sees
+    one snapshot: a derivation that commits while it runs is shown whole or not
+    at all, never the hops of one state with the crossings of another."""
     with db.transaction() as tx:
+        tx.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         if not _tables_exist(tx, ("interactions", "interaction_legs", "payload_classifications")):
             return GetLegLabelsResult()
         legs = tx.fetch_all(_LEGS_SQL, (interaction_id, trace_id))
