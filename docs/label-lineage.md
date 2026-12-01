@@ -301,7 +301,8 @@ other traces through `from_trace_id` / `origin_trace_id` (a crossing writes them
 follows them). Two fields say how sure a route is, and both are left out when absent: `crossing`,
 on the hop where a crossing lands, is the level the rule gave that crossing (`value_only` or
 `corroborated`); `crossed`, on a hop that origin's value reaches only through a crossing, is its level there
-and whether it is `ambiguous`. Each is set without the other. A route that cannot reach the origin ends at the nearest edge with no edge of its own
+and whether it is `ambiguous`. Either can be set without the other: the hop a crossing reaches has
+`crossing`, and `crossed` too while the value is still crossed there; a later hop has `crossed` only. A route that cannot reach the origin ends at the nearest edge with no edge of its own
 (where the walk meets itself only when every route circles; on such data, a fault, the count and the
 carriers are not exact) and is kept as a chain whose first hop is
 a `hop`, never shown as the origin. The origin hop carries an

@@ -516,6 +516,16 @@ def test_a_derivation_committing_during_the_read_does_not_split_hops_from_crossi
     assert _chain_marks("ix-y") == [(5, "origin", None, None), (12, "hop", None, None), (19, "here", None, None)]
 
 
+def test_the_first_hop_of_a_chain_that_stops_short_carries_no_mark(two_traces, configured_db) -> None:
+    # The edge into x is gone, so the chain starts at x as a hop: nothing is said of an edge the walk did not take.
+    with psycopg.connect(configured_db) as conn:
+        conn.execute("DELETE FROM payload_label_edges WHERE edge_id = 'x-from-o'")
+        _crossed(conn, "y-from-x", _LATER, "value_only", True, crossing="value_only")
+        conn.commit()
+    vo = labels.CrossedView(level="value_only", ambiguous=True)
+    assert _chain_marks("ix-y") == [(12, "hop", None, None), (19, "here", "value_only", vo)]
+
+
 def test_a_crossing_edge_without_a_carried_row_still_shows_its_level(two_traces, configured_db) -> None:
     # A unit that also reaches the leg inside its conversation is read as inherited there (no carried row);
     # the crossing still shows the rule's level.

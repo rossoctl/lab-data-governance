@@ -47,7 +47,8 @@ the unit, so the reader sees the value in the company it was born in.
 the leg where an entity that remembers received the value, most often in an
 earlier conversation (a later call in the same one crosses too), so the walk
 above follows it down to the origin like any other edge, keyed by the origin unit, never by the
-value text, and keeps every origin a value has. Each hop after the origin says
+value text, and keeps every origin the derivation drew (a cap can leave one
+undrawn; ``ambiguous`` still counts it). Each hop after the origin says
 what the rows say of the edge into it: ``crossed`` (its ``label_crossed_edges``
 row: how surely the value is the label's at that hop, and whether it rests on
 more than one origin) and ``crossing`` (its ``label_crossings`` level: the rule's
