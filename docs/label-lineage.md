@@ -274,7 +274,10 @@ A label whose route rests on a crossing (the last hop of a chain says `crossed`)
 The risk layer says "used in this decision" only from the record's
 `classification_summary.<leg>.inherited`, which leg-ready writes only for edges it forwarded; a label
 resting on a crossing is in `classification_summary.<leg>.crossed` instead, and the risk panel shows it
-in a row of its own (**Crossed in**) with its level and whether it is ambiguous. Which
+in a row of its own (**Crossed in**) with its level and whether it is ambiguous. Both rows name the
+labels in the record's evidence. The record keeps the strictest answer over the tiers of that evidence
+(`docs/verdict-service.md`), so under a policy that relaxes when it sees more labels the kept decision
+can come from a tier that did not hold them. Which
 rule a label fired is not stored, and no page claims it.
 
 **The lineage of each value.** Every carried-in origin on a label carries `chains`: the routes
