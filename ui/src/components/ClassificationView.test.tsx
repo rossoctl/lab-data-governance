@@ -334,6 +334,19 @@ describe('ClassificationView — found here and carried in', () => {
       expect(screen.getByText(/an entity that remembers received this text with this label earlier/)).toBeInTheDocument();
     });
 
+    it('takes the Carried in line from the server when nothing crossed, and from the rows when something did', () => {
+      // Found here as RESTRICTED GDPR, PII; the edge carried it as INTERNAL PII (the type's level changed since).
+      const EMAIL: LegLabel = { ...DRUG, entity_type: 'EMAIL', sensitivity_level: 'RESTRICTED', regulatory_tags: ['GDPR', 'PII'] };
+      const edges = { max_level: 'INTERNAL', regulatory_tags: ['PII'], origin_count: 1 };
+      const line = () => screen.getByText('Carried in (data lineage)').parentElement!;
+      const { unmount } = show({ ...LEG, carried: edges, labels: [EMAIL] });
+      expect(line()).toHaveTextContent('Carried in (data lineage)INTERNALPIIfrom 1 earlier step');
+      unmount();
+      // A stated limit (docs/label-lineage.md): with a crossing on the leg the line shows the row's level and tags.
+      show({ ...LEG, carried: { ...edges, max_level: 'RESTRICTED', regulatory_tags: ['PHI', 'PII'], origin_count: 2 }, labels: [EMAIL, MRN] });
+      expect(line()).toHaveTextContent('Carried in (data lineage)RESTRICTEDGDPR, PIIfrom 1 earlier step');
+    });
+
     it('marks the row Crossed in, links its origin to the other conversation and says the level', () => {
       show(LEG);
       const [drug, mrn] = within(screen.getByLabelText('Labels')).getAllByRole('row').slice(1);

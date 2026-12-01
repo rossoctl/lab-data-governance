@@ -410,7 +410,10 @@ whatever order the conversations are derived in.
 - A labels row both found here and carried in shows the higher of the two levels and the union of
   the tags, and does not say which source gave which. When a same-type edge carries a higher level
   than the classifier's finding on the payload, the row reads as if the classifier found that level
-  there. Not seen in live data yet; the fix is to split the row when the levels differ.
+  there. On a leg where some label rests on a crossing, the Classification tab's two summary lines
+  (**Carried in**, **Crossed in**) are built from these rows, so they show that level and those tags
+  too; without a crossing the **Carried in** line is the server's summary of the edges. Not seen in
+  live data yet; the fix is to split the row when the levels differ.
 - The chains show every hop's matched span but only the origin hop's payload text; a carrier's
   excerpt would cost a payload read per hop and nothing asks for it yet.
 - No per-value cause: the engine and OPA decide the payload from its data items and record rule ids,
