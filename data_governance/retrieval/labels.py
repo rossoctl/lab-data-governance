@@ -43,10 +43,10 @@ kept as a chain whose first hop is a ``hop``, never dressed up as an origin. The
 origin hop carries an ``excerpt`` of the origin payload's projected text around
 the unit, so the reader sees the value in the company it was born in.
 
-**Crossings** (migration 0031). A crossing between conversations is an ordinary
-edge whose carrier is a leg of the earlier conversation and whose origin unit is
-that conversation's, so the walk above follows it into the earlier conversation
-down to the origin like any other edge, keyed by the origin unit, never by the
+**Crossings** (migration 0031). A crossing is an ordinary edge whose carrier is
+the leg where an entity that remembers received the value, most often in an
+earlier conversation (a later call in the same one crosses too), so the walk
+above follows it down to the origin like any other edge, keyed by the origin unit, never by the
 value text, and keeps every origin a value has. Each hop after the origin says
 what the rows say of the edge into it: ``crossed`` (its ``label_crossed_edges``
 row: how surely the value is the label's at that hop, and whether it rests on
@@ -131,8 +131,9 @@ class HopExcerpt:
 @dataclass(frozen=True)
 class CrossedView:
     """How a value that rests on a crossing is known at a hop: ``level``
-    (``value_only`` | ``corroborated``) and whether more than one origin unit
-    crossed onto its span (``ambiguous``)."""
+    (``value_only`` | ``corroborated``) and whether the value there is of more
+    than one origin unit (``ambiguous``; the derivation counts the origins a cap
+    did not draw, so the read can show one origin beside it)."""
 
     level: str
     ambiguous: bool

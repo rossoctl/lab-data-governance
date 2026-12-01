@@ -500,8 +500,9 @@ async def _interaction_labels_handler(request: Request) -> Response:
     ``chains`` the value travelled from there to this leg (one shortest route per
     edge into the leg, hops in seq order, each hop with its trace id) and the
     ``route_count`` of all routes, at most 2**53 - 1 (see the retrieval module);
-    a hop that rests on a crossing adds ``crossed`` and ``crossing``, left out
-    otherwise (``retrieval.labels.wire_dict``). Same
+    a hop adds ``crossed`` when the edge into it rests on a crossing and
+    ``crossing`` when that edge is the crossing itself, each left out otherwise
+    (``retrieval.labels.wire_dict``). Same
     empty-on-unknown convention as :func:`_interaction_spans_handler`;
     ``lineage_status`` is ``null`` when the trace's label lineage is not derived
     (never defaulted).

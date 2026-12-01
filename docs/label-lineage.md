@@ -270,11 +270,13 @@ and two labels never fold into one. `lineage_status` is null when the trace is n
 has not run), never `complete`. The trace page's Classification tab shows this as facts about the
 payload; it never says a label was used, because the API pod does not read `RISK_INHERITED_LABELS`.
 A label whose route rests on a crossing (the last hop of a chain says `crossed`) is shown apart, as
-**Crossed in**, with its level, in the tab's summary and on its row.
+**Crossed in**, with its level, in the tab's summary and on its row; a label with origins of both
+kinds is shown in both.
 The risk layer says "used in this decision" only from the record's
-`classification_summary.<leg>.inherited`, which leg-ready writes only for edges it forwarded; a label
-resting on a crossing is in `classification_summary.<leg>.crossed` instead, and the risk panel shows it
-in a row of its own (**Crossed in**) with its level and whether it is ambiguous. Both rows name the
+`classification_summary.<leg>.inherited`, which leg-ready writes only for edges it forwarded; an edge
+resting on a crossing is counted in `classification_summary.<leg>.crossed` instead (a label with origins
+of both kinds is in both), and the risk panel shows that block
+in a row of its own (**Crossed in**) with the levels present and whether any is ambiguous. Both rows name the
 labels in the record's evidence. The record keeps the strictest answer over the tiers of that evidence
 (`docs/verdict-service.md`), so under a policy that relaxes when it sees more labels the kept decision
 can come from a tier that did not hold them. Which
@@ -298,8 +300,8 @@ leg on any of them (the origin and this leg included). The walk crosses into
 other traces through `from_trace_id` / `origin_trace_id` (a crossing writes them; the read
 follows them). Two fields say how sure a route is, and both are left out when absent: `crossing`,
 on the hop where a crossing lands, is the level the rule gave that crossing (`value_only` or
-`corroborated`); `crossed`, on a hop the label reaches only through a crossing, is its level there
-and whether it is `ambiguous`. A route that cannot reach the origin ends at the nearest edge with no edge of its own
+`corroborated`); `crossed`, on a hop that origin's value reaches only through a crossing, is its level there
+and whether it is `ambiguous`. Each is set without the other. A route that cannot reach the origin ends at the nearest edge with no edge of its own
 (where the walk meets itself only when every route circles; on such data, a fault, the count and the
 carriers are not exact) and is kept as a chain whose first hop is
 a `hop`, never shown as the origin. The origin hop carries an

@@ -191,7 +191,7 @@ export interface LineageHop {
   crossing?: CrossedLevel;
 }
 
-/** How surely a value that crossed between conversations is the label's: one identifier alone, or with more of its record. */
+/** How surely a value that crossed is the label's: one identifier alone, or with more of its record. */
 export type CrossedLevel = 'value_only' | 'corroborated';
 
 /**
