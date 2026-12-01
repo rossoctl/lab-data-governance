@@ -23,11 +23,16 @@ export function otherTraceOriginHref(o: LabelOrigin): string {
   return `/traces/${o.origin_trace_id}/flow?iid=${encodeURIComponent(o.origin_interaction_id)}`;
 }
 
-export const LEVEL_WORD: Record<CrossedLevel, string> = { value_only: 'value-only', corroborated: 'corroborated' };
+const LEVEL_WORD: Record<string, string> = { value_only: 'value-only', corroborated: 'corroborated' };
+
+/** A crossing level in words; a level this page does not know is shown as the server sent it. */
+export function levelWord(level: string): string {
+  return LEVEL_WORD[level] ?? level;
+}
 
 /** `crossed, value-only` / `crossed, corroborated, ambiguous`: how a crossed value is known. */
 export function crossedText(c: { level: CrossedLevel; ambiguous: boolean }): string {
-  return `crossed, ${LEVEL_WORD[c.level]}${c.ambiguous ? ', ambiguous' : ''}`;
+  return `crossed, ${levelWord(c.level)}${c.ambiguous ? ', ambiguous' : ''}`;
 }
 
 /**
@@ -36,6 +41,9 @@ export function crossedText(c: { level: CrossedLevel; ambiguous: boolean }): str
  * no chain says so — an origin inside the conversation, or a server without chains.
  * An origin in another trace is not asked here: a persistent entity's later call
  * in the same conversation crosses too, and only the chain says which.
+ * The chains of one origin agree at the leg read: the derivation gives every edge
+ * into a value there the same `crossed` row, and none when the value is also known
+ * inside the conversation (`fold.carry`), so the first chain that says it speaks for all.
  */
 export function crossedOfOrigin(o: LabelOrigin): { level: CrossedLevel; ambiguous: boolean } | null {
   for (const chain of o.chains ?? []) {

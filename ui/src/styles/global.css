@@ -1373,7 +1373,7 @@ body {
   font-style: italic;
 }
 
-/* How a value that crossed between conversations is known at a hop: a qualifier, muted like the gap. */
+/* How a value that crossed is known at a hop: a qualifier, muted like the gap. */
 .dg-label-lineage__crossed {
   color: var(--dg-color-muted);
 }

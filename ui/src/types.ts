@@ -183,7 +183,7 @@ export interface LineageHop {
   role: 'origin' | 'hop' | 'here';
   excerpt: { text: string; start: number; end: number } | null;
   /**
-   * Set when the edge into this hop rests on a crossing between conversations: how
+   * Set when the edge into this hop rests on a crossing: how
    * the value is known here and whether it rests on more than one origin. Absent otherwise.
    */
   crossed?: { level: CrossedLevel; ambiguous: boolean };

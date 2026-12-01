@@ -3,7 +3,7 @@ import { Button, Label } from '@patternfly/react-core';
 import { Link } from 'react-router-dom';
 import type { LabelOrigin, LegLabel, LineageHop } from '../types';
 import { useHopHover } from './flow/hopHover';
-import { LEVEL_WORD, NO_HOP_LINKS, crossedText, hopText, otherTraceHref, type HopLinks } from '../lib/hopLinks';
+import { NO_HOP_LINKS, crossedText, hopText, levelWord, otherTraceHref, type HopLinks } from '../lib/hopLinks';
 
 /**
  * The lineage of one labelled value on a leg: for each origin label lineage
@@ -12,7 +12,7 @@ import { LEVEL_WORD, NO_HOP_LINKS, crossedText, hopText, otherTraceHref, type Ho
  * highlighted), each carrier, and this leg — in seq order. The first chain of each origin is open; the rest fold
  * under a count. Rendered on both pages that show a leg's labels.
  *
- * A hop the read marks as resting on a crossing between conversations shows the
+ * A hop the read marks as resting on a crossing shows the
  * crossing rule's level where the crossing lands, and how the value is known there.
  *
  * Facts only: a chain says where the value was, never that it caused a decision.
@@ -97,7 +97,7 @@ function Hop({ hop, traceId, links }: { hop: LineageHop; traceId: string; links:
         <>
           {' '}
           <Label isCompact color="purple" data-testid="crossing">
-            crossing · {LEVEL_WORD[hop.crossing]}
+            crossing · {levelWord(hop.crossing)}
           </Label>
         </>
       )}

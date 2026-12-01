@@ -20,7 +20,7 @@ import { SensitivityBadge } from '../components/SensitivityBadge';
 import { LabelLineageTable } from '../components/LabelLineageTable';
 import { useLabelTrack } from '../components/flow/labelTrack';
 import { namedByRules, trackedValueOf } from '../lib/labelTrack';
-import type { HopLinks } from '../lib/hopLinks';
+import { levelWord, type HopLinks } from '../lib/hopLinks';
 import { useLegLabels } from '../api/hooks';
 import { regulatoryTagsOf, classificationLevelsOf, carriedOfSummary, crossedOfSummary } from '../lib/classificationSummary';
 import type { Entity } from '../lib/flow';
@@ -221,7 +221,7 @@ export function PolicyDecisionPanel({
               <DescriptionListDescription>
                 {crossed.level != null && <><SensitivityBadge level={crossed.level} />{' '}</>}
                 {crossed.tags.length > 0 && `${crossed.tags.join(', ')} `}— crossed
-                {crossed.levels.length > 0 && `, ${crossed.levels.map((l) => l.replace('_', '-')).join(' and ')}`}
+                {crossed.levels.length > 0 && `, ${crossed.levels.map(levelWord).join(' and ')}`}
                 {crossed.ambiguous && ', ambiguous'} — used in this decision
                 {valuesToggle}
               </DescriptionListDescription>

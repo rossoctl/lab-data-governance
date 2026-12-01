@@ -4,7 +4,7 @@ import { ExclamationTriangleIcon } from '@patternfly/react-icons';
 import { Link, useInRouterContext, useSearchParams } from 'react-router-dom';
 import type { Classification, Finding, LabelOrigin, LegLabel, LegLabels, LineageStatus } from '../types';
 import { SensitivityBadge } from './SensitivityBadge';
-import { LEVEL_WORD, crossedOfOrigin, crossedText, otherTraceOriginHref } from '../lib/hopLinks';
+import { crossedOfOrigin, crossedText, levelWord, otherTraceOriginHref } from '../lib/hopLinks';
 import { SENSITIVITY_LEVELS } from '../lib/classificationSummary';
 
 /**
@@ -168,7 +168,7 @@ function splitSources(labels: LegLabel[]): {
       if (c == null) add(within, l, o);
       else {
         add(across, l, o);
-        levels.add(LEVEL_WORD[c.level]);
+        levels.add(levelWord(c.level));
         ambiguous = ambiguous || c.ambiguous;
       }
     }
@@ -253,7 +253,9 @@ function LabelsTable({ labels }: { labels: LegLabel[] }) {
         </Tr>
       </Thead>
       <Tbody>
-        {labels.map((l, i) => (
+        {labels.map((l, i) => {
+          const crossed = l.carried_in.map(crossedOfOrigin);
+          return (
           <Tr key={`${l.entity_type}-${l.start}-${l.end}-${i}`}>
             <Td dataLabel="Text" className="dg-mono">
               {l.text}
@@ -274,12 +276,12 @@ function LabelsTable({ labels }: { labels: LegLabel[] }) {
                     Found here
                   </Label>
                 )}
-                {l.carried_in.some((o) => crossedOfOrigin(o) == null) && (
+                {crossed.some((c) => c == null) && (
                   <Label isCompact variant="outline" color="purple">
                     Carried in
                   </Label>
                 )}
-                {l.carried_in.some((o) => crossedOfOrigin(o) != null) && (
+                {crossed.some((c) => c != null) && (
                   <Label isCompact color="purple">
                     Crossed in
                   </Label>
@@ -298,8 +300,8 @@ function LabelsTable({ labels }: { labels: LegLabel[] }) {
                       </Label>
                     </>
                   )}
-                  {crossedOfOrigin(o) != null && (
-                    <span style={{ color: 'var(--dg-color-muted)' }}> {crossedText(crossedOfOrigin(o)!)}</span>
+                  {crossed[j] != null && (
+                    <span style={{ color: 'var(--dg-color-muted)' }}> {crossedText(crossed[j])}</span>
                   )}
                   {o.unit_text !== o.unit_value && (
                     <span style={{ color: 'var(--dg-color-muted)' }}>
@@ -314,7 +316,8 @@ function LabelsTable({ labels }: { labels: LegLabel[] }) {
               {l.start == null ? '—' : `${l.start}–${l.end}`}
             </Td>
           </Tr>
-        ))}
+          );
+        })}
       </Tbody>
     </Table>
   );

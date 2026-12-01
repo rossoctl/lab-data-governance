@@ -160,8 +160,7 @@ export function carriedOfSummary(summary: Record<string, unknown> | null): Carri
 }
 
 /**
- * The labels a leg's payload carries that rest on a CROSSING between
- * conversations, and how surely they are its values': `levels` holds the
+ * The labels a leg's payload carries that rest on a CROSSING, and how surely they are its values': `levels` holds the
  * crossing levels present (`value_only`, `corroborated`), `ambiguous` whether
  * any came from several origins.
  */
