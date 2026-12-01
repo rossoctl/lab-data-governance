@@ -80,7 +80,7 @@ _EDGE = re.compile(rf"(s\d+) (\d+)>(\d+){_LEVEL_OR_NONE}")
 _KIND = re.compile(rf"classified (\S+)|inherited|crossed ({'|'.join(LEVELS)})( ambiguous)?")
 _MARK = re.compile(rf"capped (0|[1-9]\d*)|incomplete ({'|'.join(LIMITS)})")
 _DECISION = re.compile(r"(?!(?:tier|late)\b)\S+( tier [012])?( late)?")
-_READ = re.compile(rf"from \d+( · \d+>\d+ ({'|'.join(LEVELS)}))* · (inherited|crossed ({'|'.join(LEVELS)})( ambiguous)?)")
+_READ = re.compile(rf"from \??\d+( · \d+>\d+ ({'|'.join(LEVELS)}))* · (inherited|crossed ({'|'.join(LEVELS)})( ambiguous)?)")
 
 
 @dataclasses.dataclass(frozen=True)

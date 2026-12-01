@@ -1273,8 +1273,10 @@ def test_the_loader_refuses_a_read_it_cannot_compare(tmp_path: Path, read, error
 
 def test_the_loader_reads_a_read(tmp_path: Path):
     case = load_case(_yaml(tmp_path, "expect:\n" + VERDICT + "  edges: []\n  read: {3: {s1: ['from 1 · 1>2 co · "
-                                     "2>3 vo · crossed vo ambiguous', from 2 · inherited]}}\n" + SEE_ALL))
-    assert case.read == {3: {"s1": frozenset({"from 1 · 1>2 co · 2>3 vo · crossed vo ambiguous", "from 2 · inherited"})}}
+                                     "2>3 vo · crossed vo ambiguous', from 2 · inherited, 'from ?2 · crossed co']}}\n"
+                                     + SEE_ALL))
+    assert case.read == {3: {"s1": frozenset({"from 1 · 1>2 co · 2>3 vo · crossed vo ambiguous", "from 2 · inherited",
+                                              "from ?2 · crossed co"})}}
 
 
 def _hop(ix: str, role: str, crossing=None, crossed=None):
