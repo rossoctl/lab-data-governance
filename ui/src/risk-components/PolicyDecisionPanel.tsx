@@ -20,7 +20,7 @@ import { SensitivityBadge } from '../components/SensitivityBadge';
 import { LabelLineageTable } from '../components/LabelLineageTable';
 import { useLabelTrack } from '../components/flow/labelTrack';
 import { namedByRules, trackedValueOf } from '../lib/labelTrack';
-import { levelWord, type HopLinks } from '../lib/hopLinks';
+import { crossedLevelsText, type HopLinks } from '../lib/hopLinks';
 import { useLegLabels } from '../api/hooks';
 import { regulatoryTagsOf, classificationLevelsOf, carriedOfSummary, crossedOfSummary } from '../lib/classificationSummary';
 import type { Entity } from '../lib/flow';
@@ -220,9 +220,7 @@ export function PolicyDecisionPanel({
               <DescriptionListTerm>Crossed in</DescriptionListTerm>
               <DescriptionListDescription>
                 {crossed.level != null && <><SensitivityBadge level={crossed.level} />{' '}</>}
-                {crossed.tags.length > 0 && `${crossed.tags.join(', ')} `}— crossed
-                {crossed.levels.length > 0 && `, ${crossed.levels.map(levelWord).join(' and ')}`}
-                {crossed.ambiguous && ', ambiguous'} — used in this decision
+                {crossed.tags.length > 0 && `${crossed.tags.join(', ')} `}— {crossedLevelsText(crossed.levels, crossed.ambiguous)} — used in this decision
                 {valuesToggle}
               </DescriptionListDescription>
             </DescriptionListGroup>

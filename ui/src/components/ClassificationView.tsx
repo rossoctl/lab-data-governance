@@ -4,8 +4,8 @@ import { ExclamationTriangleIcon } from '@patternfly/react-icons';
 import { Link, useInRouterContext, useSearchParams } from 'react-router-dom';
 import type { Classification, Finding, LabelOrigin, LegLabel, LegLabels, LineageStatus } from '../types';
 import { SensitivityBadge } from './SensitivityBadge';
-import { crossedOfOrigin, crossedText, levelWord, otherTraceOriginHref } from '../lib/hopLinks';
-import { SENSITIVITY_LEVELS } from '../lib/classificationSummary';
+import { crossedLevelsText, crossedOfOrigin, crossedText, otherTraceOriginHref } from '../lib/hopLinks';
+import { higherLevel } from '../lib/classificationSummary';
 
 /**
  * What the labels read said about this leg — passed only once that read
@@ -152,10 +152,7 @@ function splitSources(labels: LegLabel[]): {
   const side = () => ({ tags: new Set<string>(), level: null as string | null, origins: new Set<string>() });
   const add = (s: ReturnType<typeof side>, l: LegLabel, o: LabelOrigin) => {
     for (const t of l.regulatory_tags) s.tags.add(t);
-    const rank = (x: string) => SENSITIVITY_LEVELS.indexOf(x);
-    if (l.sensitivity_level != null && (s.level == null || rank(l.sensitivity_level) > rank(s.level))) {
-      s.level = l.sensitivity_level;
-    }
+    s.level = higherLevel(s.level, l.sensitivity_level);
     s.origins.add(`${o.origin_trace_id ?? ''}/${o.origin_interaction_id}/${o.origin_leg_type}`);
   };
   const within = side();
@@ -168,7 +165,7 @@ function splitSources(labels: LegLabel[]): {
       if (c == null) add(within, l, o);
       else {
         add(across, l, o);
-        levels.add(levelWord(c.level));
+        levels.add(c.level);
         ambiguous = ambiguous || c.ambiguous;
       }
     }
@@ -207,8 +204,7 @@ function LabelSources({ leg }: { leg: LegLabels }) {
           {split.crossed.max_level && <SensitivityBadge level={split.crossed.max_level} />}
           {split.crossed.regulatory_tags.length > 0 && <span>{split.crossed.regulatory_tags.join(', ')}</span>}
           <span style={muted} data-testid="crossed-summary">
-            crossed, {split.crossed.levels.join(' and ')}
-            {split.crossed.ambiguous ? ', ambiguous' : ''}, {stepsOf(split.crossed.origin_count)}
+            {crossedLevelsText(split.crossed.levels, split.crossed.ambiguous)}, {stepsOf(split.crossed.origin_count)}
           </span>
         </SummaryLine>
       )}

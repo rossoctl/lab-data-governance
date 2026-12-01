@@ -187,7 +187,7 @@ describe('carriedOf / carriedOfSummary', () => {
 });
 
 // Label lineage's `crossed` block (`risk/engine/labels.py`'s `crossed_summary`):
-// labels resting on a crossing between conversations, apart from `inherited`.
+// labels resting on a crossing, apart from `inherited`.
 describe('crossedOf / crossedOfSummary', () => {
   const CROSSED = { levels: ['value_only'], ambiguous: false, count: 2, regulatory_tags: ['PII'], max_level: 'RESTRICTED' };
 

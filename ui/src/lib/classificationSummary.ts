@@ -116,7 +116,7 @@ export interface CarriedLabels {
  * the ladder ranks below `PUBLIC`, so it never hides a known one but still
  * shows when it is all there is.
  */
-function higherLevel(a: string | null, b: string | null): string | null {
+export function higherLevel(a: string | null, b: string | null): string | null {
   if (a == null) return b;
   if (b == null) return a;
   return SENSITIVITY_LEVELS.indexOf(b) > SENSITIVITY_LEVELS.indexOf(a) ? b : a;

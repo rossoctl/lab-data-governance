@@ -618,11 +618,11 @@ def _excerpt(text: str, start: int, end: int) -> HopExcerpt | None:
 
 def _hop(side: _Side, role: str, text: str | None, start: int | None, end: int | None,
          excerpt: HopExcerpt | None = None,
-         mark: tuple[CrossedView | None, str | None] = (None, None)) -> LineageHop:
+         crossed: CrossedView | None = None, crossing: str | None = None) -> LineageHop:
     return LineageHop(interaction_id=side.interaction_id, leg_type=side.leg_type, seq=side.seq,
                       trace_id=side.trace_id, caller=side.caller, callee=side.callee,
                       text=text, start=start, end=end, role=role, excerpt=excerpt,
-                      crossed=mark[0], crossing=mark[1])
+                      crossed=crossed, crossing=crossing)
 
 
 @dataclass(frozen=True)
@@ -835,8 +835,9 @@ def _read_lineage(tx: db.Transaction, edge_ids: list[str]) -> dict[str, EdgeLine
             hops = [_hop(last.frm, "hop", None, None, None)]
         for eid in reversed(path):
             e = ends[eid]
+            crossed, crossing = marks.get(eid, (None, None))
             hops.append(_hop(e.to, "here" if eid == start else "hop",
-                             e.matched_text, e.matched_start, e.matched_end, mark=marks.get(eid, (None, None))))
+                             e.matched_text, e.matched_start, e.matched_end, crossed=crossed, crossing=crossing))
         lineage[start] = EdgeLineage(hops, counts[start], carriers[start])
     return lineage
 

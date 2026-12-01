@@ -30,9 +30,14 @@ export function levelWord(level: string): string {
   return LEVEL_WORD[level] ?? level;
 }
 
-/** `crossed, value-only` / `crossed, corroborated, ambiguous`: how a crossed value is known. */
+/** `crossed, value-only` / `crossed, corroborated and value-only, ambiguous`: how crossed values are known. */
+export function crossedLevelsText(levels: readonly string[], ambiguous: boolean): string {
+  return ['crossed', levels.map(levelWord).join(' and '), ambiguous ? 'ambiguous' : ''].filter(Boolean).join(', ');
+}
+
+/** `crossed, value-only` / `crossed, corroborated, ambiguous`: how one crossed value is known. */
 export function crossedText(c: { level: CrossedLevel; ambiguous: boolean }): string {
-  return `crossed, ${levelWord(c.level)}${c.ambiguous ? ', ambiguous' : ''}`;
+  return crossedLevelsText([c.level], c.ambiguous);
 }
 
 /**
