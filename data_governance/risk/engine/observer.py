@@ -60,36 +60,52 @@ from __future__ import annotations
 import logging
 
 from data_governance.processors.leg_ready.driver import Leg, LegDeferred, Observer
-from data_governance.risk.engine.compute import RecordWrite, prepare_interaction_risk
+from data_governance.risk.engine.compute import RecordWrite, prepare_early_block, prepare_interaction_risk
 from data_governance.risk.engine.evidence import InteractionNotFoundError
 from data_governance.risk.engine.opa import OpaClient, OpaError
 
-__all__ = ["make_risk_observer"]
+__all__ = ["make_early_block_observer", "make_risk_observer"]
 
 log = logging.getLogger(__name__)
+
+
+def _observer(prepare, opa_client: OpaClient, *, what: str, missing: str) -> Observer:
+    """The failure translation both observers share (see the module docstring): a
+    missing interaction is logged with *missing* and gives no write, a policy failure
+    defers the leg. *what* names the computation in the deferral."""
+
+    def observe(leg: Leg) -> RecordWrite | None:
+        try:
+            return prepare(leg.interaction_id, opa_client=opa_client)
+        except InteractionNotFoundError:
+            log.error(missing, leg.seq, leg.interaction_id)
+            return None
+        except OpaError as exc:
+            raise LegDeferred(f"{what} for interaction_id={leg.interaction_id} deferred: {exc}") from exc
+
+    return observe
 
 
 def make_risk_observer(opa_client: OpaClient) -> Observer:
     """Build the leg-ready observer that computes interaction risk for each
     delivered leg's interaction via *opa_client* (see module docstring for
     the failure-semantics contract)."""
-
-    def observe(leg: Leg) -> RecordWrite | None:
-        try:
-            return prepare_interaction_risk(
-                leg.interaction_id, opa_client=opa_client
-            )
-        except InteractionNotFoundError:
-            log.error(
-                "leg seq=%d references missing interaction_id=%s — "
+    return _observer(
+        prepare_interaction_risk, opa_client, what="risk compute",
+        missing="leg seq=%d references missing interaction_id=%s — "
                 "permanently unprocessable, skipping (cursor will advance)",
-                leg.seq, leg.interaction_id,
-            )
-            return None
-        except OpaError as exc:
-            raise LegDeferred(
-                f"risk compute for interaction_id={leg.interaction_id} "
-                f"deferred: {exc}"
-            ) from exc
+    )
 
-    return observe
+
+def make_early_block_observer(opa_client: OpaClient) -> Observer:
+    """Build the observer of the priority decision arm's early question
+    (:func:`~.compute.prepare_early_block`): for a leg that is classified and whose
+    label lineage is not ready, the write of a block decided on the classification
+    alone, or ``None`` when the policy does not block on it. Failures are translated
+    as :func:`make_risk_observer`'s are, with one difference in what follows: no write
+    here means "not blocked", so the arm keeps the id of a missing interaction
+    pending until it expires, where the full computation is done with it."""
+    return _observer(
+        prepare_early_block, opa_client, what="early block",
+        missing="early block: leg seq=%d references missing interaction_id=%s; nothing asked",
+    )

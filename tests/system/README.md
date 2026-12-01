@@ -71,10 +71,12 @@ The keys of a case across conversations (`cases.py` shows each; R1–R10 are the
 - **`expect.marks`**: at a leg, `capped 4` (a value whose edges were capped, and how many other conversations hold it) or `incomplete payload_bytes`
   (a limit that cut the result), read from `label_crossings` (its count, or its `cut`). Every mark drawn
   must be stated.
-- **`steps`**, a list of five kinds: `send: 17-32` (legs: indices and ranges, `17-32, 40`, a range in its own
+- **`steps`**, a list of six kinds: `send: 17-32` (legs: indices and ranges, `17-32, 40`, a range in its own
   direction, `32-1` reversed, stepping over an invisible hop), `drain` (every
   drain on from where it stopped), `derive: 2` (the conversation queued again through the production
-  correction queue, `dg_queue_label_trace`), `reclassify: {7: [s1]}`, `cross: 'on'` (the cross-conversation
+  correction queue, `dg_queue_label_trace`), `reclassify: {7: [s1]}`, `ask` (a gate asks for the
+  flagged exchange's verdict while label lineage is held back: the drains up to the classification run, then
+  leg-ready's priority decision arm serves that interaction, early question included), `cross: 'on'` (the cross-conversation
   switch for the drains after it, as a restart would set it, in the off and cross runs; the conv run is the
   switch off and keeps it off). By default: send every leg in line order, then drain.
 - **`scopes`** (`{V2: call}`): a memory scope (`call`, `conversation` or `persistent`) declared per party on
@@ -171,8 +173,8 @@ callers of one tool in flight, and the same with one value in both calls (`T1(A1
 request belongs to). K8–K30 are the cases across conversations, most of them K0's
 conversations or more of them: the rule, the level on its way, a value held from many conversations, scope, limits, order and
 correction, switches and tiers. Each case's `notes` says what it proves and, for a case that draws no
-crossing, which deliberate break turns it red; the `cell` groups them. 47 cases in all: 6 C, 8 K0–K7, 3 P
-and 30 from K8 to K30 (K11a–c, K20b, K22a–c, K23a–c and K28c beside the numbered ones).
+crossing, which deliberate break turns it red; the `cell` groups them. 49 cases in all: 6 C, 8 K0–K7, 3 P
+and 32 from K8 to K30 (K11a–c, K20b, K22a–c, K23a–c, K28c, K29b and K30b beside the numbered ones).
 
 ## The grid
 
