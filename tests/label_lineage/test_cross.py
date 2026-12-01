@@ -8,6 +8,7 @@ from __future__ import annotations
 import dataclasses
 import datetime as dt
 import json
+import random
 
 import pytest
 
@@ -99,6 +100,16 @@ def test_no_limit_unless_one_is_configured():
 def test_an_invalid_configuration_raises(env):
     with pytest.raises(cross.InvalidCrossing):
         cross.configured(env)
+
+
+def test_a_holdings_limit_the_database_cannot_count_past_is_refused():
+    """The load counts one past the holdings limit as a database bigint, so the largest limit is 2**63 - 2."""
+    most = 2**63 - 2
+    assert cross.configured({cross.SWITCH_ENV_VAR: "on", cross.HOLDINGS_LIMIT_ENV_VAR: str(most)}).holdings_limit == most
+    for raw in (str(most + 1), "1" * 80):
+        with pytest.raises(cross.InvalidCrossing, match=rf"{cross.HOLDINGS_LIMIT_ENV_VAR} must be a positive integer "
+                                                        rf"of at most {most}; got '{raw}'"):
+            cross.configured({cross.HOLDINGS_LIMIT_ENV_VAR: raw})          # with the switch off too
 
 
 def test_an_unknown_anchor_is_named_with_where_the_label_types_are():
@@ -264,6 +275,29 @@ def test_the_cap_keeps_the_surest_edge_and_the_rule_table_reads_every_holding_fi
         [(SSN, cross.CORROBORATED, "T0"), (DOB, cross.CORROBORATED, "T0")], [(SSN, 5)])
 
 
+def test_the_cap_ranks_by_the_level_the_edge_carries():
+    """Both records come back, so the rule corroborates both SSN holdings; the newer one was itself crossed
+    value-only, so its edge carries value-only. The cap of one keeps the older, which carries corroborated."""
+    old = _holdings("T0", {"ssn": SSN, "dob": DOB}, ("SSN", SSN), ("DOB", DOB))
+    newer = [dataclasses.replace(h, label_basis="crossed", level=cross.VALUE_ONLY) if h.value == SSN else h
+             for h in _holdings("T1", {"ssn": SSN, "dob": DOB}, ("SSN", SSN), ("DOB", DOB),
+                                at=T0 + dt.timedelta(seconds=1))]
+    one = dataclasses.replace(ON, edges_per_value=1)
+    assert _leaving(old + newer, {"subject": SSN, "since": DOB}, crossing=one) == (
+        [(SSN, cross.CORROBORATED, "T0"), (DOB, cross.CORROBORATED, "T1")], [(SSN, 2), (DOB, 2)])
+
+
+def test_two_origins_held_from_one_leg_are_drawn_in_one_order_whatever_order_they_come_in():
+    """The same bytes received once as an SSN and once as an MRN tie on everything but their origin unit; they are
+    two labels, so a cap of one keeps an edge of each, first by their origin."""
+    held = _holdings("T1", {"id": SSN}, ("SSN", SSN), ("MRN", SSN))
+    output = ProjectedPayload(Site("T9", "ix-out", "response", "h-out"), project({"subject": SSN}))
+    one = dataclasses.replace(ON, edges_per_value=1)
+    for order in (held, held[::-1]):
+        found, capped, _ = cross.leaving(cross.Memory(order), one, "v", output, T0 + dt.timedelta(minutes=5), ())
+        assert ([o.unit.entity_type for o, _ in found], capped) == (["MRN", "SSN"], [])
+
+
 def test_the_cap_is_per_value():
     held = _many(4) + _holdings("T1", {"mrn": "4471820"}, ("MRN", "4471820"), leg="m")
     one = dataclasses.replace(ON, edges_per_value=1)
@@ -318,6 +352,25 @@ def test_a_value_cut_at_the_byte_limit_keeps_the_whole_text_s_boundaries():
     assert _cut(held, content, crossing=limited) == ([], [], ["payload_bytes"])
 
 
+def test_the_byte_limit_counts_bytes_not_characters():
+    """A text-type anchor after three two-byte letters: a limit at the value's last byte finds it, one byte short
+    of it or inside its first letter finds nothing."""
+    pid = "ÄB12345X"
+    held = _holdings("T1", f"pid {pid}", ("PID", pid))
+    text = f"ééé {pid} tail"
+    start, end = len("ééé ".encode()), len(f"ééé {pid}".encode())
+    for limit, found in ((end, [(pid, cross.VALUE_ONLY, "T1")]), (end - 1, []), (start + 1, [])):
+        assert _cut(held, text, crossing=dataclasses.replace(ON, payload_bytes=limit)) == (found, [], ["payload_bytes"])
+
+
+def test_a_text_value_cut_at_the_byte_limit_keeps_the_whole_text_s_boundaries():
+    """A limit that ends after ``AB12345`` inside ``AB123456`` does not make the prefix a whole value."""
+    held = _holdings("T1", "pid AB12345", ("PID", "AB12345"))
+    limited = dataclasses.replace(ON, payload_bytes=len("id AB12345"))
+    assert _cut(held, "id AB123456 x", crossing=limited) == ([], [], ["payload_bytes"])
+    assert _cut(held, "id AB12345 x", crossing=limited) == ([("AB12345", cross.VALUE_ONLY, "T1")], [], ["payload_bytes"])
+
+
 def test_over_the_candidates_limit_nothing_is_asserted():
     held = (_holdings("T1", {"ssn": SSN}, ("SSN", SSN))
             + _holdings("T2", {"ssn": SSN}, ("SSN", SSN), at=T0 + dt.timedelta(minutes=1)))
@@ -337,6 +390,31 @@ def test_the_search_finds_the_same_whatever_else_is_held():
     others = [f"{i % 1000:03d}-{i % 97:02d}-{i:04d}" for i in range(1000, 3000)]
     noise = [h for v in others for h in _holdings("N", {"ssn": v}, ("SSN", v))]
     assert _leaving(held + noise, {"subject": SSN, "since": DOB}) == _leaving(held, {"subject": SSN, "since": DOB})
+
+
+def test_whether_a_value_is_whole_is_read_once_per_type_and_place_whatever_is_held(monkeypatch):
+    """The text of the SSN held from many conversations as an SSN (a number) and as an LPN (a text type), sent
+    inside a longer number and on its own: the number is whole only on its own, the text at both places. Whether
+    it is whole is read once per type and place, not once per holding."""
+    def held(n: int) -> list[cross.Holding]:
+        return [h for i in range(n) for kind in ("SSN", "LPN") for h in _as(
+            _holdings(f"T{i}", {"ssn": SSN}, ("SSN", SSN), at=T0 + dt.timedelta(seconds=i)), kind, "RESTRICTED")]
+
+    text = f"ref 7788-{SSN} and {SSN}"
+    calls, whole = [0], cross.is_whole_value
+
+    def counted(*args):
+        calls[0] += 1
+        return whole(*args)
+
+    monkeypatch.setattr(cross, "is_whole_value", counted)
+    for n in (1, 50):
+        calls[0] = 0
+        hits = cross.Memory(held(n)).found("v", text)
+        assert calls == [4]                                          # two places x two types
+        assert sorted({(span, h.occurrence.unit.entity_type) for span, h in hits}) == [
+            ((9, 20), "LPN"), ((25, 36), "LPN"), ((25, 36), "SSN")]
+        assert len(hits) == 3 * n
 
 
 # --- the fold with a crossing --------------------------------------------------------------------------------------
@@ -378,6 +456,151 @@ def test_what_a_persistent_entity_receives_is_registered_with_its_record_and_int
     assert sorted((h.holder_entity_id, h.value, h.label_basis, h.record is not None) for h in d.holdings) == [
         ("v", SSN, "classified", True), ("v", DOB, "classified", True)]
     assert {(h.valid_from, h.valid_to) for h in d.holdings} == {(T0, T0 + ON.retention)}
+
+
+def _twice(records: list[dict], every: bool = True):
+    """A first conversation in which v receives *records*, classified at every place a value sits, or at its
+    first place only (what ``_findings`` marks)."""
+    t = _trace("T1", [("1", "request", "a", "v", records, []), ("1", "response", "a", "v", {"ok": True}, [])], T0)
+    text = project(records)
+    places = [(kind, value, at) for kind, value in (("SSN", SSN), ("DOB", DOB))
+              for at in range(len(text)) if text.startswith(value, at)]
+    if not every:
+        places = [next(p for p in places if p[0] == kind) for kind in ("SSN", "DOB")]
+    t.findings[t.legs[0].payload_hash] = [
+        {"entity_type": kind, "text": value, "start": at, "end": at + len(value), "regulatory_tags": ["PII"],
+         "sensitivity_level": "RESTRICTED"} for kind, value, at in places]
+    return t
+
+
+@pytest.mark.parametrize("every", [True, False], ids=["classified-at-each-place", "classified-at-the-first"])
+@pytest.mark.parametrize("records", [[{"ssn": SSN}, {"ssn": SSN, "dob": DOB}], [{"ssn": SSN, "dob": DOB}, {"ssn": SSN}]],
+                         ids=["alone-first", "alone-last"])
+def test_a_value_in_two_records_of_one_received_leg_is_held_in_each(records, every):
+    """Equal findings are one origin, at its first place (and the classifier may mark that place only). Held there
+    only, the identifier is alone in its record when that place is the record without the date, and the later
+    conversation draws it value-only and drops the date: the answer followed the order of the records."""
+    first = fold.derive(_twice(records, every), find.exact, crossing=ON)
+    assert sum(len(os) for os in first.occurrences.values()) == 2      # the leg's own occurrences: one per value
+    assert sorted((h.value, h.record is not None) for h in first.holdings) == [(SSN, True), (SSN, True), (DOB, True)]
+    assert len({h.record for h in first.holdings}) == 2
+    second = fold.derive(_second(first.holdings), find.exact, crossing=ON)
+    assert sorted({(e.to.unit.entity_type, second.levels[e.key].level) for e in second.edges
+                   if e.key in second.levels}) == [("DOB", cross.CORROBORATED), ("SSN", cross.CORROBORATED)]
+
+
+def test_the_cap_counts_edges_not_the_places_a_value_is_held_at():
+    """An identifier held at two places of one received payload reaches a later send by one edge. A cap of one
+    cuts nothing then, and under a cap of two the same identifier held from another conversation draws its edge."""
+    two_places = fold.derive(_twice([{"ssn": SSN}, {"ssn": SSN, "dob": DOB}]), find.exact, crossing=ON).holdings
+    other = fold.derive(_trace("T0", [("9", "request", "a", "v", {"ssn": SSN}, [("SSN", SSN)]),
+                                      ("9", "response", "a", "v", {"ok": True}, [])], T0 - dt.timedelta(minutes=2)),
+                        find.exact, crossing=ON).holdings
+    assert [h.value for h in two_places].count(SSN) == 2 and [h.value for h in other] == [SSN]
+
+    def ssn(priors, cap: int):
+        d = fold.derive(_second(priors), find.exact, crossing=dataclasses.replace(ON, edges_per_value=cap))
+        return (sorted({(e.from_trace_id, d.levels[e.key].level) for e in d.edges
+                        if e.key in d.levels and e.unit.entity_type == "SSN"}), [m.value for m in d.capped])
+
+    assert ssn(two_places, 1) == ([("T1", cross.CORROBORATED)], [])
+    assert ssn(other + two_places, 2) == ([("T0", cross.VALUE_ONLY), ("T1", cross.CORROBORATED)], [])
+    assert ssn(other + two_places, 1) == ([("T1", cross.CORROBORATED)], [SSN])
+
+
+def test_one_holding_found_at_two_spans_of_a_payload_is_two_edges():
+    """The span reached is part of an edge: a value sent twice in one payload draws two edges from one holding,
+    and a cap of one cuts neither, since each place keeps its best edge."""
+    held = _holdings("T1", {"ssn": SSN}, ("SSN", SSN))
+    assert _leaving(held, {"a": SSN, "b": SSN}) == ([(SSN, cross.VALUE_ONLY, "T1")] * 2, [])
+    found, capped = _leaving(held, {"a": SSN, "b": SSN}, crossing=dataclasses.replace(ON, edges_per_value=1))
+    assert (found, capped) == ([(SSN, cross.VALUE_ONLY, "T1")] * 2, [])
+
+
+def _as(holdings, kind: str, level: str, tags: tuple[str, ...] = ()) -> list[cross.Holding]:
+    """*holdings* with their unit labelled *kind* / *level* / *tags* (the classifier read the same text another way)."""
+    return [dataclasses.replace(h, occurrence=dataclasses.replace(h.occurrence, unit=dataclasses.replace(
+        h.occurrence.unit, entity_type=kind, sensitivity_level=level, regulatory_tags=tags))) for h in holdings]
+
+
+def test_the_cap_keeps_every_label_of_a_value():
+    """The SSN held once labelled SSN / RESTRICTED / PII, then from 31 newer conversations labelled LPN / INTERNAL:
+    the cap keeps the 30 newest edges and the best edge of the label they leave out, so the leg still carries the
+    strictest label, and the value is marked capped for the LPN edge it dropped."""
+    old = _holdings("P0", {"ssn": SSN}, ("SSN", SSN))
+    newer = [h for i in range(1, 32) for h in _as(_holdings(f"P{i}", {"ssn": SSN}, ("SSN", SSN),
+                                                            at=T0 + dt.timedelta(seconds=i)), "LPN", "INTERNAL")]
+    d = fold.derive(_second(old + newer), find.exact, crossing=ON)
+    leg = d.legs[("2", "response")]
+    assert (leg.max_inherited_level, leg.inherited_tags_whole) == ("RESTRICTED", ("PII",))
+    types = [e.unit.entity_type for e in d.edges if e.key in d.levels]
+    assert (types.count("SSN"), types.count("LPN")) == (1, 30)
+    assert [(m.value, m.conversations) for m in d.capped] == [(SSN, 32)]
+
+
+ALONE_FIRST, ALONE_LAST = [{"ssn": SSN}, {"ssn": SSN, "dob": DOB}], [{"ssn": SSN, "dob": DOB}, {"ssn": SSN}]
+
+
+@pytest.mark.parametrize("records", [ALONE_FIRST, ALONE_LAST], ids=["alone-first", "alone-last"])
+def test_the_cap_keeps_every_place_of_a_value(records):
+    """v holds the SSN and its DOB, and answers w with the SSN in two records, one with the DOB. Under a cap of one
+    the SSN still draws an edge at each place, so w holds it in each record, and a later conversation's level does
+    not follow the order of the records."""
+    w = {**ENTITIES, "w": Entity("w", "service:other", "service")}
+    one = dataclasses.replace(ON, edges_per_value=1)
+    t1 = _trace("T1", [("1", "request", "a", "v", RECORD, [("SSN", SSN), ("DOB", DOB)]),
+                       ("1", "response", "a", "v", {"ok": True}, [])], T0, w)
+    t2 = _trace("T2", [("2", "request", "w", "v", {"q": "lookup"}, []), ("2", "response", "w", "v", records, [])],
+                T0 + dt.timedelta(minutes=5), w)
+    d2 = fold.derive(dataclasses.replace(t2, priors=fold.derive(t1, find.exact, crossing=one).holdings),
+                     find.exact, crossing=one)
+    held = [h for h in d2.holdings if h.holder_entity_id == "w"]
+    assert sorted(h.value for h in held) == [SSN, SSN, DOB] and len({h.record for h in held}) == 2
+    t3 = _trace("T3", [("3", "request", "w", "t", {"subject": SSN, "since": DOB}, [])], T0 + dt.timedelta(minutes=8), w)
+    d3 = fold.derive(dataclasses.replace(t3, priors=tuple(held)), find.exact, crossing=one)
+    assert sorted({(e.unit.entity_type, d3.levels[e.key].level) for e in d3.edges if e.key in d3.levels}) == [
+        ("DOB", cross.CORROBORATED), ("SSN", cross.CORROBORATED)]
+
+
+def _labelled_pool() -> list[cross.Holding]:
+    """The SSN from three conversations under each of three labels, one second apart."""
+    return [h for i, kind in enumerate(["SSN", "LPN", "MRN"] * 3)
+            for h in _as(_holdings(f"T{i}", {"ssn": SSN}, ("SSN", SSN), at=T0 + dt.timedelta(seconds=i)), kind,
+                         "RESTRICTED")]
+
+
+def test_the_cap_adds_one_edge_per_place_and_label_it_leaves_out_and_no_more():
+    """The SSN at two places of the sent payload, held under three labels: a cap of one keeps the newest edge and
+    the best edge of each of the five other (place, label) pairs, six in all, at most the cap plus places x labels."""
+    output = ProjectedPayload(Site("T9", "ix-out", "response", "h-out"), project({"a": SSN, "b": SSN}))
+    found, capped, _ = cross.leaving(cross.Memory(_labelled_pool()), dataclasses.replace(ON, edges_per_value=1), "v",
+                                     output, T0 + dt.timedelta(minutes=5), ())
+    pairs = [(o.span, o.unit.entity_type) for o, _ in found]
+    assert len(pairs) == len(set(pairs)) == 6 <= 1 + 2 * 3
+    assert {kind: max(c.holding.valid_from for o, c in found if o.unit.entity_type == kind)
+            for kind in ("SSN", "LPN", "MRN")} == {"MRN": T0 + dt.timedelta(seconds=8),
+                                                   "LPN": T0 + dt.timedelta(seconds=7),
+                                                   "SSN": T0 + dt.timedelta(seconds=6)}     # the newest of each
+    assert [(m.value, m.conversations) for m in capped] == [(SSN, 9)]
+    every = cross.leaving(cross.Memory(_labelled_pool()), dataclasses.replace(ON, edges_per_value=18), "v", output,
+                          T0 + dt.timedelta(minutes=5), ())
+    assert (len(every[0]), every[1]) == (18, [])                                            # nothing dropped: no mark
+
+
+@pytest.mark.parametrize("cap", [1, 2, 5, 30])
+def test_the_edges_the_cap_keeps_are_the_same_whatever_order_the_holdings_come_in(cap):
+    output = ProjectedPayload(Site("T9", "ix-out", "response", "h-out"), project({"a": SSN, "b": SSN}))
+    crossing = dataclasses.replace(ON, edges_per_value=cap)
+
+    def kept(pool):
+        found, capped, _ = cross.leaving(cross.Memory(pool), crossing, "v", output, T0 + dt.timedelta(minutes=5), ())
+        return sorted((o.span, o.unit.key, c.holding.occurrence.key, c.level) for o, c in found), capped
+
+    pool = _labelled_pool()
+    for seed in range(20):
+        shuffled = pool[:]
+        random.Random(seed).shuffle(shuffled)
+        assert kept(shuffled) == kept(pool)
 
 
 def test_nothing_is_registered_without_the_switch():
@@ -472,6 +695,23 @@ def test_the_holdings_limit_counts_other_conversations_and_the_conversation_s_ow
     assert fold.derive(t, find.exact, crossing=two).cuts == ((("1", "response"), "holdings_per_entity"),)
 
 
+def test_the_holdings_are_counted_only_under_a_holdings_limit(monkeypatch):
+    """v receives ten MRNs, acknowledging each: with a limit every send counts what v holds then (1 + 2 + … + 10)."""
+    t = _trace("T1", [leg for i in range(10) for leg in (
+        (f"{i}", "request", "a", "v", {"mrn": f"{7000000 + i}"}, [("MRN", f"{7000000 + i}")]),
+        (f"{i}", "response", "a", "v", {"ok": True}, []))], T0)
+    checks, valid_at = [0], cross.Holding.valid_at
+
+    def counted(h, at):
+        checks[0] += 1
+        return valid_at(h, at)
+
+    monkeypatch.setattr(cross.Holding, "valid_at", counted)
+    assert len(fold.derive(t, find.exact, crossing=ON).sends) == 10 and checks == [0]
+    fold.derive(t, find.exact, crossing=dataclasses.replace(ON, holdings_limit=1000))
+    assert checks == [55]
+
+
 # --- the fold inside one conversation is unchanged -------------------------------------------------------------------
 
 def test_candidates_from_inside_the_conversation_claim_exactly_as_before():
@@ -541,6 +781,18 @@ def test_several_crossed_origins_carry_the_strongest_level_and_are_ambiguous():
     ]
 
 
+@pytest.mark.parametrize("cap", [1, 2])
+def test_a_value_of_two_origins_is_ambiguous_whatever_the_cap_draws(cap):
+    """The SSN held alone from two conversations, both value-only, under one label: a cap of one draws the newer
+    origin only, and the value is still of two origins, at its crossing and on every later leg."""
+    held = (_holdings("T1", {"ssn": SSN}, ("SSN", SSN))
+            + _holdings("T0", {"ssn": SSN}, ("SSN", SSN), at=T0 + dt.timedelta(seconds=1)))
+    d = fold.derive(_second(held), find.exact, crossing=dataclasses.replace(ON, edges_per_value=cap))
+    assert sorted({(e.to_key, d.carried[e.key].ambiguous) for e in d.edges if e.key in d.carried}) == [
+        (("2", "response"), True), (("3", "request"), True)]
+    assert [m.value for m in d.capped] == ([SSN] if cap == 1 else [])
+
+
 USER = {**ENTITIES, "u": Entity("u", "user:alice", "user")}
 
 
@@ -554,6 +806,37 @@ def test_one_origin_through_two_carriers_is_not_ambiguous():
     d = fold.derive(_second(held), find.exact, crossing=ON)
     at_return = [row for row in _carried(d) if row[1] == ("2", "response")]
     assert [row[4:] for row in at_return] == [(cross.VALUE_ONLY, (cross.VALUE_ONLY, False))] * 2
+
+
+WITH_DOB, ALONE = {"ssn": SSN, "dob": DOB}, {"ssn": SSN}
+
+
+# The projection sorts keys: {"since": .., "subject": ..} returns the DOB first, {"id": .., "since": ..} the SSN.
+@pytest.mark.parametrize("priors", [list, lambda h: h[::-1]], ids=["as-registered", "reversed"])
+@pytest.mark.parametrize("returned", [{"subject": SSN, "since": DOB}, {"id": SSN, "since": DOB}],
+                         ids=["dob-first-in-return", "ssn-first-in-return"])
+@pytest.mark.parametrize("records, level", [([WITH_DOB, ALONE], cross.CORROBORATED),
+                                            ([ALONE, WITH_DOB], cross.CORROBORATED),
+                                            ([ALONE, ALONE], cross.VALUE_ONLY)],
+                         ids=["dob-record-first", "alone-first", "both-alone"])
+def test_one_origin_held_twice_on_one_leg_crosses_at_its_strongest(records, level, returned, priors):
+    """The SSN held twice on one received leg, in a record with its DOB and alone: both holdings cross onto one
+    edge, and whatever the order, the strongest holds; of equal ones, the one first in the received payload."""
+    first = _trace("Z1", [("0", "request", "u", "a", {"ssn": SSN}, [("SSN", SSN)]),
+                          ("1", "request", "a", "v", records, [("DOB", DOB)] if WITH_DOB in records else []),
+                          ("1", "response", "a", "v", {"ok": 1}, [])], T0, USER)
+    held = fold.derive(first, find.exact, crossing=ON).holdings
+    ssn = [h for h in held if h.value == SSN]
+    assert len(ssn) == 2 and len({h.occurrence.unit.key for h in ssn}) == 1
+    kept = next((h for h in ssn if any(x.value == DOB and x.record == h.record for x in held)),
+                min(ssn, key=lambda h: h.occurrence.span))
+    second = _trace("A2", [("2", "request", "a", "v", {"q": "lookup"}, []),
+                           ("2", "response", "a", "v", returned, []),
+                           ("3", "request", "a", "t", returned, [])], T0 + dt.timedelta(minutes=5), USER)
+    d = fold.derive(dataclasses.replace(second, priors=tuple(priors(held))), find.exact, crossing=ON)
+    (edge,) = [e for e in d.edges if e.unit.entity_type == "SSN" and e.key in d.levels]
+    assert (d.levels[edge.key].level, d.levels[edge.key].holding) == (level, kept)
+    assert sorted(d.carried[e.key].level for e in d.edges if e.unit.entity_type == "SSN") == [level, level]
 
 
 def test_a_value_known_inside_the_conversation_too_is_certain_and_reads_inherited():
@@ -626,3 +909,41 @@ def test_a_holding_fed_by_two_crossings_begins_at_the_later():
     d = fold.derive(dataclasses.replace(t, legs=legs, priors=tuple(priors)), find.exact, crossing=ON)
     assert sorted(e.came_from.at.interaction_id for e in d.edges if e.to.at.interaction_id == "a2") == ["a1", "a1b"]
     assert [(h.occurrence.at.interaction_id, h.valid_from) for h in d.holdings] == [("a2", s(25))]
+
+
+@pytest.mark.parametrize("retention, held", [(14, []), (15, []), (16, [(25, 26)])])
+def test_a_crossed_value_whose_interval_its_crossing_leaves_empty_is_not_held(retention, held):
+    """V answers a at 25 s by a crossing; a sends the value back to V, clocked 10 s. The holding begins at the
+    crossing, 25 s, and ends one retention after 10 s: with 15 s or less that leaves no interval, and nothing is
+    held."""
+    s = lambda n: T0 + dt.timedelta(seconds=n)
+    t = _trace("A", [("a1", "request", "v", "a", {"subject": SSN}, []), ("a2", "request", "a", "v", {"subject": SSN}, [])],
+               T0)
+    legs = [dataclasses.replace(x, occurred_at=s(25 if x.interaction_id == "a1" else 10),
+                                parent_interaction_id="a1" if x.interaction_id == "a2" else None) for x in t.legs]
+    priors = _holdings("B", {"ssn": SSN}, ("SSN", SSN), at=T0)
+    d = fold.derive(dataclasses.replace(t, legs=legs, priors=tuple(priors)), find.exact,
+                    crossing=dataclasses.replace(ON, retention=dt.timedelta(seconds=retention)))
+    assert [((h.valid_from - T0).seconds, (h.valid_to - T0).seconds) for h in d.holdings] == held
+
+
+def test_the_latest_leg_time_is_what_the_receiver_reads_from_the_largest_wire_time():
+    from data_governance.processors.otlp_receiver.translate import _ns_to_dt
+    assert cross.LATEST_LEG_TIME == _ns_to_dt(2**64 - 1)
+
+
+def test_the_longest_retention_never_overflows_at_a_leg_and_one_second_more_is_refused():
+    """The startup check adds the retention to the latest time a leg can carry, and a day more. The longest it
+    accepts, at a leg of that time, ends a date that is a date in every time zone; one second more stops startup."""
+    last = dt.datetime.max.replace(tzinfo=dt.timezone.utc)
+    longest = (last - cross.LATEST_LEG_TIME - dt.timedelta(days=1)) // dt.timedelta(seconds=1)
+    c = cross.configured({cross.SWITCH_ENV_VAR: "on", cross.RETENTION_ENV_VAR: str(longest)})
+    assert c.retention == dt.timedelta(seconds=longest)
+    t = _trace("T1", [("1", "request", "a", "v", {"ssn": SSN}, [("SSN", SSN)]),
+                      ("1", "response", "a", "v", {"ok": True}, [])], cross.LATEST_LEG_TIME - dt.timedelta(seconds=2))
+    (h,) = fold.derive(t, find.exact, crossing=c).holdings
+    assert h.valid_to == cross.LATEST_LEG_TIME - dt.timedelta(seconds=2) + c.retention
+    assert (h.valid_to + dt.timedelta(hours=23)).year == 9999
+    with pytest.raises(cross.InvalidCrossing, match=rf"{cross.RETENTION_ENV_VAR}={longest + 1} is longer than a date "
+                                                    r"can reach from the latest time a leg can carry \(2554-07-21\)"):
+        cross.configured({cross.RETENTION_ENV_VAR: str(longest + 1)})          # with the switch off too

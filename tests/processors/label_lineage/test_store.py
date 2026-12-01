@@ -205,11 +205,18 @@ def test_a_changed_level_alone_is_a_change(configured_db: str) -> None:
 
 # --- the correction and the limits ------------------------------------------------------------------
 
+def _correct(tx: db.Transaction, trace_id: str, before: set[tuple]) -> list[str]:
+    """What a derivation outside a cursor run does after its write: queue what :func:`store.affected` returns."""
+    traces = store.affected(tx, trace_id, before)
+    store.queue(tx, traces)
+    return traces
+
+
 def _write_and_correct(d: fold.Derivation) -> list[str]:
     with db.transaction() as tx:
         before = store.occurrences(tx, d.trace_id)
         store.write(tx, d, "exact")
-        return store.correct(tx, d.trace_id, before)
+        return _correct(tx, d.trace_id, before)
 
 
 def _queued(dsn: str) -> list[str]:
@@ -241,18 +248,56 @@ def test_an_added_occurrence_queues_the_conversation_its_entity_sends_in_inside_
     assert _queued(configured_db) == ["T2"]
 
 
+def _sent_at(trace_id: str, t: dt.datetime) -> fold.Derivation:
+    """_second's legs, moved into *trace_id* and all sent at *t*: v sends the SSN there."""
+    return fold.derive(dataclasses.replace(_second(), trace_id=trace_id, legs=[
+        dataclasses.replace(x, interaction_id=f"{trace_id}-{x.interaction_id}", occurred_at=t)
+        for x in _second().legs]), find.exact, crossing=cross.Crossing())
+
+
 def test_a_send_is_corrected_until_the_last_instant_of_the_interval_and_not_at_its_end(configured_db) -> None:
     first, _ = _crossing()
     retention = cross.Crossing().retention
-
-    def sent_at(trace_id: str, t: dt.datetime) -> fold.Derivation:
-        return fold.derive(dataclasses.replace(_second(), trace_id=trace_id, legs=[
-            dataclasses.replace(x, interaction_id=f"{trace_id}-{x.interaction_id}", occurred_at=t)
-            for x in _second().legs]), find.exact, crossing=cross.Crossing())
-
-    _write_and_correct(sent_at("T5", T0 + retention - dt.timedelta(seconds=1)))
-    _write_and_correct(sent_at("T6", T0 + retention))
+    _write_and_correct(_sent_at("T5", T0 + retention - dt.timedelta(seconds=1)))
+    _write_and_correct(_sent_at("T6", T0 + retention))
     assert _write_and_correct(first) == ["T5"]
+
+
+def test_every_send_strictly_inside_the_interval_is_queued(configured_db: str) -> None:
+    """Sends at the interval's start, a microsecond after it, a microsecond before its end and at its end: the two
+    inside are queued, both."""
+    first, _ = _crossing()
+    (start,) = {h.valid_from for h in first.holdings}
+    end, us = start + cross.Crossing().retention, dt.timedelta(microseconds=1)
+    for trace_id, t in (("S0", start), ("S1", start + us), ("SE", end - us), ("SX", end)):
+        _write_and_correct(_sent_at(trace_id, t))
+    assert _write_and_correct(first) == ["S1", "SE"]
+    assert _queued(configured_db) == ["S1", "SE"]
+
+
+def test_a_row_taken_over_from_another_trace_becomes_the_new_trace_s(configured_db: str) -> None:
+    """The interaction that received the value moved from T1 to T9 and was re-timed: T9's write takes T1's rows
+    over (same ids) and queues the sends of the old interval too. T1 written again without them leaves them be."""
+    first, _ = _crossing()
+    _write_and_correct(first)
+    _write_and_correct(_sent_at("S05", T0 + dt.timedelta(minutes=5)))
+    _write_and_correct(_sent_at("S20", T0 + dt.timedelta(minutes=20)))
+    moved = dataclasses.replace(
+        first, trace_id="T9", edges=(), legs={}, levels={}, carried={}, capped=(), cuts=(), sends=(),
+        holdings=tuple(dataclasses.replace(
+            h, occurrence=dataclasses.replace(h.occurrence, at=dataclasses.replace(h.occurrence.at, trace_id="T9")),
+            valid_from=T0 + dt.timedelta(minutes=10), valid_to=T0 + dt.timedelta(minutes=25)) for h in first.holdings))
+    with db.transaction() as tx:
+        before = store.occurrences(tx, "T9")
+        taken = store.taken_over(tx, moved)
+        store.write(tx, moved, "exact")
+        queued = _correct(tx, "T9", before | taken)
+    assert len(taken) == len(first.holdings)
+    assert queued == ["S05", "S20", "T1"]          # T1 sent inside the old interval only
+    assert _rows(configured_db, "SELECT DISTINCT trace_id FROM label_occurrences") == [("T9",)]
+    with db.transaction() as tx:
+        store.write(tx, dataclasses.replace(first, holdings=(), sends=(), edges=(), legs={}), "exact")
+    assert _rows(configured_db, "SELECT count(*) FROM label_occurrences WHERE trace_id = 'T9'") == [(len(first.holdings),)]
 
 
 def test_an_unchanged_derivation_queues_nothing_and_a_removed_or_changed_occurrence_queues_again(

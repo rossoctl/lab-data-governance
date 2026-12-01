@@ -1,7 +1,8 @@
 """The verdict in tiers of evidence, at the level of the decision record.
 
 - ``utils.strictest``: the strictest decision of one snapshot asked tier by tier, and the tier that decided it;
-  a later allow never replaces a block.
+  a later allow never replaces a block, and a lower tier's allow never replaces a full answer the order does not
+  rank (none, or a type outside ``ENFORCEMENT_ORDER``), which ranks with allow.
 - ``labels.tiers``: what each tier hands the policy; tier 1 leaves out every edge that rests on a crossing, a
   crossing inside one conversation (R7) included.
 - The engine asks a lower tier only when its input differs, caches the full evidence's decision only, writes one
@@ -14,7 +15,9 @@ from __future__ import annotations
 
 import dataclasses
 import itertools
+import json
 
+import httpx
 import psycopg
 import pytest
 
@@ -22,7 +25,7 @@ from data_governance.processors.classification.verdict import Verdict
 from data_governance.processors.leg_ready import metrics
 from data_governance.risk.engine import compute, labels, utils
 from data_governance.risk.engine.evidence import Evidence
-from data_governance.risk.engine.opa import OpaDecision, OpaTimeoutError
+from data_governance.risk.engine.opa import OpaClient, OpaDecision, OpaResponseError, OpaTimeoutError
 
 
 def _d(enforcement: str | None, rule: str = "R") -> utils.PolicyDecision:
@@ -40,8 +43,12 @@ def _d(enforcement: str | None, rule: str = "R") -> utils.PolicyDecision:
     (["block", "block", "block"], "block", 0),
     (["redact", "allow"], "redact", 1),           # only a block is decided early
     (["allow", "warn", "redact"], "redact", 2),
-    ([None, "allow"], "allow", 1),                # an unranked value ranks last, as the catalog ranks it
+    ([None, "allow"], "allow", 1),                # an unranked value ranks with allow: the highest tier's is carried
     (["unknown-to-the-catalog", "allow"], "allow", 1),
+    (["allow", None], None, 1),
+    (["allow", "unknown-to-the-catalog"], "unknown-to-the-catalog", 1),
+    (["redact", None], "redact", 1),
+    (["block", "unknown-to-the-catalog"], "block", 0),
 ])
 def test_the_strictest_decision_and_the_tier_that_decided_it(tiers, decision, tier) -> None:
     got, at = utils.strictest([_d(e) for e in tiers])
@@ -64,8 +71,9 @@ def test_among_equally_strict_decisions_the_highest_tier_s_is_carried() -> None:
 
 
 def test_stricter_follows_the_catalog_order() -> None:
-    assert utils.stricter("block", "allow") and utils.stricter("allow", None)
+    assert utils.stricter("block", "allow") and utils.stricter("redact", None) and utils.stricter("block", "x")
     assert not utils.stricter("allow", "block") and not utils.stricter("block", "block")
+    assert not utils.stricter("allow", None) and not utils.stricter(None, "allow") and not utils.stricter("x", "allow")
 
 
 # --- what each tier hands the policy ----------------------------------------------------------------
@@ -306,3 +314,324 @@ def test_a_full_allow_is_deferred_when_a_lower_tier_cannot_be_asked(interaction:
         _compute(monkeypatch, _evidence(inherited=conv), _LowerTiersTimeOut(full_answered=not cached))
     assert _rows(interaction) == []
 
+
+def test_a_full_block_is_recorded_at_the_first_tier_that_has_the_full_evidence(interaction: str, monkeypatch) -> None:
+    """The cross switch on and nothing crossed into the leg: tier 1's input is the full evidence's, so the full block
+    is known at tier 1 without asking. Tier 0 timing out does not move it to tier 2."""
+    inside = labels.Inherited(mode="on", cross=True, by_leg={"request": [INSIDE]})
+    _compute(monkeypatch, _evidence(inherited=inside), _LowerTiersTimeOut())
+    assert [(e, t) for _v, e, _r, t, _late in _rows(interaction)] == [("block", 1)]
+
+
+class _InOrder(_Policy):
+    """Answers in the order it is asked (the full evidence first, then tier 0, tier 1): a decision named by the
+    call, or a timeout for ``None``."""
+
+    def __init__(self, *answers: str | None) -> None:
+        super().__init__()
+        self._answers = answers
+
+    def evaluate(self, *, interaction_id: str, opa_input: dict) -> OpaDecision:
+        answer = self._answers[len(self.calls)]
+        self.calls.append(opa_input)
+        if answer is None:
+            raise OpaTimeoutError("policy unreachable")
+        return OpaDecision(risk_level="high", enforcement_type=answer, allowed_actions=[], explanation=None,
+                           triggered_rules=[f"call-{len(self.calls)}"], confidence=0.5, policy_version="1")
+
+
+@pytest.mark.parametrize("full, rules", [("allow", ["call-2"]), ("block", ["call-1"])])
+def test_a_lower_tier_that_cannot_be_asked_keeps_the_block_an_earlier_tier_gave(interaction: str, monkeypatch,
+                                                                                full, rules) -> None:
+    """Three distinct inputs: the full evidence answers, tier 0 blocks, tier 1 times out. The block stands, decided
+    at tier 0; among two blocks the full evidence's is carried."""
+    policy = _InOrder(full, "block", None)
+    _compute(monkeypatch, _evidence(inherited=BOTH), policy)
+    assert len(policy.calls) == 3
+    assert [(e, r, t) for _v, e, r, t, _late in _rows(interaction)] == [("block", rules, 0)]
+
+
+# --- an answer the order does not rank ---------------------------------------------------------------
+
+ON = labels.Inherited(mode="on", by_leg={"request": [INSIDE]})
+ON_CROSS = labels.Inherited(mode="on", cross=True, by_leg={"request": [INSIDE, CROSSED]})
+
+
+class _ByTier(_Policy):
+    """Answers each tier with ``answers[tier]`` (the tier read off the number of request items), a timeout for
+    ``"TIMEOUT"``; ``None`` is a rule that fired with no enforcement type, which the policy schema allows."""
+
+    def __init__(self, *answers: str | None) -> None:
+        super().__init__()
+        self._answers = answers
+
+    def evaluate(self, *, interaction_id: str, opa_input: dict) -> OpaDecision:
+        self.calls.append(opa_input)
+        tier = len(opa_input["flows"]["request"]["data_items"]) - 1
+        answer = self._answers[tier]
+        if answer == "TIMEOUT":
+            raise OpaTimeoutError("policy unreachable")
+        return OpaDecision(risk_level="high", enforcement_type=answer, allowed_actions=[], explanation=None,
+                           triggered_rules=[f"t{tier}"], confidence=0.5, policy_version="1")
+
+
+def _decide(monkeypatch, inherited: labels.Inherited, *answers: str | None) -> tuple[str | None, int, str]:
+    """``compute._decide`` with the full evidence's decision asked of the policy, no cache."""
+    monkeypatch.setattr(compute, "_get_or_refresh_decision", lambda *, interaction_id, opa_client, evidence:
+                        compute._ask(opa_client, interaction_id, compute._opa_input(evidence, evidence.inherited)))
+    decision, tier = compute._decide(interaction_id=_IX, opa_client=_ByTier(*answers),
+                                     evidence=_evidence(inherited=inherited))
+    return decision.enforcement_type, tier, decision.triggered_rules[0]
+
+
+# {lower tier} x {full evidence}: the record, or the error it is deferred with. Before tiers the record was the full
+# evidence's answer (the second column); it differs only where the lower tier is stricter on the order.
+@pytest.mark.parametrize("lower, full, recorded", [
+    ("allow", None, (None, 1, "t1")),
+    ("allow", "unranked-type", ("unranked-type", 1, "t1")),
+    ("allow", "allow", ("allow", 1, "t1")),
+    ("redact", None, ("redact", 1, "t0")),
+    ("redact", "unranked-type", ("redact", 1, "t0")),
+    ("redact", "allow", ("redact", 1, "t0")),
+    ("block", None, ("block", 0, "t0")),
+    ("block", "unranked-type", ("block", 0, "t0")),
+    ("block", "allow", ("block", 0, "t0")),
+    ("TIMEOUT", None, OpaTimeoutError),
+    ("TIMEOUT", "unranked-type", OpaTimeoutError),
+    ("TIMEOUT", "allow", OpaTimeoutError),
+])
+def test_a_lower_tier_replaces_the_full_answer_only_when_it_is_stricter_on_the_order(monkeypatch, lower, full,
+                                                                                      recorded) -> None:
+    if recorded is OpaTimeoutError:
+        with pytest.raises(OpaTimeoutError):
+            _decide(monkeypatch, ON, lower, full)
+        return
+    assert _decide(monkeypatch, ON, lower, full) == recorded
+    if lower == "allow":
+        assert recorded[0] == full                          # what the record was before tiers
+
+
+@pytest.mark.parametrize("full", [None, "unranked-type"])
+def test_a_lower_allow_never_replaces_an_unranked_full_decision(monkeypatch, full) -> None:
+    """Three tiers, both lower ones allow: the record is the full evidence's answer, at the highest tier."""
+    assert _decide(monkeypatch, ON_CROSS, "allow", "allow", full) == (full, 2, "t2")
+    assert _decide(monkeypatch, ON_CROSS, "allow", "unranked-type", full) == (full, 2, "t2")
+
+
+def test_a_change_between_an_unranked_type_and_allow_is_not_late(interaction: str, monkeypatch) -> None:
+    """Inherited labels off, one leg, each version a new classification of it: a version going from no enforcement
+    type or an unranked one to allow, or back, is not late; a block after them is."""
+    metrics.make_registry()
+    for version, answer in enumerate((None, "allow", "unranked-type", "allow", None, "block"), start=1):
+        _compute(monkeypatch, _evidence(dataclasses.replace(CLEAN, model_version=version)), _ByTier(answer))
+    assert [(e, late) for _v, e, _r, _t, late in _rows(interaction)] == [
+        (None, False), ("allow", False), ("unranked-type", False), ("allow", False), (None, False), ("block", True)]
+    assert metrics.late_findings_total._value.get() == 1
+
+
+# --- an unusable answer at a lower tier ----------------------------------------------------------------
+
+
+def _unusable_at_lower_tiers(answers: tuple[str, ...]) -> OpaClient:
+    """A real client whose transport answers each tier with ``answers[tier]``; ``"UNUSABLE"`` is a 2xx answer with
+    no ``risk_level``, which the client refuses as :class:`OpaResponseError`."""
+    def handle(request: httpx.Request) -> httpx.Response:
+        items = json.loads(request.content)["input"]["flows"]["request"]["data_items"]
+        tier = len(items) - 1
+        if answers[tier] == "UNUSABLE":
+            return httpx.Response(200, json={"result": {"enforcement_type": "block"}})
+        return httpx.Response(200, json={"result": {
+            "risk_level": "high", "enforcement_type": answers[tier], "allowed_actions": [], "explanation": None,
+            "triggered_rules": [f"t{tier}"], "confidence": 0.5, "policy_version": "1"}})
+    return OpaClient(http_client=httpx.Client(base_url="http://opa", transport=httpx.MockTransport(handle)),
+                     decision_path="/v1/data/x", max_retries=0)
+
+
+# The full evidence is asked first, then each lower tier in order. A block answered before the unusable tier, or the
+# full evidence's, stands; otherwise the computation is deferred with the error, as on a timeout.
+@pytest.mark.parametrize("inherited, answers, recorded", [
+    (ON, ("UNUSABLE", "block"), ("block", 1, "t1")),
+    (ON, ("UNUSABLE", "allow"), OpaResponseError),
+    (ON_CROSS, ("UNUSABLE", "allow", "block"), ("block", 2, "t2")),
+    (ON_CROSS, ("UNUSABLE", "block", "allow"), OpaResponseError),     # tier 1 is never asked
+    (ON_CROSS, ("allow", "UNUSABLE", "block"), ("block", 2, "t2")),
+    (ON_CROSS, ("block", "UNUSABLE", "allow"), ("block", 0, "t0")),
+    (ON_CROSS, ("block", "UNUSABLE", "block"), ("block", 0, "t2")),
+    (ON_CROSS, ("allow", "UNUSABLE", "allow"), OpaResponseError),
+    (ON_CROSS, ("redact", "UNUSABLE", "allow"), OpaResponseError),
+])
+def test_an_unusable_answer_at_a_lower_tier_keeps_a_known_block(monkeypatch, inherited, answers, recorded) -> None:
+    monkeypatch.setattr(compute, "_get_or_refresh_decision", lambda *, interaction_id, opa_client, evidence:
+                        compute._ask(opa_client, interaction_id, compute._opa_input(evidence, evidence.inherited)))
+    client = _unusable_at_lower_tiers(answers)
+    if recorded is OpaResponseError:
+        with pytest.raises(OpaResponseError):
+            compute._decide(interaction_id=_IX, opa_client=client, evidence=_evidence(inherited=inherited))
+        return
+    decision, tier = compute._decide(interaction_id=_IX, opa_client=client, evidence=_evidence(inherited=inherited))
+    assert (decision.enforcement_type, tier, decision.triggered_rules[0]) == recorded
+
+
+# --- what a version's tier is when nothing new is written -----------------------------------------------
+
+
+class _OnSsn(_Policy):
+    """Blocks on an SSN anywhere in the request flow, with one rule id whatever the tier."""
+
+    def evaluate(self, *, interaction_id: str, opa_input: dict) -> OpaDecision:
+        self.calls.append(opa_input)
+        items = opa_input["flows"]["request"]["data_items"]
+        ssn = any(e.get("entity_type") == "SSN" for item in items for e in item.get("entities", []))
+        return OpaDecision(risk_level="high" if ssn else "low", enforcement_type="block" if ssn else "allow",
+                           allowed_actions=[], explanation=None, triggered_rules=["R"], confidence=0.5,
+                           policy_version="1")
+
+
+def test_a_tier_change_with_an_unchanged_record_writes_nothing(interaction: str, monkeypatch) -> None:
+    """The SSN moves from the conversation's own label to the crossed one (same tags, levels and counts, so the
+    record is unchanged): the block is decided at tier 2 now, and the stored tier stays 1, the tier the version was
+    decided at when it was written."""
+    dob = dataclasses.replace(INSIDE, entity_type="DOB")
+    first = labels.Inherited(mode="on", cross=True,
+                             by_leg={"request": [INSIDE, dataclasses.replace(CROSSED, entity_type="DOB")]})
+    then = labels.Inherited(mode="on", cross=True, by_leg={"request": [dob, CROSSED]})
+    _compute(monkeypatch, _evidence(inherited=first), _OnSsn())
+    _decision, tier = compute._decide(interaction_id=_IX, opa_client=_OnSsn(), evidence=_evidence(inherited=then))
+    _compute(monkeypatch, _evidence(inherited=then), _OnSsn())
+    assert tier == 2
+    assert [(v, e, t, late) for v, e, _r, t, late in _rows(interaction)] == [(1, "block", 1, False)]
+
+
+@pytest.mark.parametrize("inherited, first, again", [
+    (None, 1, 0),           # off: the full evidence when it changed, the cache when not
+    (ON, 2, 1),             # on: tier 0 asked again on every computation
+    (ON_CROSS, 3, 2),       # both switches: tiers 0 and 1 asked again
+])
+def test_the_policy_is_asked_once_per_tier_and_again_below_the_full_evidence(interaction: str, monkeypatch,
+                                                                             inherited, first, again) -> None:
+    """A leg computed, then re-delivered with unchanged evidence: one version, and the round trips per computation."""
+    p1, p2 = _Policy(), _Policy()
+    _compute(monkeypatch, _evidence(inherited=inherited), p1)
+    _compute(monkeypatch, _evidence(inherited=inherited), p2)
+    assert (len(p1.calls), len(p2.calls)) == (first, again)
+    assert len(_rows(interaction)) == 1
+
+
+# --- the early block ---------------------------------------------------------------------------------
+def _early(monkeypatch, evidence: Evidence, policy: _Policy) -> bool:
+    """Ask the early question on *evidence* and run its write, if it has one."""
+    from data_governance import db
+    monkeypatch.setattr(compute, "gather_evidence", lambda _iid: evidence)
+    write = compute.prepare_early_block(_IX, opa_client=policy)
+    if write is not None:
+        with db.transaction() as tx:
+            write(tx)
+    return write is not None
+
+
+def _cached_decisions(dsn: str) -> int:
+    with psycopg.connect(dsn) as conn:
+        return conn.execute("SELECT count(*) FROM interaction_policy_decisions WHERE interaction_id = %s",
+                            (_IX,)).fetchone()[0]
+
+
+def test_an_early_block_is_decided_on_the_classification_alone(interaction: str, monkeypatch) -> None:
+    """The classifier's own finding blocks: the record is written from tier 0's input (one item, nothing
+    inherited read), with its tier row, and the decision cache is not touched."""
+    metrics.make_registry()
+    policy = _Policy()
+    assert _early(monkeypatch, _evidence(LABELLED, ON_CROSS), policy)
+    assert _rows(interaction) == [(1, "block", ["items-1"], 0, False)]
+    assert len(policy.calls) == 1 and _cached_decisions(interaction) == 0
+    assert metrics.early_blocks_total._value.get() == 1
+
+
+def test_the_early_question_writes_nothing_unless_it_blocks(interaction: str, monkeypatch) -> None:
+    """A crossed label would block at tier 2; the classification alone does not: no record, no cached decision."""
+    metrics.make_registry()
+    policy = _Policy()
+    assert not _early(monkeypatch, _evidence(CLEAN, ON_CROSS), policy)
+    assert _rows(interaction) == [] and _cached_decisions(interaction) == 0
+    assert [len(c["flows"]["request"]["data_items"]) for c in policy.calls] == [1]
+    assert metrics.early_blocks_total._value.get() == 0
+
+
+@pytest.mark.parametrize("answer", ["redact", "unranked-type", None])
+def test_the_early_question_releases_only_a_block(interaction: str, monkeypatch, answer) -> None:
+    """Any answer but a block could still be made stricter by a later tier: the early question writes nothing."""
+    assert not _early(monkeypatch, _evidence(LABELLED, ON_CROSS), _ByTier(answer))
+    assert _rows(interaction) == [] and _cached_decisions(interaction) == 0
+
+
+def test_an_early_block_never_replaces_a_record_of_the_same_legs(interaction: str, monkeypatch) -> None:
+    """The full record landed first: the early block, computed on older readiness, writes nothing."""
+    metrics.make_registry()
+    _compute(monkeypatch, _evidence(LABELLED, ON_CROSS), _Policy())
+    before = _rows(interaction)
+    assert before == [(1, "block", ["items-3"], 0, False)]
+    assert _early(monkeypatch, _evidence(LABELLED, ON_CROSS), _Policy())      # it would block, and has a write
+    assert _rows(interaction) == before and metrics.early_blocks_total._value.get() == 0
+
+
+def test_the_full_computation_follows_an_early_block(interaction: str, monkeypatch) -> None:
+    """After the early block the full evidence is computed as ever: a record the labels change is a new version,
+    not a late finding (block after block); the same computation again writes nothing."""
+    metrics.make_registry()
+    assert _early(monkeypatch, _evidence(LABELLED, ON_CROSS), _Policy())
+    for _ in range(2):
+        _compute(monkeypatch, _evidence(LABELLED, ON_CROSS), _Policy())
+    assert _rows(interaction) == [(1, "block", ["items-1"], 0, False), (2, "block", ["items-3"], 0, False)]
+    assert metrics.late_findings_total._value.get() == 0
+
+
+def test_the_version_after_an_early_block_states_the_tier_its_own_computation_reached(interaction: str,
+                                                                                      monkeypatch) -> None:
+    """The early block is version 1 at tier 0. The full computation follows and cannot ask the lower tiers: its
+    block is recorded at tier 2, not late, and stays there when the policy answers again."""
+    metrics.make_registry()
+    assert _early(monkeypatch, _evidence(LABELLED, ON_CROSS), _Policy())
+    _compute(monkeypatch, _evidence(LABELLED, ON_CROSS), _LowerTiersTimeOut())
+    _compute(monkeypatch, _evidence(LABELLED, ON_CROSS), _Policy())
+    assert _rows(interaction) == [(1, "block", ["items-1"], 0, False), (2, "block", ["items-3"], 2, False)]
+    assert metrics.late_findings_total._value.get() == 0
+
+
+def test_the_early_record_carries_the_classification_alone(interaction: str, monkeypatch) -> None:
+    """Nothing inherited reaches the early record: its summary is the one of a record with no labels to inherit."""
+    assert _early(monkeypatch, _evidence(LABELLED, ON_CROSS), _Policy())
+    with psycopg.connect(interaction) as conn:
+        (early,) = conn.execute("SELECT classification_summary FROM interaction_risk_records WHERE interaction_id = %s",
+                                (_IX,)).fetchone()
+    assert early == utils.classification_summary({"request": LABELLED}, None)
+    assert early != utils.classification_summary({"request": LABELLED}, ON_CROSS), "the full record's does carry them"
+
+
+def test_the_early_guard_is_per_set_of_legs(interaction: str, monkeypatch) -> None:
+    """A record that evidences only the request does not stop an early block on request and response: an early
+    block is the first answer for its legs, not for the exchange."""
+    _compute(monkeypatch, _legs(request=CLEAN), _Policy())
+    assert _early(monkeypatch, _legs(request=LABELLED, response=CLEAN), _Policy())
+    assert [(v, e, t) for v, e, _r, t, _late in _rows(interaction)] == [(1, "allow", 0), (2, "block", 0)]
+    assert not _early_wrote(monkeypatch, _legs(request=LABELLED, response=CLEAN)), "and only the first for them"
+
+
+def _early_wrote(monkeypatch, evidence: Evidence) -> bool:
+    from data_governance import db
+    monkeypatch.setattr(compute, "gather_evidence", lambda _iid: evidence)
+    write = compute.prepare_early_block(_IX, opa_client=_Policy())
+    with db.transaction() as tx:
+        return write(tx)
+
+
+def test_the_early_write_waits_for_a_full_write_in_flight(interaction: str, monkeypatch) -> None:
+    """The schedule the interaction lock is there for: the early write would read "no record" while the full
+    record is inserted and not yet committed, and insert its own after. Under the lock it reads only after the
+    commit, finds the record and writes nothing."""
+    from .interleave import read_between_write_and_commit
+    monkeypatch.setattr(compute, "gather_evidence", lambda _iid: _evidence(LABELLED, ON_CROSS))
+    full = compute.prepare_interaction_risk(_IX, opa_client=_Policy())
+    early = compute.prepare_early_block(_IX, opa_client=_Policy())
+    errors = read_between_write_and_commit(full, early, read_marker="AND legs_evidenced = %s LIMIT 1",
+                                           monkeypatch=monkeypatch)
+    assert errors == []
+    assert _rows(interaction) == [(1, "block", ["items-3"], 0, False)]

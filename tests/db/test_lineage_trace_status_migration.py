@@ -17,7 +17,8 @@ The assertions that carry design weight:
   *row* the only expressible way to say *unknown* (ADR-0028 D6 "Reading the
   status"; the same convention ``lineage_metadata`` uses) — a present row always
   makes a definite claim.
-- **FK-free**, like every other derived table (ADR-0002/0005): rebuildable by
+- **FK-free**, like the derived tables (ADR-0002/0005; migration 0033's tier table is the one that
+  references another): rebuildable by
   truncate + cursor reset + re-drain.
 """
 

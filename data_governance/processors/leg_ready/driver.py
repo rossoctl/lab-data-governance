@@ -74,10 +74,10 @@ import logging
 import threading
 import time
 from collections.abc import Callable, Iterator
-from typing import Any
 
 from data_governance import db
 from data_governance.processors import _driver
+from data_governance.processors._driver import advance_from, read_stamp
 from data_governance.processors import readiness_cursor as rc
 from data_governance.risk import config as risk_config
 
@@ -146,14 +146,18 @@ class Leg:
     Carries the leg identity a downstream governance consumer needs
     (``interaction_id``, ``leg_type``, ``payload_hash``) plus the ``seq`` the drain
     orders and cursors on and the ``ready`` flag the contiguous-prefix primitive
-    gates on. A driver-local read shape (like the sibling consumers' ``Entity`` /
-    ``Payload``)."""
+    gates on. ``classified`` is the first tier of that readiness alone: the leg has
+    no payload or its classification has landed, whatever label lineage has derived.
+    It is what the priority decision arm releases an early block on, and it equals
+    ``ready`` with inherited labels off. A driver-local read shape (like the sibling
+    consumers' ``Entity`` / ``Payload``)."""
 
     interaction_id: str
     leg_type: str
     payload_hash: str | None
     seq: int
     ready: bool
+    classified: bool = False
 
 
 def process_leg(tx: db.Transaction, leg: Leg, write: LegWrite | None = None) -> None:
@@ -183,7 +187,8 @@ def process_leg(tx: db.Transaction, leg: Leg, write: LegWrite | None = None) -> 
 # this stream's rule), so both read the same columns into the same Leg.
 _LEGS_SQL = """
 SELECT l.interaction_id, l.leg_type::text, l.payload_hash, l.seq,
-       (l.payload_hash IS NULL OR pc.content_hash IS NOT NULL) AS ready
+       (l.payload_hash IS NULL OR pc.content_hash IS NOT NULL) AS ready,
+       (l.payload_hash IS NULL OR pc.content_hash IS NOT NULL) AS classified
   FROM interaction_legs l
   LEFT JOIN payload_classifications pc ON pc.content_hash = l.payload_hash
 """
@@ -195,7 +200,8 @@ SELECT l.interaction_id, l.leg_type::text, l.payload_hash, l.seq,
        ((l.payload_hash IS NULL
         OR (pc.content_hash IS NOT NULL AND m.payload_hash = l.payload_hash
             AND m.trace_id = i.trace_id))
-        AND NOT EXISTS (SELECT 1 FROM label_lineage_dirty_traces d WHERE d.trace_id = i.trace_id)) AS ready
+        AND NOT EXISTS (SELECT 1 FROM label_lineage_dirty_traces d WHERE d.trace_id = i.trace_id)) AS ready,
+       (l.payload_hash IS NULL OR pc.content_hash IS NOT NULL) AS classified
   FROM interaction_legs l
   LEFT JOIN interactions i ON i.id = l.interaction_id
   LEFT JOIN payload_classifications pc ON pc.content_hash = l.payload_hash
@@ -218,7 +224,7 @@ def one_leg(tx: db.Transaction, interaction_id: str, leg_type: str) -> "Leg | No
     if row is None:
         return None
     return Leg(interaction_id=row[0], leg_type=row[1], payload_hash=row[2],
-               seq=int(row[3]), ready=bool(row[4]))
+               seq=int(row[3]), ready=bool(row[4]), classified=bool(row[5]))
 
 
 class Turns:
@@ -328,6 +334,7 @@ def _fetch_batch(tx: db.Transaction, cursor: int, limit: int) -> list[Leg]:
             payload_hash=r[2],
             seq=int(r[3]),
             ready=bool(r[4]),
+            classified=bool(r[5]),
         )
         for r in rows
     ]
@@ -556,45 +563,6 @@ def _drain_recompute_requests(
     if done:
         log.info("recomputed %d corrected interaction(s)", done)
     return done
-
-
-def read_stamp(tx: db.Transaction, processor_name: str) -> tuple[int, Any]:
-    """The cursor row's seq and stamp, read inside the turn, before the computation
-    that :func:`advance_from` fences."""
-    tx.execute(
-        "INSERT INTO processor_state (processor_name, last_processed_seq, updated_at) "
-        "VALUES (%s, 0, now()) ON CONFLICT (processor_name) DO NOTHING",
-        (processor_name,),
-    )
-    row = tx.fetch_one(
-        "SELECT last_processed_seq, updated_at FROM processor_state WHERE processor_name = %s",
-        (processor_name,),
-    )
-    return int(row[0]), row[1]
-
-
-def advance_from(tx: db.Transaction, processor_name: str, expected: int, seq: int, stamp: Any) -> None:
-    """Advance the durable cursor from *expected* to *seq* and restamp the row, or
-    raise :class:`~data_governance.db.LockLost` if it no longer reads *expected* and
-    *stamp*: every leg-ready write stamps it, so that is any other write since the
-    computation started, including one that left the cursor where it was.
-
-    The sole-consumer lock is checked before each leg, but that check and this
-    transaction run on different connections: a consumer that stalls between
-    them can lose its lock while a replacement delivers the same legs. The
-    conditional update closes that window. It takes the cursor row's lock, so
-    the stalled writer waits for the replacement's commit, then finds the
-    cursor moved and rolls back its whole leg — record included — instead of
-    landing an older computation as the newest version and moving the cursor
-    backwards."""
-    if tx.fetch_one(
-        "UPDATE processor_state SET last_processed_seq = %s, updated_at = clock_timestamp() "
-        "WHERE processor_name = %s AND last_processed_seq = %s AND updated_at = %s RETURNING 1",
-        (seq, processor_name, expected, stamp),
-    ) is None:
-        raise db.LockLost(
-            f"{processor_name} cursor row moved from seq {expected}: another writer"
-        )
 
 
 def read_cursor(tx: db.Transaction) -> int:

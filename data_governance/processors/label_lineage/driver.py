@@ -15,8 +15,10 @@ The discipline is leg-ready's and data lineage's, nothing new:
   ``label_lineage`` cursor to the run's last leg: edges upserted, leg rows
   upserted, each trace's rows the derivation did not produce deleted (set
   membership), the status row upserted (:mod:`.store`). A crash re-does the run;
-  the derivation is idempotent and order-independent, a function of committed
-  state.
+  the derivation is idempotent, a function of committed state. With the cross
+  switch off it does not depend on the order traces are derived in; with it on a
+  derivation reads what other conversations registered, and the correction (below)
+  is what makes the final rows independent of that order.
 - **Correction replay.** An independent dirty-trace queue re-derives corrected
   parents, endpoints, times, trace membership and deleted legs after the cursor
   has passed them. Each derivation takes the shared trace lock before reading;
@@ -52,7 +54,8 @@ strictly earlier in event time (R1): a re-derivation that changes no occurrence 
 nothing, and each round settles the earliest leg still wrong. It needs one worker at a
 time (two would let a derivation read the occurrences before another commits its
 change): the entry point holds the session lock ``consumer:label_lineage``, checked
-before every drain.
+before every derivation. The check runs on another connection, so each derivation's
+transaction is also fenced on the ``label_lineage`` cursor row (:func:`drain`).
 
 When a re-derivation changes a leg's inherited summary — including a leg that
 gains its first edges — the leg's interaction is written to
@@ -176,21 +179,29 @@ def load_trace(tx: db.Transaction, trace_id: str, config: Config | None = None) 
                            findings=findings, priors=priors, held_elsewhere=held)
 
 
+# Which conversation an occurrence belongs to is the trace of its receiving interaction now, read from
+# ``interactions``; its origin's trace likewise. The row's own ``trace_id`` and ``origin_trace_id`` say who wrote
+# it: when interactions move to another trace they follow only once that trace is derived, and read from the row a
+# moved conversation's own occurrences were another conversation's, and another's were its own.
+#
 # K: the most words among the occurrences the load below could return for these sends (the same window), so a
 # long value that expired, or one held only in this conversation, does not raise the cost of every later send.
 _LONGEST_SQL = """
-SELECT max(word_count) FROM label_occurrences
- WHERE holder_entity_id = %s AND trace_id <> %s AND valid_from < %s AND valid_to > %s
+SELECT max(o.word_count) FROM label_occurrences o JOIN interactions i ON i.id = o.interaction_id
+ WHERE o.holder_entity_id = %s AND i.trace_id <> %s AND o.valid_from < %s AND o.valid_to > %s
 """
 
 _PRIORS_SQL = """
-SELECT holder_entity_id, trace_id, interaction_id, leg_type::text, payload_hash, value_text, span_start, span_end,
-       record_start, record_end, origin_trace_id, origin_interaction_id, origin_leg_type::text,
-       origin_payload_hash, unit_start, unit_end, unit_text, unit_value, entity_type, regulatory_tags,
-       sensitivity_level, category, held_from, held_to, label_basis, level, valid_from, valid_to
-  FROM label_occurrences
- WHERE holder_entity_id = %s AND core_hash = ANY(%s) AND trace_id <> %s
-   AND valid_from < %s AND valid_to > %s
+SELECT o.holder_entity_id, i.trace_id, o.interaction_id, o.leg_type::text, o.payload_hash, o.value_text,
+       o.span_start, o.span_end, o.record_start, o.record_end, coalesce(oi.trace_id, o.origin_trace_id),
+       o.origin_interaction_id, o.origin_leg_type::text, o.origin_payload_hash, o.unit_start, o.unit_end,
+       o.unit_text, o.unit_value, o.entity_type, o.regulatory_tags, o.sensitivity_level, o.category, o.held_from,
+       o.held_to, o.label_basis, o.level, o.valid_from, o.valid_to
+  FROM label_occurrences o
+  JOIN interactions i ON i.id = o.interaction_id
+  LEFT JOIN interactions oi ON oi.id = o.origin_interaction_id
+ WHERE o.holder_entity_id = %s AND o.core_hash = ANY(%s) AND i.trace_id <> %s
+   AND o.valid_from < %s AND o.valid_to > %s
 """
 
 
@@ -204,7 +215,9 @@ def load_priors(tx: db.Transaction, trace_id: str, legs: list[fold.WireLeg], ent
     exactly the held values present, whatever and however much the sender holds. K is
     taken from the other conversations' occurrences valid in that window only, through
     the index on (entity, valid_to). Cost per payload: its words times K hashes and
-    index probes; the index on (entity, core_hash, valid_to) keeps expired ones out."""
+    index probes; the index on (entity, core_hash, valid_to) keeps expired ones out.
+    "Another conversation" is decided by the receiving interaction's trace in
+    ``interactions``, and that is the trace the holding is returned with."""
     sent = [leg for leg in legs if leg.occurred_at is not None and leg.payload_hash is not None
             and fold.is_persistent(entities, fold.ends(leg)[0], config.scopes)]
     rows: list[tuple] = []
@@ -222,8 +235,8 @@ def load_priors(tx: db.Transaction, trace_id: str, legs: list[fold.WireLeg], ent
 
 _HELD_SQL = """
 SELECT count(*) FROM (
-    SELECT 1 FROM label_occurrences
-     WHERE holder_entity_id = %s AND trace_id <> %s AND valid_to > %s AND valid_from < %s
+    SELECT 1 FROM label_occurrences o JOIN interactions i ON i.id = o.interaction_id
+     WHERE o.holder_entity_id = %s AND i.trace_id <> %s AND o.valid_to > %s AND o.valid_from < %s
      LIMIT %s) held
 """
 
@@ -232,7 +245,8 @@ def held_elsewhere(tx: db.Transaction, trace_id: str, legs: list[fold.WireLeg], 
                    config: Config) -> dict[tuple[str, str], int]:
     """Per leg a persistent entity sends, how many occurrences other conversations hold
     with it valid at the leg's time, counted no further than one past the holdings
-    limit (all the limit needs to know)."""
+    limit (all the limit needs to know). "Other conversations" as in
+    :func:`load_priors`: by the receiving interaction's trace in ``interactions``."""
     limit = config.crossing.holdings_limit + 1
     out = {}
     for leg in legs:
@@ -258,17 +272,23 @@ def _holding(r: tuple) -> cross.Holding:
 
 
 def derive_and_persist(tx: db.Transaction, trace_id: str, config: Config,
-                       corrections: set[str] | None = None) -> set[str]:
+                       corrections: set[str] | None = None, requests: set[str] | None = None) -> set[str]:
     """Re-derive *trace_id* and write it within *tx*. Returns the interactions whose
-    inherited summary changed, and queues their recompute in the same transaction; with
-    crossing on, also the conversations a changed occurrence bears on
-    (:func:`.store.affected`): queued now, or added to *corrections* for the caller to
-    queue at the end of its transaction. The correction runs whatever the switch says: a
+    inherited summary changed, and requests their recompute in the same transaction
+    (:func:`_request_recompute`): now, or added to *requests* for the caller to write at
+    the end of its transaction; with crossing on, also the conversations a changed
+    occurrence bears on (:func:`.store.affected`): queued now, or added to *corrections*
+    likewise. Queue rows come before request rows, the order in which migration 0028's
+    update triggers take them; a caller that collects both writes them in that order
+    (:func:`_drain_ready`). The correction runs whatever the switch says: a
     derivation with it off deletes the trace's occurrences, and what rested on them is
-    queued too. With the switch always off that is a read of an empty table and a delete
-    per derivation."""
+    queued too. With the switch always off that is one read of ``label_occurrences``,
+    which finds nothing, and two deletes per derivation (of the rows whose interaction
+    moved to another trace, and of the trace's ``label_sends``)."""
 
-    def correct(before: set[tuple]) -> None:
+    def correct(before: set[tuple], held: tuple = ()) -> None:
+        if not before and not held:         # nothing was held and nothing is: nothing changed
+            return
         traces = store.affected(tx, trace_id, before)
         if corrections is None:
             store.queue(tx, traces)
@@ -277,6 +297,7 @@ def derive_and_persist(tx: db.Transaction, trace_id: str, config: Config,
 
     lock_trace(tx, trace_id)
     before = store.occurrences(tx, trace_id)
+    store.drop_departed(tx, trace_id)
     trace = load_trace(tx, trace_id, config)
     if not trace.legs:
         for table in ("payload_label_edges", "leg_inherited_labels", "label_lineage_trace_status",
@@ -285,27 +306,50 @@ def derive_and_persist(tx: db.Transaction, trace_id: str, config: Config,
         correct(before)
         tx.execute("SELECT pg_notify(%s, '')", (NOTIFY_CHANNEL,))
         return set()
-    changed = store.write(tx, fold.derive(trace, config.finder, config.scopes, config.crossing), config.matcher)
-    correct(before)
+    derivation = fold.derive(trace, config.finder, config.scopes, config.crossing)
+    if before or derivation.holdings:
+        before |= store.taken_over(tx, derivation)
+    changed = store.write(tx, derivation, config.matcher)
+    correct(before, derivation.holdings)
     # The rows just written are what leg-ready's readiness waits for with the risk
     # flag on: wake it at commit instead of leaving it to its poll backstop.
     tx.execute("SELECT pg_notify(%s, '')", (NOTIFY_CHANNEL,))
-    if changed:
+    if requests is None:
+        _request_recompute(tx, changed)
+    else:
+        requests.update(changed)
+    return changed
+
+
+def _request_recompute(tx: db.Transaction, interactions: set[str]) -> None:
+    """Write a recompute request for each of *interactions*, in sorted order."""
+    if interactions:
         tx.execute_many(
             "INSERT INTO risk_recompute_requests (interaction_id, reason) VALUES (%s, %s) "
             "ON CONFLICT (interaction_id) DO UPDATE SET requested_at = now(), "
             "reason = EXCLUDED.reason, labels_pending = true",
-            [(interaction_id, "inherited labels changed") for interaction_id in sorted(changed)],
+            [(interaction_id, "inherited labels changed") for interaction_id in sorted(interactions)],
         )
-    return changed
 
 
-def _drain_ready(spec: _driver.StreamSpec[ReadyLeg], cursor: int, config: Config) -> int:
+def _drain_ready(spec: _driver.StreamSpec[ReadyLeg], cursor: int, config: Config,
+                 guard: Callable[[], None] | None = None) -> int:
     """The cursor arm: take the leading ready run past *cursor* (holding at the first
     unready leg), derive each trace it touches once, and advance the cursor to the
-    run's last leg — one transaction per run."""
+    run's last leg — one transaction per run. The run's queue rows and then its
+    recompute requests are written at its end, each sorted. While it derives, a run
+    holds no queue or request row, and it takes them in the order in which migration
+    0028's update triggers take a conversation's queue row and then an interaction's
+    request row: on those rows a run and such a trigger cannot wait for each other in a
+    cycle. That is all this order guarantees: a writer that takes no trace lock can
+    still take rows in another order (several interactions in one transaction, the
+    interactions delete trigger, which takes the request row first, or a label row
+    after a queue row) and meet a run in a deadlock."""
     while True:
+        if guard is not None:
+            guard()
         with db.transaction() as tx:
+            _seq, stamp = _driver.read_stamp(tx, spec.processor_name)
             batch = spec.fetch_batch(tx, cursor, spec.batch_size)
         if not batch:
             return cursor
@@ -318,8 +362,10 @@ def _drain_ready(spec: _driver.StreamSpec[ReadyLeg], cursor: int, config: Config
         with db.transaction() as tx:
             # Take every trace lock before queue/derived-row locks, in sorted
             # order, because this cursor transaction can cover several traces.
+            # Then the fence, before anything is read or written.
             for trace_id in traces:
                 lock_trace(tx, trace_id)
+            _driver.advance_from(tx, spec.processor_name, cursor, result.cursor, stamp)
             queued = tx.fetch_all(
                 "SELECT trace_id, generation FROM label_lineage_dirty_traces WHERE trace_id = ANY(%s)",
                 (traces,),
@@ -327,10 +373,13 @@ def _drain_ready(spec: _driver.StreamSpec[ReadyLeg], cursor: int, config: Config
             # In any order: a conversation derived before another of the run registered what it
             # depends on is queued by that derivation and derived again (the correction).
             corrections: set[str] = set()
+            requests: set[str] = set()
             for trace_id in traces:
-                derive_and_persist(tx, trace_id, config, corrections)
+                if guard is not None:
+                    guard()                  # raising here rolls the whole run back
+                derive_and_persist(tx, trace_id, config, corrections, requests)
             store.queue(tx, corrections)     # sorted, at the end: queue rows in one order
-            _driver.advance_cursor(tx, spec.processor_name, result.cursor)
+            _request_recompute(tx, requests)  # then the request rows, as the triggers take them
         _ack_dirty(queued)
         cursor = result.cursor
         if len(result.delivered) < len(batch) or len(batch) < spec.batch_size:
@@ -355,15 +404,15 @@ SELECT i.trace_id
 """
 
 
-def _redrive_stale(cursor: int, config: Config, limit: int = _DRAIN_BATCH) -> int:
+def _redrive_stale(cursor: int, config: Config, limit: int = _DRAIN_BATCH,
+                   guard: Callable[[], None] | None = None) -> int:
     """The stale arm: re-derive every trace holding a leg at or below *cursor*
     whose label row no longer matches it. Never moves the cursor (the oldest
     offending leg first, so a sticky trace cannot starve the rest)."""
     with db.transaction() as tx:
         traces = [r[0] for r in tx.fetch_all(_STALE_SQL, (cursor, config.matcher, limit))]
     for trace_id in traces:
-        with db.transaction() as tx:
-            derive_and_persist(tx, trace_id, config)
+        _derive_fenced(cursor, trace_id, config, guard)
     if traces:
         log.info("label-lineage re-derived %d trace(s) whose legs changed under the cursor", len(traces))
     return len(traces)
@@ -382,7 +431,22 @@ def _ack_dirty(queued: list[tuple]) -> None:
         tx.execute("SELECT pg_notify(%s, '')", (NOTIFY_CHANNEL,))
 
 
-def _redrive_dirty(config: Config, limit: int = _DRAIN_BATCH) -> int:
+def _derive_fenced(cursor: int, trace_id: str, config: Config, guard: Callable[[], None] | None) -> None:
+    """One derivation of the correction or stale arm: the guard, the cursor row's stamp,
+    then the derivation in a transaction that takes the trace lock, restamps the row at
+    *cursor*, and only then reads or writes."""
+    if guard is not None:
+        guard()
+    with db.transaction() as tx:
+        _seq, stamp = _driver.read_stamp(tx, PROCESSOR_NAME)
+    with db.transaction() as tx:
+        lock_trace(tx, trace_id)
+        _driver.advance_from(tx, PROCESSOR_NAME, cursor, cursor, stamp)
+        derive_and_persist(tx, trace_id, config)
+
+
+def _redrive_dirty(cursor: int, config: Config, limit: int = _DRAIN_BATCH,
+                   guard: Callable[[], None] | None = None) -> int:
     """The correction arm: derive every queued trace again, oldest generation first,
     reading the queue again until it is empty or *limit* derivations are spent (a
     derivation here may queue another; the rest waits for the next wake)."""
@@ -396,8 +460,7 @@ def _redrive_dirty(config: Config, limit: int = _DRAIN_BATCH) -> int:
         if not queued:
             break
         for trace_id, generation in queued:
-            with db.transaction() as tx:
-                derive_and_persist(tx, trace_id, config)
+            _derive_fenced(cursor, trace_id, config, guard)
             _ack_dirty([(trace_id, generation)])
         done += len(queued)
     if done:
@@ -423,25 +486,35 @@ def read_cursor(tx: db.Transaction) -> int:
     return _driver.read_cursor(tx, PROCESSOR_NAME)
 
 
-def drain(cursor: int, config: Config | None = None) -> int:
+def drain(cursor: int, config: Config | None = None, guard: Callable[[], None] | None = None) -> int:
     """One wake: the cursor arm, correction replay, then the stale arm.
-    Returns the new cursor."""
+    Returns the new cursor.
+
+    *guard*, when given, runs before each cursor batch and before every derivation
+    (inside a cursor run's transaction too, which a raise rolls back whole), and
+    ends the drain by raising. It runs on another connection, so it
+    cannot fence a write: each derivation's transaction, once it holds its trace locks
+    and before it reads or writes anything, restamps the cursor row from the seq
+    *cursor* and the stamp read before the derivation
+    (:func:`~data_governance.processors._driver.advance_from`; only the cursor arm
+    moves the seq). If the row was written meanwhile, the derivation rolls
+    back whole, its queue entry stays, and the drain raises
+    :class:`~data_governance.db.LockLost`. So *cursor* must be the row's."""
     config = config or configured()
-    cursor = _drain_ready(_spec(), cursor, config)
-    _redrive_dirty(config)
-    _redrive_stale(cursor, config)
+    cursor = _drain_ready(_spec(), cursor, config, guard)
+    _redrive_dirty(cursor, config, guard=guard)
+    _redrive_stale(cursor, config, guard=guard)
     return cursor
 
 
 def run(stop_event: threading.Event, dsn: str, config: Config | None = None,
         guard: Callable[[], None] | None = None) -> None:
-    """Wake-driven drain over ``interaction_legs`` until *stop_event* is set; *guard*,
-    when given, runs before every drain (the entry point's sole-consumer lock check)."""
+    """Wake-driven drain over ``interaction_legs`` until *stop_event* is set; *guard*
+    (the entry point's sole-consumer lock check) runs as :func:`drain` says, so at
+    every wake and before every derivation."""
     config = config or configured()
 
     def drain_once(spec: _driver.StreamSpec[ReadyLeg], cursor: int) -> int:
-        if guard is not None:
-            guard()
-        return drain(cursor, config)
+        return drain(cursor, config, guard)
 
     _driver.run(_spec(), stop_event, dsn, drain_fn=drain_once)

@@ -39,9 +39,10 @@ from data_governance.processors.data_lineage import memory
 from data_governance.processors.interactions import sidecar_driver as interactions
 from data_governance.processors.label_lineage import driver as label_lineage
 from data_governance.processors.leg_ready import driver as leg_ready
+from data_governance.processors.leg_ready import priority_decision
 from data_governance.retrieval.labels import GetLegLabelsResult
 from data_governance.risk import config as risk_config
-from data_governance.risk.engine.observer import make_risk_observer
+from data_governance.risk.engine.observer import make_early_block_observer, make_risk_observer
 from tools.load_trace import rows_to_request
 
 from . import classify
@@ -126,14 +127,14 @@ def verdict_at(records: list[dict[str, Any]], role: str, *, listed: bool = False
     string when every version agrees (a single stated verdict needs that), else every version in order, repeats
     included, which a stated history must equal exactly. When the case states a history (*listed*) it is always the
     tuple, and every version that is a late finding says ``late`` (a single verdict cannot hide one: a late version
-    differs from the one before it); with *tiers* (the case names a tier anywhere) every version says the tier that
-    decided it. The harness sends every span before the processors run, so the record evidences the exchange's
-    response too; the renderer refuses a flagged exchange whose response carries a unit, and the judge one whose
-    response the model labelled."""
+    differs from the one before it); with *tiers* too (the case names a tier anywhere) every version says the tier
+    that decided it, so a plain verdict compares the decision only. The harness sends every span before the
+    processors run, so the record evidences the exchange's response too; the renderer refuses a flagged exchange
+    whose response carries a unit, and the judge one whose response the model labelled."""
     mine = [r for r in records if role in r["legs"]]
     if not mine:
         return None, None, f"no risk record evidences the flagged {role} leg"
-    history = tuple(r["enforcement_type"] + (f" tier {r['tier']}" if tiers else "")
+    history = tuple(r["enforcement_type"] + (f" tier {r['tier']}" if tiers and listed else "")
                     + (" late" if listed and r["late"] else "") for r in mine)
     return mine[-1], history[0] if len(set(history)) == 1 and not listed else history, None
 
@@ -182,16 +183,16 @@ def resolve_edges(case: Case, rows, leg_of_key: dict[tuple[str, str], int]):
     edge whose value is no unit's is kept as ``?value`` (an extra, so red). An edge with an end on no line leg,
     carrying a label that is not one of its unit's types, or whose evidence is not a whole match of the value's
     own bytes (the suite runs the exact finder), is a problem; so is an edge drawn by more than one row of one label
-    type and origin, which the edge set would hide (two origins of one value are two rows by right, under one type or
-    two). A row's level is a crossing's (``None`` for an edge inside one conversation), read from its crossing row; how
-    the value is known at the to leg (``known``) is ``inherited``, or ``crossed L [ambiguous]`` read from the edge's
-    carried row when it rests on a crossing."""
+    type, origin and place in the receiving payload, which the edge set would hide (two origins of one value, or two
+    copies of it in one payload, are two rows by right). A row's level is a crossing's (``None`` for an edge inside
+    one conversation), read from its crossing row; how the value is known at the to leg (``known``) is
+    ``inherited``, or ``crossed L [ambiguous]`` read from the edge's carried row when it rests on a crossing."""
     value_unit = {v: u for u, v in case.values.items()}
-    rows_of: Counter[tuple[Edge, str]] = Counter()
+    rows_of: Counter[tuple[Edge, str, str]] = Counter()
     raw: list[dict[str, Any]] = []
     inherited: dict[int, list[dict[str, Any]]] = defaultdict(list)
     problems: list[str] = []
-    for fi, flt, ti, tlt, etype, value, matched, kind, level, origin, known in rows:
+    for fi, flt, ti, tlt, etype, value, matched, kind, level, occurrence, known in rows:
         f = leg_of_key.get((fi, flt))
         to = leg_of_key.get((ti, tlt))
         unit = value_unit.get(value, f"?{value}")
@@ -203,7 +204,7 @@ def resolve_edges(case: Case, rows, leg_of_key: dict[tuple[str, str], int]):
             problems.append(f"edge {unit} {f}>{to} carries {etype}, not one of {sorted(case.accepts[unit])}")
         if kind != "whole" or matched != value:
             problems.append(f"edge {unit} {f}>{to} matched {matched!r} as {kind!r}, not the whole value")
-        rows_of[((unit, f, to, level), etype, origin)] += 1
+        rows_of[((unit, f, to, level), etype, occurrence)] += 1
         inherited[to].append({"unit": unit, "label": etype, "value": value, "from": f, "level": level,
                               "known": known or "inherited"})
     problems += [f"edge {fmt_edges([e])} ({etype}) drawn by {n} rows"
@@ -378,6 +379,17 @@ def run_case(case: Case, *, dsn: str, grpc_endpoint: str, opa_client, mode: str)
 
     cursors = {s: 0 for s in STREAMS}
     sent = 0
+
+    def drain_to_classification() -> None:
+        """The drains every later stage reads from: interactions, data lineage, classification."""
+        cursors["interactions"] = interactions.drain(cursors["interactions"])
+        lap("interactions")
+        cursors["data_lineage"] = data_lineage.drain(cursors["data_lineage"])
+        lap("data_lineage")
+        cursors["classification"] = classification.drain(
+            cursors["classification"], detector=detector, model_version=detector.model_version)
+        lap("classification")
+
     early: list[str] = []          # problems found before the last step (read at a reclassify step)
     # the suite runs the exact finder; the case's scopes, or none, through the processor's own configuration
     limits = {env: str(case.config.get(key, "")) for key, env in LIMIT_ENV.items()}    # "": no limit
@@ -407,14 +419,26 @@ def run_case(case: Case, *, dsn: str, grpc_endpoint: str, opa_client, mode: str)
                         os.environ[cross.SWITCH_ENV_VAR] = step[1]     # restored by switches()
                         config = label_lineage.configured()
                         restarted()
+                elif step[0] == "ask":
+                    # A gate asks for the flagged exchange while label lineage is held back: everything up to
+                    # the classification runs, then leg-ready's priority decision arm serves that one
+                    # interaction, with the early question, as the verdict service's notify would make it.
+                    drain_to_classification()
+                    span = next(r.request_span_id for r in renderer.rendered if r.leg.index == case.line.sink.index)
+                    with psycopg.connect(dsn) as conn:
+                        row = conn.execute("SELECT interaction_id FROM interaction_spans WHERE role = 'anchor' "
+                                           "AND span_id = %s", (span,)).fetchone()
+                    if row is None:
+                        early.append(f"at step {n + 1} (ask): the flagged exchange has no interaction yet")
+                    else:
+                        arm = priority_decision.PriorityDecisionArm(
+                            counting(make_risk_observer(opa_client)),
+                            early=counting(make_early_block_observer(opa_client)))
+                        arm.want(row[0])
+                        arm.serve()
+                    lap("ask")
                 elif step[0] == "drain":
-                    cursors["interactions"] = interactions.drain(cursors["interactions"])
-                    lap("interactions")
-                    cursors["data_lineage"] = data_lineage.drain(cursors["data_lineage"])
-                    lap("data_lineage")
-                    cursors["classification"] = classification.drain(
-                        cursors["classification"], detector=detector, model_version=detector.model_version)
-                    lap("classification")
+                    drain_to_classification()
                     cursors["label_lineage"] = label_lineage.drain(cursors["label_lineage"], config)
                     lap("label_lineage")
                     # made at each drain, once the legs it judges are in (the outage test reads the last leg then)
@@ -454,7 +478,8 @@ def _read(case: Case, rendered: list[Rendered], dsn: str, mode: str) -> Observat
             "SELECT e.from_interaction_id, e.from_leg_type::text, e.to_interaction_id, e.to_leg_type::text, "
             "e.entity_type, e.unit_value, e.matched_text, e.match_kind, c.level, "
             "concat_ws('/', coalesce(e.origin_trace_id, e.trace_id), e.origin_interaction_id, e.origin_leg_type, "
-            "          e.unit_start, e.unit_end), x.level, x.ambiguous "
+            "          e.unit_start, e.unit_end, coalesce(e.matched_start::text, '-'), "
+            "          coalesce(e.matched_end::text, '-')), x.level, x.ambiguous "
             "FROM payload_label_edges e LEFT JOIN label_crossings c ON c.edge_id = e.edge_id "
             "LEFT JOIN label_crossed_edges x ON x.edge_id = e.edge_id "
             "ORDER BY e.matched_start, e.entity_type, e.from_interaction_id, e.from_leg_type, e.edge_id").fetchall()

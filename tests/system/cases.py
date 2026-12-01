@@ -9,7 +9,8 @@ the shipped cases; it loads, ``test_judge`` loads it), every key shown:
                                                   # kind of value rendered
     scopes: {V2: persistent}                      # optional: a memory scope declared per party (call, conversation,
                                                   # persistent), applied through the production declaration
-    config: {payload_bytes: 16}                   # optional: a limit or edges_per_value, set through the production configuration
+    config: {payload_bytes: 16}                   # optional: a limit or edges_per_value, each at least 1, set through
+                                                  # the production configuration
     steps: [{send: 7-14}, drain, {send: 1-6}, drain, {derive: 2}, drain]   # optional; by default every leg is
                                                   # sent in line order, then every drain runs
     expect:
@@ -24,8 +25,8 @@ the shipped cases; it loads, ``test_judge`` loads it), every key shown:
       evidence: {10: {s1: [crossed vo]}, 2: {s1: [classified SSN], s3: [classified DOB]}}   # at a leg, per unit,
                                                   # how it is known (cross run): classified TYPE, inherited, crossed L
                                                   # [ambiguous]; a crossed label drawn at a cell not stated is wrong
-      marks: {10: [incomplete payload_bytes]}     # at a leg (cross run): capped N, incomplete LIMIT; every mark drawn
-                                                  # must be stated
+      marks: {10: [incomplete payload_bytes]}     # at a leg (cross run): capped N, incomplete LIMIT (a limit config
+                                                  # sets); every mark drawn must be stated
       read: {11: {s1: [from 3 · 3>10 vo · crossed vo]}}   # at a leg, per unit, what the production labels read shows
                                                   # (cross run): one line per chain, its origin leg, each crossing
                                                   # with its rule level, how the value is known at the leg read
@@ -33,7 +34,7 @@ the shipped cases; it loads, ``test_judge`` loads it), every key shown:
         reason: one sentence                      # gets wrong; any other difference, or none, is red
         missing: [s1 3>10 vo]                     # expected edges the cross run did not draw
         extra: []                                 # edges the cross run drew though not expected
-        verdict: [cross]                          # modes whose verdict is wrong
+        verdict: [cross]                          # modes whose verdict is wrong (a line with a flagged leg)
         evidence: [10]                            # legs whose stated evidence is wrong
         marks: []                                 # legs whose marks are wrong
         held: []                                  # instead of the above: the case is not run, it needs these
@@ -118,7 +119,7 @@ class Case:
     scopes: dict[str, str] = dataclasses.field(default_factory=dict)
     config: dict[str, int] = dataclasses.field(default_factory=dict)
     read: dict[int, dict[str, frozenset[str]]] = dataclasses.field(default_factory=dict)   # leg -> unit -> chains
-    steps: tuple[tuple, ...] = ()            # ("send", legs) | ("drain",) | ("derive", n) | ("reclassify", ...) | ("cross", on/off)
+    steps: tuple[tuple, ...] = ()            # ("send", legs) | ("drain",) | ("ask",) | ("derive", n) | ("reclassify", ...) | ("cross", on/off)
 
     @property
     def values(self) -> dict[str, str]:
@@ -189,11 +190,19 @@ def _order(e: Edge):
     return e[0], e[1], e[2], e[3] or ""
 
 
+def _index(name: str, where: str, k: Any) -> int:
+    """A leg key as its index: ``3`` and ``'3'`` are leg 3; anything else is refused."""
+    try:
+        return int(k)
+    except (TypeError, ValueError):
+        raise ValueError(f"{name}: {where} names leg {k!r}, which is no leg index") from None
+
+
 def _cells(name: str, where: str, d: dict | None) -> dict[int, list[str]]:
     """leg index -> units, each leg once (``3`` and ``'3'`` are one leg) and each unit once per leg."""
     out: dict[int, list[str]] = {}
     for k, units in (d or {}).items():
-        if int(k) in out:
+        if _index(name, where, k) in out:
             raise ValueError(f"{name}: {where} names leg {int(k)} twice")
         if len(set(units)) != len(units):
             raise ValueError(f"{name}: {where} lists a unit twice at leg {int(k)}: {units}")
@@ -247,9 +256,15 @@ def _verdict(name: str, d: dict) -> dict[str, str | tuple[str, ...]]:
             if not v or bad:
                 raise ValueError(f"{name}: a decision history lists \"<decision>[ tier <0|1|2>][ late]\" "
                                  f"in order, got {v!r}")
+            if str(v[0]).endswith(" late"):
+                raise ValueError(f"{name}: expect.verdict {mode}: the first version of a history is never late "
+                                 f"(no version before it), got {v!r}")
             out[mode] = tuple(v)
         else:
             out[mode] = str(v)
+            if " tier " in out[mode] or out[mode].endswith(" late"):
+                raise ValueError(f"{name}: a plain verdict states the decision only (a tier or late is stated in a "
+                                 f"history), got {v!r}")
     histories = [d for v in out.values() if not isinstance(v, str) for d in v]
     if any(" tier " in d for d in histories) and not all(" tier " in d for d in histories):
         raise ValueError(f"{name}: a case that names a tier states it on every version of every history, "
@@ -268,7 +283,7 @@ def _evidence(name: str, line: cl.CaseLine, accepts: dict[str, frozenset[str]], 
     wire = _wire(line)
     out: dict[int, dict[str, frozenset[str]]] = {}
     for k, cells in (d or {}).items():
-        leg = wire.get(int(k))
+        leg = wire.get(_index(name, "expect.evidence", k))
         if leg is None or int(k) in out:
             raise ValueError(f"{name}: expect.evidence names leg {k}, which the line lacks or which it names twice")
         out[int(k)] = {}
@@ -296,7 +311,7 @@ def _marks(name: str, line: cl.CaseLine, d: dict | None) -> dict[int, frozenset[
     wire = _wire(line)
     out: dict[int, frozenset[str]] = {}
     for k, marks in (d or {}).items():
-        if int(k) in out:
+        if _index(name, "expect.marks", k) in out:
             raise ValueError(f"{name}: expect.marks names leg {int(k)} twice")
         if not isinstance(marks, list):
             raise ValueError(f"{name}: expect.marks at leg {k}: a list of marks, got {marks!r}")
@@ -344,9 +359,8 @@ def _scopes(name: str, line: cl.CaseLine, d: dict | None) -> dict[str, str]:
 
 def _config(name: str, d: dict | None) -> dict[str, int]:
     for key, value in (d or {}).items():
-        if (key not in CONFIG or isinstance(value, bool) or not isinstance(value, int) or value < 0
-                or (key == "edges_per_value" and value < 1)):
-            raise ValueError(f"{name}: config sets one of {CONFIG} to a count, got {key}: {value!r}")
+        if key not in CONFIG or isinstance(value, bool) or not isinstance(value, int) or value < 1:
+            raise ValueError(f"{name}: config sets one of {CONFIG} to a positive count, got {key}: {value!r}")
     return dict(d or {})
 
 
@@ -373,20 +387,25 @@ def _steps(name: str, line: cl.CaseLine, raw: Any) -> tuple[tuple, ...]:
     if raw is None:
         return ("send", tuple(wire)), ("drain",)
     if not isinstance(raw, list):
-        raise ValueError(f"{name}: steps is a list of drain, send, derive, reclassify and cross steps; got {raw!r}")
+        raise ValueError(f"{name}: steps is a list of drain, ask, send, derive, reclassify and cross steps; got {raw!r}")
     steps: list[tuple] = []
     for item in raw:
         if item == "drain":
             steps.append(("drain",))
             continue
+        if item == "ask":
+            if line.sink is None:
+                raise ValueError(f"{name}: an ask step asks for the flagged exchange's verdict; the line flags none")
+            steps.append(("ask",))
+            continue
         if not isinstance(item, dict) or len(item) != 1 or next(iter(item)) not in ("send", "derive", "reclassify",
                                                                                      "cross"):
-            raise ValueError(f"{name}: a step is drain, or one of send, derive, reclassify, cross; got {item!r}")
+            raise ValueError(f"{name}: a step is drain, ask, or one of send, derive, reclassify, cross; got {item!r}")
         ((kind, arg),) = item.items()
         if kind == "send":
             steps.append(("send", _legs(name, line, arg)))
         elif kind == "derive":
-            if arg not in range(1, len(line.conversations) + 1):
+            if isinstance(arg, bool) or arg not in range(1, len(line.conversations) + 1):
                 raise ValueError(f"{name}: derive names a conversation 1..{len(line.conversations)}, got {arg!r}")
             steps.append(("derive", arg))
         elif kind == "reclassify":
@@ -427,7 +446,13 @@ CLASSIFIER_KEYS = {"must_see", "must_miss", "authored"}
 
 def load_case(case_dir: Path) -> Case:
     name = case_dir.name
-    d: dict[str, Any] = yaml.load((case_dir / "case.yaml").read_text(), Loader=_StrictLoader)
+    try:
+        d: dict[str, Any] = yaml.load((case_dir / "case.yaml").read_text(), Loader=_StrictLoader)
+    except ValueError as exc:
+        raise ValueError(f"{name}: {exc}") from None
+    for key in ("expect", "classifier"):
+        if key in d and not isinstance(d[key], dict):
+            raise ValueError(f"{name}: {key} is a mapping of its keys, got {d[key]!r}")
     expect = d.get("expect", {})
     classifier = d.get("classifier", {})
     for where, keys, allowed in (("top-level ", d, TOP_KEYS), ("expect ", expect, EXPECT_KEYS),
@@ -456,6 +481,8 @@ def load_case(case_dir: Path) -> Case:
     edges = _edges(name, "expect.edges", expect["edges"])
     cross = _edges(name, "expect.cross", expect.get("cross") or [])
     pending = _pending(name, expect.get("pending"))
+    if pending and pending.verdict and line.sink is None:
+        raise ValueError(f"{name}: expect.pending.verdict names modes, but no leg is flagged (⚑): no verdict is read")
     _check_edges(name, line, set(types), edges, cross, pending)
     evidence = _evidence(name, line, accepts, must_see, expect.get("evidence"))
     if pending and pending.evidence - set(_wire(line)):
@@ -470,13 +497,18 @@ def load_case(case_dir: Path) -> Case:
                 raise ValueError(f"{name}: reclassify takes a unit only from a leg the premise says the model "
                                  f"labels there, and once: {sorted(cells)}")
             taken |= cells
+    config, marks = _config(name, d.get("config")), _marks(name, line, expect.get("marks"))
+    unset = sorted({m.split()[1] for ms in marks.values() for m in ms if m.startswith("incomplete ")} - set(config))
+    if unset:
+        raise ValueError(f"{name}: expect.marks: incomplete {unset} names a limit config does not set (an unset "
+                         f"limit cuts nothing)")
     case = Case(
         id=d["id"], title=d.get("title", ""), cell=d.get("cell", ""),
         line_text=d["line"], line=line, units={u: t[0] for u, t in types.items()}, accepts=accepts,
         verdict=verdict, edges=edges, pending=pending, must_see=must_see, must_miss=must_miss, authored=authored,
         notes=d.get("notes", ""), dir=case_dir, cross=frozenset(cross), evidence=evidence,
-        marks=_marks(name, line, expect.get("marks")), read=_read(name, line, expect.get("read")), scopes=_scopes(name, line, d.get("scopes")),
-        config=_config(name, d.get("config")), steps=steps,
+        marks=marks, read=_read(name, line, expect.get("read")), scopes=_scopes(name, line, d.get("scopes")),
+        config=config, steps=steps,
     )
     render(case.id, case.units, case.line)  # the renderer's refusals fire at load, not at run
     return case
