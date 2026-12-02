@@ -263,16 +263,23 @@ Set on `85-leg-ready.yaml` only; leg-ready alone decides what inherited labels d
 payload-bearing leg, the classifier's findings on the payload (**found here**) beside the edges into
 the leg at its current payload hash (**carried in**), each with its origin leg, `seq`, caller ->
 callee, `unit_text` / `unit_value`, `match_kind` and `origin_trace_id` (null for this trace; the
-trace page does not link an origin in another one). `retrieval.labels.merge` pairs them per
+trace page links an origin in another one to that trace, marked "in trace"). `retrieval.labels.merge` pairs them per
 (span, entity type): a finding claims the same-type edges whose span overlaps its own (the extent rule
 can widen a number past what the classifier marked), an unclaimed edge group is a carried-in row,
 and two labels never fold into one. `lineage_status` is null when the trace is not derived (or 0024
 has not run), never `complete`. The trace page's Classification tab shows this as facts about the
 payload; it never says a label was used, because the API pod does not read `RISK_INHERITED_LABELS`.
+A label whose route rests on a crossing (the last hop of a chain says `crossed`) is shown apart, as
+**Crossed in**, with its level, in the tab's summary and on its row; a label with origins of both
+kinds is shown in both.
 The risk layer says "used in this decision" only from the record's
-`classification_summary.<leg>.inherited`, which leg-ready writes only for edges it forwarded; the risk
-panel does not show a crossed label (`classification_summary.<leg>.crossed`) as the cause of a decision
-yet. Which
+`classification_summary.<leg>.inherited`, which leg-ready writes only for edges it forwarded; an edge
+resting on a crossing is counted in `classification_summary.<leg>.crossed` instead (a label with origins
+of both kinds is in both), and the risk panel shows that block
+in a row of its own (**Crossed in**) with the levels present and whether any is ambiguous. Both rows name the
+labels in the record's evidence. The record keeps the strictest answer over the tiers of that evidence
+(`docs/verdict-service.md`), so under a policy that relaxes when it sees more labels the kept decision
+can come from a tier that did not hold them. Which
 rule a label fired is not stored, and no page claims it.
 
 **The lineage of each value.** Every carried-in origin on a label carries `chains`: the routes
@@ -291,7 +298,11 @@ the leg, shortest first, `route_count`, how many routes there are in all (satura
 JavaScript's largest safe integer: a count at the cap means at least that many), and `carriers`, every
 leg on any of them (the origin and this leg included). The walk crosses into
 other traces through `from_trace_id` / `origin_trace_id` (a crossing writes them; the read
-follows them). A route that cannot reach the origin ends at the nearest edge with no edge of its own
+follows them). Two fields say how sure a route is, and both are left out when absent: `crossing`,
+on the hop where a crossing lands, is the level the rule gave that crossing (`value_only` or
+`corroborated`); `crossed`, on a hop that origin's value reaches only through a crossing, is its level there
+and whether it is `ambiguous`. Either can be set without the other: the hop a crossing reaches has
+`crossing`, and `crossed` too while the value is still crossed there; a later hop has `crossed` only. A route that cannot reach the origin ends at the nearest edge with no edge of its own
 (where the walk meets itself only when every route circles; on such data, a fault, the count and the
 carriers are not exact) and is kept as a chain whose first hop is
 a `hop`, never shown as the origin. The origin hop carries an
@@ -405,7 +416,10 @@ whatever order the conversations are derived in.
 - A labels row both found here and carried in shows the higher of the two levels and the union of
   the tags, and does not say which source gave which. When a same-type edge carries a higher level
   than the classifier's finding on the payload, the row reads as if the classifier found that level
-  there. Not seen in live data yet; the fix is to split the row when the levels differ.
+  there. On a leg where some label rests on a crossing, the Classification tab's two summary lines
+  (**Carried in**, **Crossed in**) are built from these rows, so they show that level and those tags
+  too; without a crossing the **Carried in** line is the server's summary of the edges. Not seen in
+  live data yet; the fix is to split the row when the levels differ.
 - The chains show every hop's matched span but only the origin hop's payload text; a carrier's
   excerpt would cost a payload read per hop and nothing asks for it yet.
 - No per-value cause: the engine and OPA decide the payload from its data items and record rule ids,
