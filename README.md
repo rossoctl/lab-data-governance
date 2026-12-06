@@ -1,8 +1,8 @@
 # Data Governance
 
-Data-aware governance and security for the rossoctl agentic platform.
+Data governance for agents and tools, installed independently or with Rossoctl.
 Data-governance (DG) observes how data flows across agents, tools, and
-sessions: AuthBridge lineage sidecars emit facts-only spans for each HTTP hop,
+sessions: Cortex lineage capture or AuthBridge sidecars emit facts-only spans for each HTTP hop,
 DG ingests and stores them, and derives **interactions**, **payload
 classifications**, and **data lineage** from the raw stream. The DG UI renders
 the resulting per-request interaction forest so operators can see — and
@@ -10,7 +10,7 @@ eventually govern — how information moves through the system.
 
 ## Architecture
 
-AuthBridge lineage sidecars emit two facts-only spans per HTTP exchange; the
+Lineage capture emits two facts-only spans per HTTP exchange; the
 DG receiver persists them, and the Layer-2 processors derive interactions,
 classifications, and lineage that the UI renders. The full architecture is in
 [`docs/PROJECT.md`](docs/PROJECT.md); the exact producer↔DG wire format is in
@@ -18,8 +18,8 @@ classifications, and lineage that the UI renders. The full architecture is in
 
 ```mermaid
 flowchart LR
-  agents["Agents & tools<br/>(+ AuthBridge lineage sidecar)"]
-  agents -- "facts-only spans<br/>(OTLP)" --> collector["rossoctl OTEL collector<br/>(tee)"]
+  agents["Agents & tools<br/>(Cortex or AuthBridge lineage)"]
+  agents -- "facts-only spans<br/>(OTLP)" --> collector["OTLP collector<br/>(DG standalone or Rossoctl shared)"]
   collector --> receiver["DG receiver<br/>(OTLP → spans table)"]
   receiver --> db[("Postgres<br/>spans")]
   db --> interactions["interactions<br/>processor"]
@@ -33,47 +33,53 @@ flowchart LR
 
 ## Deploying data-governance
 
-Everything runs on the local Kind cluster. The single entry point is
-**`deploy/dg.sh`**, which installs, uninstalls, and reports status for the whole
-DG component (Postgres, receiver, UI, the processors, the verdict service, the UI
-HTTPRoute, and the collector tee), and instruments a namespace's agents/tools for lineage.
-
-> This guide covers installing **data-governance** and instrumenting a
-> namespace. It assumes the rossoctl platform (the cluster, Istio Gateway, and
-> OTEL collector) is already running — installing rossoctl itself is out of
-> scope here.
+`deploy/dg.sh` installs a complete standalone DG component on Kubernetes by
+default: its OTLP collector, compiled OPA policy, Postgres, receiver, UI, processors
+and authenticated verdict service. Kind is a supported local target. Rossoctl
+integration uses the explicit `--for-rossoctl` flag.
 
 ### 1. Install the DG component
 
 ```sh
-./deploy/dg.sh component install     # build + load + apply + tee + rollout
-./deploy/dg.sh component status      # what's present/ready + is the tee wired
-./deploy/dg.sh component uninstall   # the inverse (add --keep-data to keep the PVC)
+./deploy/dg.sh component install
+./deploy/dg.sh component install --namespace dg-experiment --ui-port 8081
+./deploy/dg.sh component status
+./deploy/dg.sh component uninstall --keep-data
+
+# Existing Rossoctl collector/Gateway integration:
+./deploy/dg.sh component install --for-rossoctl
 ```
 
-On a Podman-backed Kind cluster, set `CONTAINER_TOOL=podman` and
-`KIND_EXPERIMENTAL_PROVIDER=podman`. If the classification image is already
-cached on the host, use
-`./deploy/dg.sh component install --reuse-classification` to load it into a
-fresh Kind node while rebuilding only the shared receiver/UI image. The
-command checks that the cached image exists, and holds the verdict service, before
-starting the build. The verdict service runs from that image, so rebuild it after
-changing its code.
+Defaults are namespace `data-governance` and local UI access port `8080`.
+`--context` selects the target without changing the host's current context.
+`--container-tool podman` selects Podman, including hosts whose `docker` is a shim.
+Standalone requires no Rossoctl or Gateway installation and no separate collector
+or policy commands. Status/reinstall/uninstall use the installation's recorded
+settings; `--keep-data` retains its PVC and credentials. Namespaces and unrelated
+resources remain available.
 
-`component install` is idempotent; add `--no-build` to skip the image build when
-only manifests changed. It performs a `rollout restart` for you — this is
-**load-bearing and easy to forget**: the manifests pin `:latest` with
-`imagePullPolicy: IfNotPresent`, so `kubectl apply` alone will not cycle pods
-onto a freshly-loaded image.
+Use `--reuse-classification` to rebuild the shared receiver/UI image while
+reusing the host's baked model image. `--no-build` uses existing/prebuilt app images
+while still provisioning dependencies and checking readiness. Non-kind clusters
+use registry images or explicit `--push`; kind imports are checked individually.
+The optional `deploy/create-kind.sh` helper creates/reuses a private local target
+with compatible, verified tooling. Host/registry/storage prerequisites, resource
+configuration, telemetry admission and access examples are in
+[`deploy/k8s/README.md`](deploy/k8s/README.md) and [`docs/cli.md`](docs/cli.md).
 
-The per-manifest breakdown, per-workload topology, the NetworkPolicy security
-boundary, the collector-tee mechanics, the raw step-by-step sequence, and the
-migration-restart hazards are documented as deployment internals in
-[`deploy/k8s/README.md`](deploy/k8s/README.md).
+### 2. Configure standalone workload telemetry
 
-### 2. Instrument a namespace
+Admit the workload namespace with `component install --telemetry-namespace <ns>`
+and export to `dg-otel-collector.data-governance.svc.cluster.local:4317` (gRPC) or
+`:4318` (HTTP/protobuf), substituting a custom component namespace. Raw OTLP spans
+appear as traces; DG capture/lineage attributes supply derived interactions,
+classification, lineage and risk. The golden fixture and the standalone
+acceptance check are documented in the deployment playbook.
 
-To make DG observe a namespace, instrument its agents and tools for lineage:
+### 3. Instrument a Rossoctl namespace
+
+After installing DG with `--for-rossoctl`, instrument admitted Rossoctl-managed
+agents and tools for lineage:
 
 ```sh
 ./deploy/dg.sh namespaces list                 # namespaces DG can instrument
@@ -93,7 +99,7 @@ subsequent drift. The reasoning is recorded in
 [ADR-0033](docs/adr/0033-dg-sh-vendors-lineage-attach-proxy-default-one-trace.md), and the
 CLI design in [`docs/cli.md`](docs/cli.md).
 
-### 3. Worked example: the travel-advisor demo
+### 4. Worked example: the Rossoctl travel-advisor demo
 
 The `travel_advisor` multi-agent demo (in the sibling `agent-examples` project)
 is a convenient namespace to instrument end-to-end:
