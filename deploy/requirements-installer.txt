@@ -1,0 +1,3 @@
+# The component installer and canonical OPA compiler do not need the app/ML env.
+PyYAML==6.0.3
+jsonschema==4.25.1

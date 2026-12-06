@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 
@@ -19,9 +20,25 @@ def run_with_fake_images(tmp_path: Path, *, cached: bool, has_verdict: bool = Tr
         "podman": r'''printf 'podman %s\n' "$*" >> "$TRACE_LOG"
 if [[ "$1 $2" == 'image inspect' && "$CACHE_IMAGE_PRESENT" == 0 ]]; then exit 1; fi
 if [[ "$1" == 'run' && "$CACHE_HAS_VERDICT" == 0 ]]; then exit 1; fi
+case "$1 $2" in
+  "--version "*) echo podman ;;
+  "image inspect") printf '%064d\n' 0 ;;
+  "inspect rossoctl-control-plane") echo '[{"Config":{"Labels":{"io.x-k8s.kind.cluster":"rossoctl"}}}]' ;;
+  "exec rossoctl-control-plane") printf '{"status":{"id":"sha256:%064d"}}\n' 0 ;;
+esac
 exit 0
 ''',
         "kind": r'''printf 'kind %s\n' "$*" >> "$TRACE_LOG"
+case "$1 $2" in
+  "version "*) echo 'kind v0.33.0' ;;
+  "get kubeconfig") echo '{"clusters":[{"cluster":{"server":"https://127.0.0.1:65432"}}]}' ;;
+  "get nodes") echo rossoctl-control-plane ;;
+esac
+exit 0
+''',
+        "kubectl": r'''printf 'kubectl %s\n' "$*" >> "$TRACE_LOG"
+if [[ "$*" == *"config current-context"* ]]; then echo kind-rossoctl; fi
+if [[ "$*" == *"config view"* ]]; then echo '{"clusters":[{"cluster":{"server":"https://127.0.0.1:65432"}}]}'; fi
 exit 0
 ''',
         "uv": r'''printf 'uv %s\n' "$*" >> "$TRACE_LOG"
@@ -43,6 +60,7 @@ exit 0
         "CACHE_HAS_VERDICT": "1" if has_verdict else "0",
         "CONTAINER_TOOL": "podman",
         "KIND_CLUSTER": "rossoctl",
+        "DG_INSTALLER_PYTHON": sys.executable,
     }
     result = subprocess.run(
         ["bash", str(SCRIPT), "--reuse-classification"],

@@ -3,11 +3,10 @@
 # source (issues #162/#173). The served Rego is COMPILED from the shipped rule
 # catalog (data_governance/risk/rules/_policy_data/rules_source.json) by the
 # in-repo compiler (data_governance.risk.rules.compile.compile_bundle) — the
-# JSON catalog is the single source of truth, and this script is the only
-# path from repo to cluster, so the deployed policy can never drift from a
-# hand-edited Rego copy.
+# JSON catalog is the single source of truth. This helper and the component
+# installer use the same compiler to keep the policy and catalog together.
 #
-# Usage: deploy/create-opa-configmap.sh [catalog.json]
+# Usage: deploy/create-opa-configmap.sh [--namespace <ns>] [--context <name>] [catalog.json]
 #   With no argument the shipped catalog is compiled and shipped (production).
 #   With a path, THAT catalog is compiled — validated against the same schema,
 #   by the same compiler — and shipped in its place, and the ConfigMap's
@@ -15,8 +14,8 @@
 #   deployed catalog copy always come from one document. This is how a
 #   staging or test catalog (tests/live/catalog_e2e.json) reaches OPA: the
 #   production route, not a side door. Re-run with no argument to restore.
-# Requires a Python able to import data_governance (repo venv or
-# PYTHON=... override). Idempotent (`kubectl apply` of a generated manifest).
+# Uses the installer Python environment, or a PYTHON=... override able to import
+# data_governance. Idempotent; refresh patches data and preserves object ownership.
 # After a catalog change: re-run this script, then restart the opa pod
 # (`kubectl -n data-governance rollout restart deploy/opa`) — OPA loads
 # /policies once at startup.
@@ -24,24 +23,52 @@ set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 shipped="$repo_root/data_governance/risk/rules/_policy_data/rules_source.json"
-rules="${1:-$shipped}"
+namespace="${DG_NAMESPACE:-data-governance}"
+context="${DG_KUBE_CONTEXT:-}"
+rules="$shipped"
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --namespace) namespace="$2"; shift 2 ;;
+        --context) context="$2"; shift 2 ;;
+        --*) echo "error: unknown policy option: $1" >&2; exit 2 ;;
+        *) rules="$1"; shift ;;
+    esac
+done
+[[ ${#namespace} -le 63 && "$namespace" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$ ]] \
+    || { echo 'error: invalid component namespace' >&2; exit 2; }
 case "$rules" in /*) ;; *) rules="$PWD/$rules" ;; esac
-python="${PYTHON:-$repo_root/.venv/bin/python}"
-[ -x "$python" ] || python="python3"
+if [[ -n "${PYTHON:-}" ]]; then
+    python_cmd=("$PYTHON")
+else
+    python_cmd=(bash "$repo_root/deploy/installer-python.sh")
+fi
+kubectl_cmd=(kubectl)
+[[ -z "$context" ]] || kubectl_cmd+=(--context "$context")
 
 [ -f "$rules" ] || { echo "missing $rules" >&2; exit 1; }
 
 compiled="$(mktemp)"
-trap 'rm -f "$compiled"' EXIT
-(cd "$repo_root" && "$python" -c \
+generated="$(mktemp)"
+trap 'rm -f "$compiled" "$generated"' EXIT
+(cd "$repo_root" && "${python_cmd[@]}" -c \
   "import sys; from data_governance.risk.rules import compile; print(compile.compile_bundle(sys.argv[1]))" \
   "$rules" > "$compiled")
 
-kubectl create configmap opa-policy \
-  --namespace data-governance \
+"${kubectl_cmd[@]}" create configmap opa-policy \
+  --namespace "$namespace" \
   --from-file="data_governance.rego=$compiled" \
   --from-file="rules_source.json=$rules" \
-  --dry-run=client -o yaml | kubectl apply -f -
+  --dry-run=client -o json > "$generated"
+
+existing="$("${kubectl_cmd[@]}" --namespace "$namespace" get configmap opa-policy --ignore-not-found -o name)"
+if [[ -n "$existing" ]]; then
+    # Preserve installer ownership, metadata and unrelated keys on refresh.
+    "${python_cmd[@]}" -c 'import json,sys; print(json.dumps({"data":json.load(open(sys.argv[1]))["data"]}))' "$generated" \
+        | "${kubectl_cmd[@]}" --namespace "$namespace" patch configmap opa-policy --type=merge --patch-file=/dev/stdin
+else
+    "${python_cmd[@]}" -c 'import json,sys; obj=json.load(open(sys.argv[1])); obj["metadata"].setdefault("labels",{})["app.kubernetes.io/part-of"]="data-governance"; print(json.dumps(obj))' "$generated" \
+        | "${kubectl_cmd[@]}" apply -f -
+fi
 
 if [ "$rules" = "$shipped" ]; then which="shipped catalog"; else which="CATALOG OVERRIDE"; fi
 echo "opa-policy ConfigMap applied ($which):"

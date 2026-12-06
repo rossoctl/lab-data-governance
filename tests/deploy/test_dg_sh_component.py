@@ -1,534 +1,404 @@
-"""Behavioural tests for ``dg.sh component`` — install / uninstall / status (#182).
-
-This ticket lands the full **reversible** lifecycle of the data-governance
-component (Postgres, receiver, UI, the processors, the UI HTTPRoute +
-ReferenceGrant, and the collector tee), reusing the existing ``deploy/`` scripts
-(design: ``docs/cli.md`` § ``dg.sh component``; ADR-0031 records
-that *component* is fully reversible, separate from the one-way namespace
-activation).
-
-- **install** (idempotent): build+kind-load via ``deploy/build-and-load.sh``
-  (``--no-build`` to skip) → ``kubectl apply -f deploy/k8s/`` →
-  ``deploy/patch-rossoctl-collector.sh`` (the tee) → ``rollout restart`` +
-  ``rollout status`` of every Deployment running a ``data-governance/*`` image.
-- **uninstall**: ``patch-rossoctl-collector.sh --revert`` → delete the
-  ``rossoctl-system`` HTTPRoute + the ``data-governance`` ReferenceGrant →
-  ``kubectl delete namespace data-governance`` (takes the PVC). ``--keep-data``
-  deletes workloads individually and preserves the PVC.
-- **status**: are the deployments present/ready, and is the collector tee wired?
-
-The tests drive the real script as a subprocess with a **fake ``kubectl``** and
-fake sibling scripts (``build-and-load.sh`` / ``patch-rossoctl-collector.sh``)
-on a synthetic ``PATH`` / injected via env — the same no-live-cluster stance the
-rest of ``tests/deploy/`` takes. The fakes record their argv so we assert both
-*what* dg.sh drives and the *order* it drives them in, without a cluster.
-"""
-
+"""Drive dg.sh through real Kubernetes/runtime process boundaries and forwards."""
 from __future__ import annotations
-
+import json
 import os
-import re
-import stat
+import signal
+import socket
 import subprocess
+import sys
+import shutil
 from pathlib import Path
-
 import pytest
 import yaml
 
-
-REPO_ROOT = Path(__file__).resolve().parents[2]
-DG_SH = REPO_ROOT / "deploy" / "dg.sh"
-
-
-def _built_deployments() -> set[str]:
-    """Deployments in deploy/k8s/ whose containers run a build-and-load.sh image.
-
-    Derived from the manifests rather than listed, so a new Deployment that dg.sh
-    does not know fails these tests (#305)."""
-    names: set[str] = set()
-    k8s = REPO_ROOT / "deploy" / "k8s"
-    # The extensions `kubectl apply -f deploy/k8s/` reads.
-    for path in sorted(p for p in k8s.iterdir() if p.suffix in {".yaml", ".yml", ".json"}):
-        for doc in yaml.safe_load_all(path.read_text()):
-            if not doc or doc.get("kind") != "Deployment":
-                continue
-            pod = doc["spec"]["template"]["spec"]
-            images = [
-                c["image"]
-                for c in pod.get("containers", []) + pod.get("initContainers", [])
-            ]
-            if any(i.startswith("data-governance/") for i in images):
-                names.add(doc["metadata"]["name"])
-    return names
+ROOT = Path(__file__).resolve().parents[2]
+SCRIPT = ROOT / "deploy/dg.sh"
 
 
-def _deployments_in(calls: list[str], verb: str) -> set[str]:
-    """Deployment names from the kubectl calls carrying ``verb``
-    (``deployment/<name>`` or ``deployment <name>``)."""
-    out: set[str] = set()
-    for call in calls:
-        if verb not in call:
-            continue
-        toks = call.split()
-        for prev, tok in zip([""] + toks, toks):
-            if tok.startswith("deployment/"):
-                out.add(tok.removeprefix("deployment/"))
-            elif prev == "deployment":
-                out.add(tok)
-    return out
+@pytest.fixture
+def sandbox(tmp_path):
+    binary = tmp_path / "bin"
+    binary.mkdir()
+    state_path, log = tmp_path / "state.json", tmp_path / "calls.jsonl"
+    kubectl = binary / "kubectl"
+    kubectl.write_text(f"#!{sys.executable}\n" + Path(__file__).with_name("fake_component_kubectl.py").read_text())
+    kubectl.chmod(0o755)
+    state_path.write_text(json.dumps({"StorageClass//standard": {
+        "apiVersion": "storage.k8s.io/v1", "kind": "StorageClass",
+        "metadata": {"name": "standard", "annotations": {"storageclass.kubernetes.io/is-default-class": "true"}}}}))
+    build = binary / "build"
+    build.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$BUILD_LOG"\nexit "${BUILD_FAILS:-0}"\n')
+    build.chmod(0o755)
+    env = {key: value for key, value in os.environ.items() if not key.startswith(("DG_", "KIND_", "COLLECTOR_", "IMAGE_"))}
+    env |= {"PATH": f"{binary}:{os.environ['PATH']}", "KUBE_STATE": str(state_path),
+            "KUBECTL_LOG": str(log), "DG_INSTALLER_PYTHON": sys.executable,
+            "DG_STATE_DIR": str(tmp_path / "forwards"), "DG_BIND_ADDRESS": "127.0.0.11",
+            "DG_BUILD_AND_LOAD": str(build), "BUILD_LOG": str(tmp_path / "build.log")}
+    class Fixture:
+        def tool(self, name, body):
+            path = binary / name
+            path.write_text("#!/usr/bin/env bash\n" + body)
+            path.chmod(0o755)
+            return str(path)
+        def run(self, *args, **overrides):
+            return subprocess.run(["bash", str(SCRIPT), *args], env=env | overrides, text=True, capture_output=True, timeout=45)
+        def run_helper(self, script, *args, **overrides):
+            return subprocess.run(["bash", str(script), *args], env=env | overrides, text=True, capture_output=True, timeout=45)
+        def state(self):
+            return json.loads(state_path.read_text())
+        def write(self, state):
+            state_path.write_text(json.dumps(state))
+        def calls(self):
+            return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+        def install(self, *args, **overrides):
+            result = self.run("component", "install", "--no-build", *args, **overrides)
+            assert result.returncode == 0, result.stdout + result.stderr
+            return result
+    yield Fixture()
+    for path in (tmp_path / "forwards").glob("*.json"):
+        for entry in json.loads(path.read_text()).get("forwards", []):
+            try:
+                os.kill(entry["pid"], signal.SIGTERM)
+            except ProcessLookupError:
+                pass
 
 
-def _make_bin(dir_: Path, name: str, body: str) -> Path:
-    p = dir_ / name
-    p.write_text("#!/usr/bin/env bash\n" + body)
-    p.chmod(p.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
-    return p
+def record(sandbox, namespace="data-governance"):
+    return json.loads(sandbox.state()[f"ConfigMap/{namespace}/dg-installation"]["data"]["installation.json"])
 
 
-def _which(name: str) -> str | None:
-    from shutil import which
-
-    return which(name)
+def mutations(sandbox):
+    return [call for call in sandbox.calls() if call["args"][0] in {"apply", "delete", "label", "rollout"}]
 
 
-# Fake kubectl covering the component verbs' query + mutation shapes.
-#   * `kubectl version --client`                -> exit 0 (reachability preflight)
-#   * `kubectl get cm otel-collector-config ...`-> tee-state probe; TEE_WIRED
-#     controls whether the traces/data_governance pipeline is reported present
-#   * `kubectl get deploy ... ` (readiness)     -> DEPLOY_READY controls ready
-#   * `kubectl get ns data-governance`          -> NS_PRESENT controls presence
-#   * apply / delete / rollout                  -> logged, exit 0
-# Every invocation's argv is appended (one line) to $KUBECTL_LOG.
-_FAKE_KUBECTL_TMPL = r"""
-if [[ -n "${{KUBECTL_LOG:-}}" ]]; then
-  printf '%s\n' "$*" >> "$KUBECTL_LOG"
-fi
-case "$1" in
-  version) exit 0 ;;
+def test_default_standalone_installs_all_shipped_workloads_and_dependencies(sandbox):
+    result = sandbox.install()
+    state = sandbox.state()
+    assert "http://127.0.0.11:8080/" in result.stdout
+    expected = {doc["metadata"]["name"] for path in (ROOT / "deploy/k8s").glob("*.yaml")
+                for doc in yaml.safe_load_all(path.read_text()) if doc and doc["kind"] == "Deployment"}
+    assert {key.split("/")[-1] for key in state if key.startswith("Deployment/")} == expected | {"dg-otel-collector"}
+    assert record(sandbox)["mode"] == "standalone" and record(sandbox)["state"] == "ready"
+    assert "ConfigMap/data-governance/opa-policy" in state
+    assert not any(key.startswith(("HTTPRoute/", "ReferenceGrant/")) for key in state)
+    peer = state["NetworkPolicy/data-governance/data-governance-receiver-ingress"]["spec"]["ingress"][0]["from"][0]
+    assert peer["podSelector"]["matchLabels"]["app.kubernetes.io/name"] == "dg-otel-collector"
+    waits = [call["args"][2] for call in sandbox.calls() if call["args"][:2] == ["rollout", "status"]]
+    assert waits[:2] == ["statefulset/data-governance-postgres", "deployment/data-governance-receiver"]
+    assert {"deployment/opa", "deployment/dg-otel-collector"} <= set(waits)
+
+
+@pytest.mark.parametrize("prefix", [True, False])
+def test_namespace_port_flag_placement_and_reinstall(sandbox, prefix):
+    options = ("--namespace", "dg-experiment", "--ui-port", "8081")
+    command = options + ("component", "install", "--no-build") if prefix else ("component", "install", "--no-build") + options
+    result = sandbox.run(*command)
+    assert result.returncode == 0, result.stderr
+    assert "http://127.0.0.11:8081/" in result.stdout
+    state = sandbox.state()
+    assert not any("/data-governance/" in key or key == "Namespace//data-governance" for key in state)
+    assert ".dg-experiment.svc.cluster.local:4317" in state["ConfigMap/dg-experiment/dg-otel-collector-config"]["data"]["config.yaml"]
+    result = sandbox.run("component", "reinstall", "--no-build", "--namespace", "dg-experiment")
+    assert result.returncode == 0, result.stderr
+    assert record(sandbox, "dg-experiment")["settings"]["ui_port"] == 8081
+
+
+@pytest.mark.parametrize("options", [("--namespace", "DG"), ("--namespace", "-bad"),
+    ("--namespace", "x" * 64), ("--ui-port", "0"), ("--ui-port", "65536"),
+    ("--ui-port", "abc"), ("--no-build", "--reuse-classification")])
+def test_invalid_inputs_fail_before_mutation(sandbox, options):
+    assert sandbox.run("component", "install", *options).returncode != 0
+    assert not mutations(sandbox)
+
+
+def test_port_collision_fails_before_mutation(sandbox):
+    with socket.socket() as listener:
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        listener.bind(("127.0.0.11", 8080))
+        listener.listen()
+        result = sandbox.run("component", "install")
+    assert result.returncode != 0 and "--ui-port" in result.stderr and "unavailable" in result.stderr
+    assert not mutations(sandbox)
+
+
+@pytest.mark.parametrize("failure", [{"FAIL_ROLLOUT": "opa"}, {"FAIL_ROLLOUT": "dg-otel-collector"},
+    {"FAIL_ROLLOUT": "data-governance-receiver"}, {"FAIL_ROLLOUT": "data-governance-classification"},
+    {"FAIL_PVC": "1"}, {"FAIL_POLICY": "1"}, {"FAIL_APPLY": "1"}])
+def test_required_failure_never_reports_success(sandbox, failure):
+    result = sandbox.run("component", "install", "--no-build", **failure)
+    assert result.returncode != 0 and "component install: done." not in result.stdout
+    if "FAIL_APPLY" not in failure:
+        assert record(sandbox)["state"] == "failed"
+
+
+def test_rerun_and_retained_data_preserve_secrets_and_unrelated_resources(sandbox):
+    sandbox.install("--namespace", "custom")
+    state = sandbox.state()
+    credential = state["Secret/custom/data-governance-postgres"]["data"]
+    bearer = state["Secret/custom/dg-verdict-secret"]["data"]
+    pvc = state["PersistentVolumeClaim/custom/data-data-governance-postgres-0"]
+    state["ConfigMap/custom/unrelated"] = {"kind": "ConfigMap", "metadata": {"name": "unrelated", "namespace": "custom"}, "data": {"keep": "yes"}}
+    sandbox.write(state)
+    sandbox.install("--namespace", "custom")
+    assert sandbox.state()["Secret/custom/data-governance-postgres"]["data"] == credential
+    result = sandbox.run("component", "uninstall", "--namespace", "custom", "--keep-data")
+    assert result.returncode == 0, result.stderr
+    state = sandbox.state()
+    assert not any(key.startswith(("Deployment/custom/", "StatefulSet/custom/")) for key in state)
+    assert state["PersistentVolumeClaim/custom/data-data-governance-postgres-0"] == pvc
+    assert state["Secret/custom/dg-verdict-secret"]["data"] == bearer
+    assert record(sandbox, "custom")["state"] == "retained"
+    sandbox.install("--namespace", "custom")
+    assert sandbox.state()["Secret/custom/data-governance-postgres"]["data"] == credential
+    result = sandbox.run("component", "uninstall", "--namespace", "custom")
+    assert result.returncode == 0, result.stderr
+    assert "ConfigMap/custom/unrelated" in sandbox.state()
+    assert not any(key.startswith(("Secret/custom/", "PersistentVolumeClaim/custom/")) for key in sandbox.state())
+
+
+def test_status_all_replicas_and_read_only(sandbox):
+    sandbox.install()
+    before = len(sandbox.calls())
+    result = sandbox.run()
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "deployment/opa: ready" in result.stdout and "deployment/dg-otel-collector: ready" in result.stdout
+    assert not any(call["args"][0] in {"apply", "delete", "label", "rollout"} for call in sandbox.calls()[before:])
+    state = sandbox.state()
+    state["Deployment/data-governance/data-governance-verdict"]["status"]["readyReplicas"] = 1
+    sandbox.write(state)
+    result = sandbox.run("component", "status")
+    assert result.returncode != 0 and "(1/2)" in result.stdout
+
+
+def test_missing_installation_and_api_errors(sandbox):
+    result = sandbox.run("component", "status")
+    assert result.returncode == 0 and "NOT installed" in result.stdout
+    result = sandbox.run("component", "status", GET_FAILS="1")
+    assert result.returncode != 0 and "refused" in result.stderr
+
+
+def test_wrong_mode_or_ownership_does_not_teardown(sandbox):
+    sandbox.install()
+    before = len(mutations(sandbox))
+    result = sandbox.run("component", "uninstall", "--for-rossoctl")
+    assert result.returncode != 0 and "matching --for-rossoctl" in result.stderr
+    assert len(mutations(sandbox)) == before
+    state = sandbox.state()
+    state["Deployment/data-governance/opa"]["metadata"]["labels"]["data-governance.io/installation"] = "another-owner"
+    sandbox.write(state)
+    result = sandbox.run("component", "uninstall")
+    assert result.returncode != 0 and "not owned" in result.stderr
+
+
+def test_build_failure_and_non_kind_registry_path(sandbox):
+    result = sandbox.run("component", "install")
+    assert result.returncode != 0 and "--push" in result.stderr
+    result = sandbox.run("component", "install", "--push", "--image-repo", "registry.example/dg", BUILD_FAILS="1")
+    assert result.returncode != 0 and not mutations(sandbox)
+    sandbox.install("--image-repo", "registry.example/dg")
+    image = sandbox.state()["Deployment/data-governance/data-governance-receiver"]["spec"]["template"]["spec"]["containers"][0]["image"]
+    assert image == "registry.example/dg/receiver:latest"
+
+
+def shared_platform(sandbox):
+    state = sandbox.state()
+    config = {"receivers": {"otlp": {}}, "processors": {"batch": {}},
+              "exporters": {"debug": {}},
+              "service": {"pipelines": {"traces/default": {
+                  "receivers": ["otlp"], "processors": ["batch"], "exporters": ["debug"]}}}}
+    state["ConfigMap/rossoctl-system/otel-collector-config"] = {
+        "apiVersion": "v1", "kind": "ConfigMap",
+        "metadata": {"name": "otel-collector-config", "namespace": "rossoctl-system", "labels": {"owner": "platform"}},
+        "data": {"base.yaml": yaml.safe_dump(config)}}
+    state["Gateway/rossoctl-system/http"] = {"apiVersion": "gateway.networking.k8s.io/v1",
+        "kind": "Gateway", "metadata": {"name": "http", "namespace": "rossoctl-system"}}
+    state["Deployment/rossoctl-system/otel-collector"] = {"apiVersion": "apps/v1", "kind": "Deployment",
+        "metadata": {"name": "otel-collector", "namespace": "rossoctl-system", "generation": 1},
+        "spec": {"replicas": 1}, "status": {"readyReplicas": 1, "observedGeneration": 1}}
+    sandbox.write(state)
+    return config
+
+
+def test_standalone_never_touches_platform_even_when_present(sandbox):
+    shared_platform(sandbox)
+    original = sandbox.state()["ConfigMap/rossoctl-system/otel-collector-config"]
+    sandbox.install()
+    assert sandbox.state()["ConfigMap/rossoctl-system/otel-collector-config"] == original
+    assert sandbox.run("component", "uninstall").returncode == 0
+    assert sandbox.state()["ConfigMap/rossoctl-system/otel-collector-config"] == original
+    assert "Gateway/rossoctl-system/http" in sandbox.state()
+
+
+def test_rossoctl_custom_namespace_route_tee_lifecycle_preserves_other_pipelines(sandbox):
+    original = shared_platform(sandbox)
+    options = ("--for-rossoctl", "--namespace", "dg-platform", "--ui-port", "8081")
+    sandbox.install(*options)
+    state = sandbox.state()
+    assert not any(key.startswith("Deployment/dg-platform/dg-otel") for key in state)
+    route = state["HTTPRoute/rossoctl-system/dg-ui-dg-platform"]
+    assert route["spec"]["rules"][0]["backendRefs"][0]["namespace"] == "dg-platform"
+    collector = yaml.safe_load(state["ConfigMap/rossoctl-system/otel-collector-config"]["data"]["base.yaml"])
+    assert collector["service"]["pipelines"]["traces/default"] == original["service"]["pipelines"]["traces/default"]
+    assert collector["exporters"]["otlp/data_governance-dg-platform"]["endpoint"] == "data-governance-receiver.dg-platform.svc.cluster.local:4317"
+    sandbox.install(*options)
+    result = sandbox.run("component", "status", "--for-rossoctl", "--namespace", "dg-platform")
+    assert result.returncode == 0 and "tee: wired" in result.stdout
+    result = sandbox.run("component", "uninstall", "--for-rossoctl", "--namespace", "dg-platform")
+    assert result.returncode == 0, result.stderr
+    collector = yaml.safe_load(sandbox.state()["ConfigMap/rossoctl-system/otel-collector-config"]["data"]["base.yaml"])
+    assert collector == original
+    assert "Gateway/rossoctl-system/http" in sandbox.state()
+
+
+def test_rossoctl_rerun_checks_unchanged_shared_collector_readiness(sandbox):
+    shared_platform(sandbox)
+    options = ("--for-rossoctl", "--namespace", "dg-platform", "--ui-port", "8081")
+    sandbox.install(*options)
+    result = sandbox.run("component", "install", "--no-build", *options, FAIL_ROLLOUT="otel-collector")
+    assert result.returncode != 0 and "component install: done." not in result.stdout
+    assert record(sandbox, "dg-platform")["state"] == "failed"
+    sandbox.install(*options)
+    state = sandbox.state()
+    state["Deployment/rossoctl-system/otel-collector"]["status"]["readyReplicas"] = 0
+    sandbox.write(state)
+    result = sandbox.run("component", "status", "--for-rossoctl", "--namespace", "dg-platform")
+    assert result.returncode != 0 and "shared collector rossoctl-system/otel-collector: NOT ready" in result.stdout
+
+
+def test_status_reports_stopped_otlp_forward(sandbox, tmp_path):
+    sandbox.install()
+    state = json.loads(next((tmp_path / "forwards").glob("*.json")).read_text())
+    collector = next(entry for entry in state["forwards"] if "service/dg-otel-collector" in entry["command"])
+    os.kill(collector["pid"], signal.SIGTERM)
+    result = sandbox.run("component", "status")
+    assert result.returncode != 0 and "local otlp forward is stopped or unavailable" in result.stdout
+
+
+def fake_kind(sandbox):
+    sandbox.tool("kind", r'''
+case "$1 $2" in
+  "version "*) echo 'kind v0.33.0' ;;
+  "get kubeconfig") echo '{"clusters":[{"cluster":{"server":"https://127.0.0.1:65432"}}]}' ;;
+  "get nodes") echo 'unit-control-plane' ;;
+  "load docker-image") printf '%s\n' "$3" >> "$IMAGE_LOAD_LOG" ;;
 esac
-if [[ "{GET_FAILS}" == "1" && "$1" == "get" ]]; then
-  printf '%s\n' "The connection to the server 127.0.0.1:6443 was refused" >&2
-  exit 1
-fi
-if [[ "$*" == *"get secret dg-verdict-secret"* ]]; then
-  if [[ -f "$KUBECTL_LOG.secret" ]]; then echo secret/dg-verdict-secret; exit 0; fi
-  echo 'Error from server (NotFound): secrets "dg-verdict-secret" not found' >&2
-  exit 1
-fi
-if [[ "$*" == *"create secret generic dg-verdict-secret"* ]]; then
-  cat > "$KUBECTL_LOG.secret"
-  exit 0
-fi
-# Collector-config probe: dg.sh inspects the collector ConfigMap to decide
-# whether the tee is wired. When TEE_WIRED=1 echo a config carrying the
-# dedicated pipeline; else a config without it.
-if [[ "$*" == *"get"* && "$*" == *"otel-collector-config"* ]]; then
-  if [[ "{TEE_WIRED}" == "1" ]]; then
-    printf '%s' "traces/data_governance"
-  else
-    printf '%s' "traces/default"
-  fi
-  exit 0
-fi
-# Namespace presence probe.
-if [[ "$*" == *"get"* && "$*" == *"namespace"* && "$*" == *"data-governance"* ]]; then
-  if [[ "{NS_PRESENT}" == "1" ]]; then
-    printf '%s\n' "data-governance"
-    exit 0
-  else
-    printf '%s\n' 'Error from server (NotFound): namespaces "data-governance" not found' >&2
-    exit 1
-  fi
-fi
-# Deployment readiness probe: report readyReplicas per deployment.
-if [[ "$*" == *"get"* && ( "$*" == *"deploy"* || "$*" == *"deployment"* ) ]]; then
-  if [[ "{DEPLOY_READY}" == "1" ]]; then
-    printf '%s\n' "1"
-  else
-    printf '%s\n' "0"
-  fi
-  exit 0
-fi
-exit 0
-"""
+''')
+    return sandbox.tool("podman", r'''
+case "$1 $2" in
+  "--version "*) echo podman ;;
+  "inspect unit-control-plane") echo '[{"Config":{"Labels":{"io.x-k8s.kind.cluster":"unit"}}}]' ;;
+  "image inspect") printf '%064d\n' 0 ;;
+  "exec unit-control-plane")
+    if [[ "${MISMATCH_IMAGE:-0}" == 1 ]]; then
+      echo '{"status":{"id":"sha256:bad"}}'
+    else
+      printf '{"status":{"id":"sha256:%064d"}}\n' 0
+    fi ;;
+esac
+''')
 
 
-@pytest.fixture()
-def sandbox(tmp_path: Path):
-    bindir = tmp_path / "bin"
-    bindir.mkdir()
-    sysdir = tmp_path / "sys"
-    sysdir.mkdir()
-    scriptsdir = tmp_path / "scripts"
-    scriptsdir.mkdir()
-    log = tmp_path / "kubectl.log"
-    scriptlog = tmp_path / "scripts.log"
-
-    _CONTROLLED = {"kubectl", "docker", "podman"}
-    for tool in (
-        "bash", "sh", "env", "basename", "dirname", "cat", "sed", "grep",
-        "awk", "tr", "sort", "printf", "head", "tail", "cut", "uniq", "mktemp",
-        "rm", "wc", "xargs",
-    ):
-        src = _which(tool)
-        if src and Path(tool).name not in _CONTROLLED:
-            (sysdir / tool).symlink_to(src)
-
-    class _Sandbox:
-        def __init__(self) -> None:
-            self.bindir = bindir
-            self.scriptsdir = scriptsdir
-            self.log = log
-            self.scriptlog = scriptlog
-            self.set_container_tool("docker")
-            self.set_kubectl()
-            # Fake sibling scripts: record argv, succeed.
-            self.set_scripts()
-
-        def set_kubectl(
-            self,
-            get_fails: bool = False,
-            tee_wired: bool = True,
-            ns_present: bool = True,
-            deploy_ready: bool = True,
-        ) -> None:
-            body = _FAKE_KUBECTL_TMPL.format(
-                GET_FAILS="1" if get_fails else "0",
-                TEE_WIRED="1" if tee_wired else "0",
-                NS_PRESENT="1" if ns_present else "0",
-                DEPLOY_READY="1" if deploy_ready else "0",
-            )
-            _make_bin(bindir, "kubectl", body)
-
-        def set_container_tool(self, name: str) -> None:
-            for t in ("docker", "podman"):
-                p = bindir / t
-                if p.exists() or p.is_symlink():
-                    p.unlink()
-            if name:
-                _make_bin(bindir, name, "exit 0\n")
-
-        def set_scripts(self, build_fails: bool = False, tee_fails: bool = False) -> None:
-            """Install fake build-and-load.sh + patch-rossoctl-collector.sh.
-
-            They log ``<name> <args>`` to $SCRIPTS_LOG so tests can assert dg.sh
-            drove them (and, for the tee, with/without --revert)."""
-            _make_bin(
-                scriptsdir,
-                "build-and-load.sh",
-                'printf "build-and-load.sh %s\\n" "$*" >> "$SCRIPTS_LOG"\n'
-                + ("exit 1\n" if build_fails else "exit 0\n"),
-            )
-            _make_bin(
-                scriptsdir,
-                "patch-rossoctl-collector.sh",
-                'printf "patch-rossoctl-collector.sh %s\\n" "$*" >> "$SCRIPTS_LOG"\n'
-                + ("exit 1\n" if tee_fails else "exit 0\n"),
-            )
-
-        def drop(self, name: str) -> None:
-            p = bindir / name
-            if p.exists() or p.is_symlink():
-                p.unlink()
-
-        def kubectl_calls(self) -> list[str]:
-            if not log.exists():
-                return []
-            return [ln for ln in log.read_text().splitlines() if ln.strip()]
-
-        def script_calls(self) -> list[str]:
-            if not scriptlog.exists():
-                return []
-            return [ln for ln in scriptlog.read_text().splitlines() if ln.strip()]
-
-        def run(self, *args: str, **kw) -> subprocess.CompletedProcess:
-            env = dict(os.environ)
-            env["PATH"] = f"{bindir}:{sysdir}"
-            env["KUBECTL_LOG"] = str(log)
-            env["SCRIPTS_LOG"] = str(scriptlog)
-            # Point dg.sh at the fake sibling scripts (override the real
-            # deploy/*.sh it would otherwise resolve next to itself).
-            env["DG_BUILD_AND_LOAD"] = str(scriptsdir / "build-and-load.sh")
-            env["DG_PATCH_COLLECTOR"] = str(scriptsdir / "patch-rossoctl-collector.sh")
-            env.setdefault("KIND_CLUSTER", "rossoctl")
-            env.update(kw.pop("env", {}) or {})
-            return subprocess.run(
-                ["bash", str(DG_SH), *args],
-                capture_output=True,
-                text=True,
-                env=env,
-                timeout=120,
-                **kw,
-            )
-
-    return _Sandbox()
+def test_kind_individual_imports_verify_every_node_identity(sandbox, tmp_path):
+    tool = fake_kind(sandbox)
+    log = tmp_path / "imports"
+    sandbox.install("--context", "kind-unit", "--container-tool", tool, IMAGE_LOAD_LOG=str(log))
+    refs = log.read_text().splitlines()
+    assert len(refs) == len(set(refs)) == 6
+    assert "docker.io/openpolicyagent/opa:1.19.0" in refs
+    assert "docker.io/library/postgres:16-alpine" in refs
 
 
-# ---------------------------------------------------------------------------
-# component install
-# ---------------------------------------------------------------------------
+@pytest.mark.parametrize("overrides,options", [
+    ({"MISMATCH_IMAGE": "1"}, ()),
+    ({"KIND_EXPERIMENTAL_PROVIDER": "docker"}, ()),
+    ({}, ("--kind-cluster", "another")),
+])
+def test_kind_target_provider_and_identity_errors_never_apply(sandbox, tmp_path, overrides, options):
+    tool = fake_kind(sandbox)
+    result = sandbox.run("component", "install", "--no-build", "--context", "kind-unit",
+                         "--container-tool", tool, *options, IMAGE_LOAD_LOG=str(tmp_path / "imports"), **overrides)
+    assert result.returncode != 0 and not mutations(sandbox)
 
 
-def test_component_install_drives_full_pipeline(sandbox) -> None:
-    """install: build+load → apply -f deploy/k8s → tee → rollout restart+status."""
-    r = sandbox.run("component", "install")
-    assert r.returncode == 0, r.stderr
-    scripts = " ".join(sandbox.script_calls())
-    kubectl = " ".join(sandbox.kubectl_calls())
-    # build-and-load ran (default, no --no-build).
-    assert "build-and-load.sh" in scripts, f"install must build+load; scripts={scripts!r}"
-    # manifests applied.
-    assert "apply" in kubectl and "deploy/k8s" in kubectl, (
-        f"install must apply -f deploy/k8s/; kubectl={sandbox.kubectl_calls()!r}"
-    )
-    # tee wired (apply mode: not --revert).
-    tee_calls = [c for c in sandbox.script_calls() if "patch-rossoctl-collector.sh" in c]
-    assert tee_calls, "install must run the collector-tee patch"
-    assert not any("--revert" in c for c in tee_calls), "install tees, does not revert"
-    # rollout restart + status of the load-bearing deployments.
-    assert "rollout restart" in kubectl, "install must rollout restart"
-    assert "rollout status" in kubectl, "install must wait via rollout status"
+def test_explicit_incompatible_kind_fails_before_build(sandbox):
+    tool = fake_kind(sandbox)
+    old = sandbox.tool("old-kind", "echo 'kind v0.27.0'\n")
+    result = sandbox.run("component", "install", "--context", "kind-unit", "--container-tool", tool, DG_KIND_BIN=old)
+    assert result.returncode != 0 and "v0.33.0" in result.stderr and not mutations(sandbox)
 
 
-def test_component_install_creates_the_verdict_secret_once(sandbox) -> None:
-    """45-verdict.yaml does not start without it; the value never reaches argv."""
-    assert sandbox.run("component", "install").returncode == 0
-    stored = sandbox.log.with_name(sandbox.log.name + ".secret")
-    value = stored.read_text()
-    assert re.fullmatch(r"[0-9a-f]{64}", value), "64 hex digits"
-    calls = sandbox.kubectl_calls()
-    assert [c for c in calls if "create secret generic dg-verdict-secret" in c], calls
-    assert not [c for c in calls if value in c], "the value travels on stdin only"
-
-    assert sandbox.run("component", "install").returncode == 0
-    assert stored.read_text() == value, "created once, never rotated"
-    assert len([c for c in sandbox.kubectl_calls() if "create secret generic" in c]) == 1
-
-
-def test_component_install_rollout_targets_every_built_image(sandbox) -> None:
-    r = sandbox.run("component", "install")
-    assert r.returncode == 0, r.stderr
-    calls = sandbox.kubectl_calls()
-    status_calls = [c for c in calls if "rollout status" in c]
-    built = _built_deployments()
-    assert _deployments_in(calls, "rollout restart") == built
-    assert _deployments_in(calls, "rollout status") == built
-    assert any(
-        "deployment/data-governance-classification --timeout=180s" in call
-        for call in status_calls
-    )
+def test_legacy_adoption_retains_unlabelled_credentials_pvc_and_claim_template(sandbox):
+    sandbox.install()
+    state = sandbox.state()
+    state.pop("ConfigMap/data-governance/dg-installation")
+    for obj in state.values():
+        obj.get("metadata", {}).get("labels", {}).pop("data-governance.io/installation", None)
+    pvc = state["PersistentVolumeClaim/data-governance/data-data-governance-postgres-0"]
+    pvc["metadata"]["labels"] = {}
+    state["Secret/data-governance/dg-verdict-secret"]["metadata"]["labels"] = {}
+    state["ConfigMap/data-governance/opa-policy"]["metadata"]["labels"] = {}
+    claim = state["StatefulSet/data-governance/data-governance-postgres"]["spec"]["volumeClaimTemplates"]
+    claim[0]["metadata"]["labels"] = {}
+    claim[0]["spec"].pop("storageClassName")
+    credentials = state["Secret/data-governance/data-governance-postgres"]["data"]
+    sandbox.write(state)
+    sandbox.install("--adopt-existing")
+    assert sandbox.state()["Secret/data-governance/data-governance-postgres"]["data"] == credentials
+    assert sandbox.state()["StatefulSet/data-governance/data-governance-postgres"]["spec"]["volumeClaimTemplates"] == claim
 
 
-def test_component_install_no_build_skips_build(sandbox) -> None:
-    r = sandbox.run("component", "install", "--no-build")
-    assert r.returncode == 0, r.stderr
-    scripts = sandbox.script_calls()
-    assert not any("build-and-load.sh" in c for c in scripts), (
-        f"--no-build must skip the image build; scripts={scripts!r}"
-    )
-    # …but still applies + tees + rolls.
-    kubectl = " ".join(sandbox.kubectl_calls())
-    assert "apply" in kubectl, "--no-build still applies manifests"
-    assert any("patch-rossoctl-collector.sh" in c for c in scripts), (
-        "--no-build still wires the tee"
-    )
-    assert "rollout restart" in kubectl, "--no-build still rolls"
+def test_retained_pvc_without_credentials_fails_before_any_rotation(sandbox):
+    sandbox.install()
+    state = sandbox.state()
+    state.pop("Secret/data-governance/data-governance-postgres")
+    sandbox.write(state)
+    before = len(mutations(sandbox))
+    result = sandbox.run("component", "install", "--no-build")
+    assert result.returncode != 0 and "original Secret" in result.stderr
+    assert len(mutations(sandbox)) == before
 
 
-def test_component_install_forwards_cached_classification_option(sandbox) -> None:
-    r = sandbox.run("component", "install", "--reuse-classification")
-
-    assert r.returncode == 0, r.stderr
-    assert "build-and-load.sh --reuse-classification" in sandbox.script_calls()
-    assert any("rollout restart" in call for call in sandbox.kubectl_calls())
-
-
-def test_component_install_idempotent_no_duplicate_tee(sandbox) -> None:
-    """Re-running install is not an error and does not double-wire the tee.
-
-    (The tee script is itself idempotent; dg.sh must simply invoke it, not
-    guard against re-running.)"""
-    r1 = sandbox.run("component", "install", "--no-build")
-    r2 = sandbox.run("component", "install", "--no-build")
-    assert r1.returncode == 0, r1.stderr
-    assert r2.returncode == 0, r2.stderr
+def test_new_required_deployment_is_waited_without_a_hardcoded_list(sandbox, tmp_path):
+    manifest_dir = tmp_path / "manifests"
+    shutil.copytree(ROOT / "deploy/k8s", manifest_dir)
+    extra = next(doc for doc in yaml.safe_load_all((manifest_dir / "95-opa.yaml").read_text()) if doc["kind"] == "Deployment")
+    extra["metadata"]["name"] = "required-extra"
+    extra["spec"]["selector"]["matchLabels"] = {"app.kubernetes.io/name": "required-extra"}
+    extra["spec"]["template"]["metadata"]["labels"] = {"app.kubernetes.io/name": "required-extra"}
+    (manifest_dir / "99-extra.yaml").write_text(yaml.safe_dump(extra))
+    result = sandbox.run("component", "install", "--no-build", DG_K8S_DIR=str(manifest_dir), FAIL_ROLLOUT="required-extra")
+    assert result.returncode != 0 and "component install: done." not in result.stdout
+    assert record(sandbox)["state"] == "failed"
 
 
-def test_component_install_fails_loud_on_build_failure(sandbox) -> None:
-    sandbox.set_scripts(build_fails=True)
-    r = sandbox.run("component", "install")
-    assert r.returncode != 0, "a failed build must abort install loudly"
-    # must not have proceeded to apply after the build failed.
-    assert not any("apply" in c for c in sandbox.kubectl_calls()), (
-        "install must not apply manifests after a failed build"
-    )
+def test_policy_helper_refresh_preserves_ownership_and_custom_namespace(sandbox):
+    sandbox.install("--namespace", "policy-test")
+    state = sandbox.state()
+    original = state["ConfigMap/policy-test/opa-policy"]
+    original["metadata"]["annotations"] = {"external-owner": "preserve"}
+    original["data"]["external-key"] = "preserve"
+    sandbox.write(state)
+    helper = ROOT / "deploy/create-opa-configmap.sh"
+    result = sandbox.run_helper(helper, "--namespace", "policy-test")
+    assert result.returncode == 0, result.stdout + result.stderr
+    current = sandbox.state()["ConfigMap/policy-test/opa-policy"]
+    assert current["metadata"]["labels"] == original["metadata"]["labels"]
+    assert current["metadata"]["annotations"] == original["metadata"]["annotations"]
+    assert current["data"]["data_governance.rego"].strip() == original["data"]["data_governance.rego"].strip()
+    assert current["data"]["rules_source.json"] == original["data"]["rules_source.json"]
+    assert current["data"]["external-key"] == "preserve"
 
 
-def test_component_install_fails_loud_on_tee_failure(sandbox) -> None:
-    sandbox.set_scripts(tee_fails=True)
-    r = sandbox.run("component", "install", "--no-build")
-    assert r.returncode != 0, "a failed collector-tee patch must abort install loudly"
-
-
-# ---------------------------------------------------------------------------
-# component uninstall
-# ---------------------------------------------------------------------------
-
-
-def test_component_uninstall_reverts_tee_and_deletes_route_grant_ns(sandbox) -> None:
-    r = sandbox.run("component", "uninstall")
-    assert r.returncode == 0, r.stderr
-    scripts = sandbox.script_calls()
-    kubectl = " ".join(sandbox.kubectl_calls())
-    # tee reverted.
-    tee_calls = [c for c in scripts if "patch-rossoctl-collector.sh" in c]
-    assert tee_calls, "uninstall must run the collector-tee patch"
-    assert all("--revert" in c for c in tee_calls), "uninstall must --revert the tee"
-    # HTTPRoute deleted (in rossoctl-system).
-    assert "httproute" in kubectl.lower() or "HTTPRoute" in kubectl, (
-        f"uninstall must delete the HTTPRoute; kubectl={sandbox.kubectl_calls()!r}"
-    )
-    assert "rossoctl-system" in kubectl, "HTTPRoute lives in rossoctl-system"
-    # ReferenceGrant deleted.
-    assert "referencegrant" in kubectl.lower() or "ReferenceGrant" in kubectl, (
-        "uninstall must delete the ReferenceGrant"
-    )
-    # namespace deleted (default: takes the PVC).
-    assert "delete" in kubectl and "namespace" in kubectl and "data-governance" in kubectl, (
-        "uninstall (default) must delete the data-governance namespace"
-    )
-
-
-def test_component_uninstall_default_deletes_namespace(sandbox) -> None:
-    r = sandbox.run("component", "uninstall")
-    assert r.returncode == 0, r.stderr
-    del_ns = [
-        c for c in sandbox.kubectl_calls()
-        if "delete" in c and "namespace" in c and "data-governance" in c
-    ]
-    assert del_ns, f"default uninstall deletes the namespace; calls={sandbox.kubectl_calls()!r}"
-
-
-def test_component_uninstall_keep_data_preserves_pvc(sandbox) -> None:
-    """--keep-data deletes workloads individually and NEVER deletes the namespace
-    (which would take the Postgres PVC with it)."""
-    r = sandbox.run("component", "uninstall", "--keep-data")
-    assert r.returncode == 0, r.stderr
-    calls = sandbox.kubectl_calls()
-    # must NOT delete the namespace.
-    assert not any(
-        "delete" in c and "namespace" in c and "data-governance" in c
-        for c in calls
-    ), f"--keep-data must NOT delete the namespace (takes the PVC); calls={calls!r}"
-    # must still revert the tee + delete the route/grant.
-    scripts = sandbox.script_calls()
-    assert any(
-        "patch-rossoctl-collector.sh" in c and "--revert" in c for c in scripts
-    ), "--keep-data still reverts the tee"
-    kubectl = " ".join(calls)
-    assert "httproute" in kubectl.lower(), "--keep-data still deletes the HTTPRoute"
-
-
-def test_component_uninstall_keep_data_deletes_workloads(sandbox) -> None:
-    """--keep-data removes the deployments (workloads) individually while
-    leaving the PVC (namespace) intact."""
-    r = sandbox.run("component", "uninstall", "--keep-data")
-    assert r.returncode == 0, r.stderr
-    calls = " ".join(sandbox.kubectl_calls())
-    # A delete of the receiver deployment is evidence of individual-workload teardown.
-    assert "delete" in calls and "data-governance-receiver" in calls, (
-        f"--keep-data must delete workloads individually; calls={sandbox.kubectl_calls()!r}"
-    )
-    # …but must NOT delete the postgres PVC.
-    assert not (
-        "delete" in calls and "pvc" in calls.lower()
-    ), "--keep-data must not delete the Postgres PVC"
-    assert _deployments_in(sandbox.kubectl_calls(), "delete deployment") == _built_deployments()
-
-
-def test_component_uninstall_leaves_shared_collector_clean(sandbox) -> None:
-    """The shared otel-collector must be left clean — i.e. the tee is reverted,
-    not merely the DG namespace torn down."""
-    r = sandbox.run("component", "uninstall")
-    assert r.returncode == 0, r.stderr
-    assert any(
-        "patch-rossoctl-collector.sh" in c and "--revert" in c
-        for c in sandbox.script_calls()
-    ), "uninstall must revert the tee so the shared collector is left clean"
-
-
-# ---------------------------------------------------------------------------
-# component status  (and bare dg.sh)
-# ---------------------------------------------------------------------------
-
-
-def test_component_status_reports_ready_and_tee_wired(sandbox) -> None:
-    sandbox.set_kubectl(ns_present=True, deploy_ready=True, tee_wired=True)
-    r = sandbox.run("component", "status")
-    assert r.returncode == 0, r.stderr
-    out = (r.stdout + r.stderr).lower()
-    # It reports readiness and tee state affirmatively.
-    assert "ready" in out or "installed" in out, f"status must report readiness; out={out!r}"
-    assert "tee" in out or "collector" in out or "pipeline" in out, (
-        f"status must report the collector-tee state; out={out!r}"
-    )
-    built = _built_deployments()
-    assert _deployments_in(sandbox.kubectl_calls(), "get deployment") == built
-    for dep in built:
-        assert f"deployment/{dep}: ready" in out, f"status must report {dep}; out={out!r}"
-
-
-def test_component_status_reports_not_installed(sandbox) -> None:
-    """When the namespace is absent and the tee is not wired, status says so —
-    it does not falsely claim installed/ready."""
-    sandbox.set_kubectl(ns_present=False, deploy_ready=False, tee_wired=False)
-    r = sandbox.run("component", "status")
-    out = (r.stdout + r.stderr).lower()
-    # Must not falsely claim ready/wired.
-    assert "not" in out or "absent" in out or "missing" in out or "no" in out, (
-        f"status must report the not-installed/not-wired state; out={out!r}"
-    )
-
-
-def test_component_status_reports_tee_not_wired(sandbox) -> None:
-    sandbox.set_kubectl(ns_present=True, deploy_ready=True, tee_wired=False)
-    r = sandbox.run("component", "status")
-    out = (r.stdout + r.stderr).lower()
-    assert "tee" in out or "collector" in out or "pipeline" in out, (
-        f"status must report the tee state; out={out!r}"
-    )
-
-
-def test_bare_dg_sh_is_component_status(sandbox) -> None:
-    sandbox.set_kubectl(ns_present=True, deploy_ready=True, tee_wired=True)
-    r = sandbox.run()
-    assert r.returncode == 0, r.stderr
-    out = (r.stdout + r.stderr).lower()
-    assert "status" in out or "ready" in out or "installed" in out, (
-        f"bare dg.sh must be component status; out={out!r}"
-    )
-
-
-def test_component_status_fails_loud_when_kubectl_get_errors(sandbox) -> None:
-    """A failed `kubectl get` (unreachable/RBAC-denied API — version --client
-    still succeeds) must be a LOUD non-zero exit, not a misleading OK."""
-    sandbox.set_kubectl(get_fails=True)
-    r = sandbox.run("component", "status")
-    assert r.returncode != 0, "status must not exit 0 when the API is unreachable"
-    combined = (r.stdout + r.stderr).lower()
-    assert combined.strip(), "a failed kubectl get must not exit with EMPTY output"
-
-
-def test_component_status_is_read_only(sandbox) -> None:
-    """status must never mutate — no apply/delete/rollout/tee."""
-    sandbox.set_kubectl(ns_present=True, deploy_ready=True, tee_wired=True)
-    sandbox.run("component", "status")
-    calls = " ".join(sandbox.kubectl_calls())
-    assert "apply" not in calls, "status must not apply"
-    assert "delete" not in calls, "status must not delete"
-    assert "rollout restart" not in calls, "status must not roll"
-    assert not any(
-        "patch-rossoctl-collector.sh" in c and "--revert" not in c
-        for c in sandbox.script_calls()
-        if "--help" not in c
-    ), "status must not wire the tee"
+def test_status_rejects_zero_required_replicas_and_policy_catalog_drift(sandbox):
+    sandbox.install()
+    state = sandbox.state()
+    state["Deployment/data-governance/data-governance-classification"]["spec"]["replicas"] = 0
+    state["Deployment/data-governance/data-governance-classification"]["status"]["readyReplicas"] = 0
+    sandbox.write(state)
+    assert sandbox.run("component", "status").returncode != 0
+    state["Deployment/data-governance/data-governance-classification"]["spec"]["replicas"] = 1
+    state["Deployment/data-governance/data-governance-classification"]["status"]["readyReplicas"] = 1
+    state["ConfigMap/data-governance/opa-policy"]["data"]["rules_source.json"] = "{}"
+    sandbox.write(state)
+    result = sandbox.run("component", "status")
+    assert result.returncode != 0 and "drift or mismatch" in result.stdout

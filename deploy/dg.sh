@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # dg.sh — data-governance cluster management CLI.
 #
-# Give the data-governance component a first-class install / uninstall story on
-# a rossoctl cluster, and a way to activate lineage telemetry on the agents and
+# Install complete standalone Data Governance by default; --for-rossoctl selects
+# shared platform integration, and a way to activate lineage telemetry on the agents and
 # tools in a namespace so their traffic surfaces in the data-governance UI.
 #
 # Authoritative design: docs/cli.md
@@ -18,8 +18,8 @@
 # Grammar:
 #
 #   dg.sh                                                 # → component status
-#   dg.sh component  [install|uninstall|status]
-#   dg.sh component  install [--no-build|--reuse-classification]
+#   dg.sh component  [install|reinstall|uninstall|status]
+#   dg.sh component  install [--namespace <ns>] [--ui-port <port>] [--for-rossoctl] [--no-build|--reuse-classification]
 #   dg.sh namespaces [list]
 #   dg.sh namespace  <ns> [instrument|status] [<entity>]
 #   dg.sh namespace  <ns> instrument --enforce|--observe [--pass-host <glob>]... [--wait-ms <n>] [--fallback deny|allow] [--allow-open-default]
@@ -50,25 +50,9 @@ K8S_DIR="${DG_K8S_DIR:-${SCRIPT_DIR}/k8s}"
 KIT_DIR="${DG_LINEAGE_ATTACH_DIR:-${SCRIPT_DIR}/lineage-attach}"
 
 # The data-governance component's own resources.
-DG_NAMESPACE="data-governance"
-# All deployments running images built by build-and-load.sh. Their manifests
-# pin :latest with imagePullPolicy: IfNotPresent, so `apply` alone will NOT
-# cycle pods onto a freshly-loaded image. Every one must restart on install.
-DG_ROLLOUT_DEPLOYMENTS=(
-    data-governance-receiver
-    data-governance-ui
-    data-governance-interactions
-    data-governance-classification
-    data-governance-data-lineage
-    data-governance-label-lineage
-    data-governance-leg-ready
-    data-governance-risk-trace-trigger
-    data-governance-risk-alerts
-    data-governance-verdict
-)
-# The --keep-data teardown deletes these deployments individually while
-# preserving the Postgres PVC.
-DG_ALL_DEPLOYMENTS=("${DG_ROLLOUT_DEPLOYMENTS[@]}")
+DG_NAMESPACE="${DG_NAMESPACE:-data-governance}"
+DG_FOR_ROSSOCTL=0
+DG_COMPONENT_OPTIONS=()
 # The verdict service's bearer, read by deploy/k8s/45-verdict.yaml.
 DG_VERDICT_SECRET="dg-verdict-secret"
 # The UI ingress edge lives partly in rossoctl-system (the HTTPRoute) and partly
@@ -100,13 +84,33 @@ ${PROG} — data-governance cluster management
 
 Usage:
   ${PROG}                                        # component status
-  ${PROG} component  [install|uninstall|status]
-  ${PROG} component  install [--no-build|--reuse-classification]
+  ${PROG} component  [install|reinstall|uninstall|status]
+  ${PROG} component  install [--namespace <ns>] [--ui-port <port>] [--for-rossoctl] [--no-build|--reuse-classification]
   ${PROG} namespaces [list]
   ${PROG} namespace  <ns> [instrument|status] [<entity>]
   ${PROG} namespace  <ns> instrument --enforce|--observe [--pass-host <glob>]... [--wait-ms <n>] [--fallback deny|allow] [--allow-open-default]
   ${PROG} namespace  <ns> fail-mode set <file>|show|validate <file>
   ${PROG} namespace  <ns> gate-report [--since <time>]
+
+Component options (before or after the verb):
+  --namespace <ns>       component namespace (default: data-governance)
+  --ui-port <port>       UI access port (default: 8080)
+  --for-rossoctl         integrate the existing shared collector/Gateway
+  --context <context>    selected Kubernetes context; never switches your default
+  --bind-address <ip>    local forwarding address (default: 127.0.0.1)
+  --otlp-grpc-port <p>   local OTLP gRPC port (default: 4317)
+  --otlp-http-port <p>   local OTLP HTTP port (default: 4318)
+  --telemetry-namespace <ns>  admit this workload namespace (repeatable)
+  --storage-class <name> --storage-size <size> (default: cluster class / 10Gi)
+  --image-repo <repo> --image-tag <tag> --config <yaml>
+  --kind-cluster <name> --container-tool docker|podman --push
+  --ui-access auto|forward|gateway --ui-hostname <name>
+  --collector-namespace <ns> --collector-configmap <name> --collector-deployment <name>
+  --gateway-namespace <ns> --gateway-name <name> --timeout <seconds>
+  --adopt-existing       explicitly take ownership of a legacy DG install
+  uninstall --keep-data  retain Postgres PVC and credentials
+
+See docs/cli.md for registry, forwarding and namespace instrumentation contracts.
 EOF
 }
 
@@ -128,7 +132,7 @@ usage_error() {
 # failed `kubectl get` themselves and fail loud with kubectl's own diagnostic.
 require_kubectl() {
     command -v kubectl >/dev/null 2>&1 \
-        || die "'kubectl' is not on PATH; install it and point it at the rossoctl cluster"
+        || die "'kubectl' is not on PATH; install it and configure Kubernetes access"
     kubectl version --client >/dev/null 2>&1 \
         || die "'kubectl' is present but not runnable (kubectl version --client failed)"
 }
@@ -268,224 +272,18 @@ tee_is_wired() {
     esac
 }
 
-# --- component install -----------------------------------------------------
-
-# ensure_verdict_secret: create the Secret (32 random bytes, hex) when absent.
-# Prints nothing; the value goes to kubectl on stdin, never on a command line.
-# Needs no python3 (component install runs it).
-ensure_verdict_secret() {
-    local out status=0 value
-    out="$(kubectl -n "${DG_NAMESPACE}" get secret "${DG_VERDICT_SECRET}" -o name 2>&1)" || status=$?
-    [[ "${status}" -ne 0 ]] || return 0
-    case "${out}" in
-        *NotFound*) ;;
-        *) die "could not read Secret ${DG_NAMESPACE}/${DG_VERDICT_SECRET}: ${out}" ;;
-    esac
-    # 64 hex digits with at least one letter (a digits-only value would read
-    # back from the YAML pipeline as a number; the chance is 1 in 10^13).
-    local tries=0
-    value=""
-    while [[ ! "${value}" =~ ^[0-9a-f]{64}$ || ! "${value}" =~ [a-f] ]]; do
-        (( tries++ < 5 )) || die "could not draw a random value for ${DG_NAMESPACE}/${DG_VERDICT_SECRET}"
-        value="$(LC_ALL=C tr -dc 'a-f0-9' < /dev/urandom | head -c 64)" || true
-    done
-    err ">> creating Secret ${DG_NAMESPACE}/${DG_VERDICT_SECRET} (the verdict service's bearer)"
-    printf '%s' "${value}" | kubectl -n "${DG_NAMESPACE}" create secret generic "${DG_VERDICT_SECRET}" \
-        --from-file=secret=/dev/stdin >/dev/null \
-        || die "could not create Secret ${DG_NAMESPACE}/${DG_VERDICT_SECRET}"
-}
-
-component_install() {
-    local no_build=0 reuse_classification=0
-    while [[ $# -gt 0 ]]; do
-        case "$1" in
-            --no-build) no_build=1; shift ;;
-            --reuse-classification) reuse_classification=1; shift ;;
-            *) usage_error "unknown component install option: '$1'" ;;
-        esac
-    done
-    [[ "${no_build}" -eq 0 || "${reuse_classification}" -eq 0 ]] \
-        || usage_error "--no-build and --reuse-classification cannot be combined"
-
-    require_kubectl
-
-    # 1. build + kind-load the images (skippable when already loaded).
-    if [[ "${no_build}" -eq 1 ]]; then
-        err ">> component install: --no-build, skipping image build+load"
-    else
-        [[ -x "${BUILD_AND_LOAD}" ]] \
-            || die "build-and-load helper not found or not executable: ${BUILD_AND_LOAD}"
-        err ">> component install: building + loading images (${BUILD_AND_LOAD})"
-        local -a build_options=()
-        [[ "${reuse_classification}" -eq 1 ]] && build_options+=(--reuse-classification)
-        "${BUILD_AND_LOAD}" "${build_options[@]}" \
-            || die "image build+load failed (${BUILD_AND_LOAD}); aborting install"
-    fi
-
-    # 2. apply the component manifests.
-    [[ -d "${K8S_DIR}" ]] || die "manifest directory not found: ${K8S_DIR}"
-    err ">> component install: applying manifests (kubectl apply -f ${K8S_DIR}/)"
-    kubectl apply -f "${K8S_DIR}/" \
-        || die "kubectl apply -f ${K8S_DIR}/ failed; aborting install"
-    # 45-verdict.yaml reads it and does not start without it. Created once;
-    # never rotated here.
-    ensure_verdict_secret
-
-    # 3. tee the platform collector to the receiver (idempotent).
-    [[ -x "${PATCH_COLLECTOR}" ]] \
-        || die "collector-tee helper not found or not executable: ${PATCH_COLLECTOR}"
-    err ">> component install: wiring the collector tee (${PATCH_COLLECTOR})"
-    "${PATCH_COLLECTOR}" \
-        || die "collector-tee patch failed (${PATCH_COLLECTOR}); aborting install"
-
-    # 4. rollout restart + status the load-bearing deployments (the
-    #    :latest/IfNotPresent cycle step — apply alone will not pick up a fresh
-    #    image).
-    err ">> component install: rolling the data-governance deployments"
-    local d timeout
-    for d in "${DG_ROLLOUT_DEPLOYMENTS[@]}"; do
-        kubectl -n "${DG_NAMESPACE}" rollout restart "deployment/${d}" \
-            || die "rollout restart deployment/${d} failed"
-    done
-    for d in "${DG_ROLLOUT_DEPLOYMENTS[@]}"; do
-        timeout=120s
-        [[ "${d}" == data-governance-classification ]] && timeout=180s
-        # Loads the model under its CPU limit before it reports ready.
-        [[ "${d}" == data-governance-verdict ]] && timeout=300s
-        kubectl -n "${DG_NAMESPACE}" rollout status "deployment/${d}" --timeout="${timeout}" \
-            || die "rollout status deployment/${d} did not become ready"
-    done
-
-    err ">> component install: done."
-}
-
-# --- component uninstall ---------------------------------------------------
-
-component_uninstall() {
-    local keep_data=0
-    while [[ $# -gt 0 ]]; do
-        case "$1" in
-            --keep-data) keep_data=1; shift ;;
-            *) usage_error "unknown component uninstall option: '$1'" ;;
-        esac
-    done
-
-    require_kubectl
-
-    # 1. revert the collector tee so the SHARED otel-collector is left clean.
-    #    (Idempotent: reverting an already-reverted tee is a no-op.)
-    [[ -x "${PATCH_COLLECTOR}" ]] \
-        || die "collector-tee helper not found or not executable: ${PATCH_COLLECTOR}"
-    err ">> component uninstall: reverting the collector tee (${PATCH_COLLECTOR} --revert)"
-    "${PATCH_COLLECTOR}" --revert \
-        || die "collector-tee revert failed (${PATCH_COLLECTOR} --revert)"
-
-    # 2. delete the UI ingress edge: the HTTPRoute (rossoctl-system) + the
-    #    ReferenceGrant (data-governance). --ignore-not-found keeps uninstall
-    #    idempotent.
-    err ">> component uninstall: deleting the UI HTTPRoute + ReferenceGrant"
-    kubectl -n "${DG_HTTPROUTE_NAMESPACE}" delete httproute "${DG_HTTPROUTE_NAME}" \
-        --ignore-not-found \
-        || die "failed to delete HTTPRoute ${DG_HTTPROUTE_NAMESPACE}/${DG_HTTPROUTE_NAME}"
-    kubectl -n "${DG_NAMESPACE}" delete referencegrant "${DG_REFERENCEGRANT_NAME}" \
-        --ignore-not-found \
-        || die "failed to delete ReferenceGrant ${DG_NAMESPACE}/${DG_REFERENCEGRANT_NAME}"
-
-    if [[ "${keep_data}" -eq 1 ]]; then
-        # --keep-data: delete the workloads individually, PRESERVE the namespace
-        # (and with it the Postgres PVC). Never `delete namespace`.
-        err ">> component uninstall: --keep-data, deleting workloads individually (PVC preserved)"
-        local d
-        for d in "${DG_ALL_DEPLOYMENTS[@]}"; do
-            kubectl -n "${DG_NAMESPACE}" delete deployment "${d}" --ignore-not-found \
-                || die "failed to delete deployment/${d}"
-        done
-    else
-        # default: delete the whole namespace — this takes the Postgres PVC with
-        # it. --ignore-not-found keeps a re-run idempotent.
-        err ">> component uninstall: deleting namespace ${DG_NAMESPACE} (takes the Postgres PVC)"
-        kubectl delete namespace "${DG_NAMESPACE}" --ignore-not-found \
-            || die "failed to delete namespace ${DG_NAMESPACE}"
-    fi
-
-    err ">> component uninstall: done."
-}
-
-# --- component status ------------------------------------------------------
-
-component_status() {
-    require_kubectl
-
-    local overall_ready=1  # 0 = ready
-
-    # Namespace presence.
-    local ns_status
-    ns_status=0
-    kubectl get namespace "${DG_NAMESPACE}" >/dev/null 2>/dev/null || ns_status=$?
-    if [[ "${ns_status}" -ne 0 ]]; then
-        # Distinguish NotFound (component not installed) from an API failure. A
-        # real API failure must fail loud, not print a misleading "not installed".
-        local probe pstatus
-        pstatus=0
-        probe="$(kubectl get namespace 2>&1)" || pstatus=$?
-        if [[ "${pstatus}" -ne 0 ]]; then
-            die "failed to query the cluster (kubectl get namespace failed): ${probe}"
-        fi
-        printf 'component: NOT installed (namespace %s absent)\n' "${DG_NAMESPACE}"
-        overall_ready=0
-        # Still report the tee below — it lives in a different namespace.
-    else
-        # Per-deployment readiness.
-        local d ready_out status any_missing=0 all_ready=1
-        for d in "${DG_ALL_DEPLOYMENTS[@]}"; do
-            status=0
-            ready_out="$(kubectl -n "${DG_NAMESPACE}" get deployment "${d}" \
-                -o 'jsonpath={.status.readyReplicas}' 2>/dev/null)" || status=$?
-            if [[ "${status}" -ne 0 ]]; then
-                printf '  deployment/%s: MISSING\n' "${d}"
-                any_missing=1
-                all_ready=0
-                continue
-            fi
-            if [[ "${ready_out:-0}" -ge 1 ]]; then
-                printf '  deployment/%s: ready\n' "${d}"
-            else
-                printf '  deployment/%s: NOT ready (0 ready replicas)\n' "${d}"
-                all_ready=0
-            fi
-        done
-        if [[ "${all_ready}" -eq 1 ]]; then
-            printf 'component: installed, all deployments ready\n'
-        else
-            printf 'component: installed, some deployments NOT ready\n'
-        fi
-    fi
-
-    # Collector tee state (lives in rossoctl-system, independent of the DG ns).
-    if tee_is_wired; then
-        printf 'collector tee: wired (pipeline %s present)\n' "${DG_TEE_PIPELINE}"
-    else
-        printf 'collector tee: NOT wired (pipeline %s absent)\n' "${DG_TEE_PIPELINE}"
-    fi
-}
-
+# Component lifecycle lives in a focused helper; namespace operations below
+# retain the admitted Rossoctl AuthBridge contract.
 cmd_component() {
     local action="${1:-status}"
     shift || true
     case "${action}" in
-        install)
-            component_install "$@"
-            ;;
-        uninstall)
-            component_uninstall "$@"
-            ;;
-        status)
-            component_status "$@"
-            ;;
-        *)
-            usage_error "unknown component action: '${action}'"
-            ;;
+        install|reinstall|uninstall|status) ;;
+        *) usage_error "unknown component action: '${action}'" ;;
     esac
+    require_kubectl
+    bash "${SCRIPT_DIR}/installer-python.sh" "${SCRIPT_DIR}/component.py" "${action}" \
+        "${DG_COMPONENT_OPTIONS[@]+"${DG_COMPONENT_OPTIONS[@]}"}" "$@"
 }
 
 # --- namespaces ------------------------------------------------------------
@@ -904,7 +702,7 @@ namespace_status() {
 # The platform collector the component tee carries to the receiver — the kit's
 # own OTEL_ENDPOINT default too, so passing it is a no-op belt-and-braces that
 # also documents the destination in the kit-invocation log.
-DG_OTEL_ENDPOINT="otel-collector.rossoctl-system.svc.cluster.local:4317"
+DG_OTEL_ENDPOINT="otel-collector.${DG_COLLECTOR_NAMESPACE}.svc.cluster.local:4317"
 
 # Rossoctl admission rebuilds each sidecar's authbridge-config-<name> from this
 # namespace ConfigMap on every pod admission (roll, pod delete, scale-up), so the
@@ -1452,6 +1250,7 @@ namespace_instrument() {
 # beside lineage's capture_io on and export_delay_ms 10.
 # ---------------------------------------------------------------------------
 
+DG_VERDICT_URL_OVERRIDE="${DG_VERDICT_URL:-}"
 DG_VERDICT_URL="${DG_VERDICT_URL:-http://data-governance-verdict.${DG_NAMESPACE}.svc:8080/enforce/v1}"
 GATE_CONFIG_TOOL="${SCRIPT_DIR}/gate_config.py"
 FAIL_MODE_TOOL="${SCRIPT_DIR}/fail_mode.py"
@@ -1874,28 +1673,45 @@ cmd_namespace() {
 main() {
     local -a positional=()
 
-    # Parse global options, which may appear BEFORE the verb only. The first
-    # non-option token is the verb; everything from there on (the verb and its
-    # own arguments, including per-verb --flags like --no-build / --keep-data) is
-    # passed through verbatim to the verb dispatcher. Unknown --flags in the
-    # GLOBAL position are a usage error.
+    # Component selection flags work before or after the verb. Workload
+    # namespace remains the positional argument to `namespace <ns>`.
     while [[ $# -gt 0 ]]; do
         case "$1" in
-            -h|--help)
-                usage
-                exit 0
-                ;;
+            -h|--help) usage; exit 0 ;;
+            --namespace)
+                [[ $# -ge 2 ]] || usage_error "--namespace needs a namespace"
+                DG_NAMESPACE="$2"; shift 2 ;;
+            --ui-port)
+                [[ $# -ge 2 ]] || usage_error "--ui-port needs a port"
+                [[ "$2" =~ ^[0-9]{1,5}$ && $((10#$2)) -ge 1 && $((10#$2)) -le 65535 ]] \
+                    || usage_error "--ui-port must be an integer in 1..65535"
+                DG_UI_PORT="$2"; export DG_UI_PORT; shift 2 ;;
+            --for-rossoctl) DG_FOR_ROSSOCTL=1; shift ;;
+            --context)
+                [[ $# -ge 2 && -n "$2" ]] || usage_error "--context needs a Kubernetes context"
+                DG_KUBE_CONTEXT="$2"; export DG_KUBE_CONTEXT; shift 2 ;;
+            --bind-address|--otlp-grpc-port|--otlp-http-port|--ui-access|--telemetry-namespace|--storage-class|--storage-size|--image-repo|--image-tag|--config|--kind-cluster|--container-tool|--timeout|--collector-namespace|--collector-configmap|--collector-deployment|--gateway-namespace|--gateway-name|--ui-hostname)
+                [[ $# -ge 2 ]] || usage_error "$1 needs a value"
+                DG_COMPONENT_OPTIONS+=("$1" "$2"); shift 2 ;;
+            --push|--adopt-existing)
+                DG_COMPONENT_OPTIONS+=("$1"); shift ;;
             --*)
-                usage_error "unknown option: '$1'"
-                ;;
-            *)
-                # First positional = the verb; stop global parsing and take the
-                # rest of the command line as the verb + its arguments.
-                positional=("$@")
-                break
-                ;;
+                [[ ${#positional[@]} -gt 0 ]] || usage_error "unknown option: '$1'"
+                positional+=("$1"); shift ;;
+            *) positional+=("$1"); shift ;;
         esac
     done
+    [[ ${#DG_NAMESPACE} -le 63 && "$DG_NAMESPACE" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$ ]] \
+        || usage_error "--namespace must be a Kubernetes DNS label (1..63 lowercase letters, digits or hyphens)"
+    export DG_NAMESPACE DG_FOR_ROSSOCTL
+    if [[ -n "${DG_KUBE_CONTEXT:-}" ]]; then
+        kubectl() { command kubectl --context "${DG_KUBE_CONTEXT}" "$@"; }
+    fi
+    if [[ "${DG_NAMESPACE}" != data-governance ]]; then
+        DG_TEE_PIPELINE="traces/data_governance-${DG_NAMESPACE}"
+    fi
+    DG_OTEL_ENDPOINT="otel-collector.${DG_COLLECTOR_NAMESPACE}.svc.cluster.local:4317"
+    DG_VERDICT_URL="${DG_VERDICT_URL_OVERRIDE:-http://data-governance-verdict.${DG_NAMESPACE}.svc:8080/enforce/v1}"
 
     # No verb → component status.
     if [[ ${#positional[@]} -eq 0 ]]; then
@@ -1904,6 +1720,9 @@ main() {
     fi
 
     local verb="${positional[0]}"
+    if [[ "${verb}" != component && ${#DG_COMPONENT_OPTIONS[@]} -gt 0 ]]; then
+        usage_error "image/access/storage options apply to component lifecycle only"
+    fi
     local -a rest=("${positional[@]:1}")
 
     case "${verb}" in
