@@ -14,6 +14,10 @@ shared Gateway on 8080 and uses forwarding for alternate access ports. Teardown
 deletes owned resources individually and preserves the namespace because it may
 hold unrelated custom resources. `--keep-data` retains both the Postgres PVC and
 credentials, allowing a subsequent install to reconnect to the same database.
+Status and reinstall verify the retained PVC and credentials. Storage settings
+must match the actual retained claim; expansion or migration remains an operator
+operation. A shared collector/Gateway target change requires retained-data
+teardown first, so the old integration is removed before its inventory is replaced.
 
 Standalone telemetry admission is explicit through `--telemetry-namespace`;
 it does not grant Rossoctl workload identity or expand the admitted AuthBridge

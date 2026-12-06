@@ -209,6 +209,10 @@ _FAKE_KUBECTL = r"""
 if [[ -n "${KUBECTL_LOG:-}" ]]; then
   printf '%s\n' "$*" >> "$KUBECTL_LOG"
 fi
+if [[ "${1:-}" == --context ]]; then shift 2; fi
+if [[ "$*" == *"config current-context"* ]]; then
+  echo "${CURRENT_CONTEXT:-kind-rossoctl}"; exit 0
+fi
 case "$1" in
   version) exit 0 ;;
 esac
@@ -249,6 +253,7 @@ if [[ "$*" == *"exec"* && "$*" == *"/v1/pipeline"* ]]; then
     exit 0
   fi
   body='{"inbound":[{"name":"jwt-validation"},{"name":"a2a-parser"},{"name":"mcp-parser"},{"name":"inference-parser"},{"name":"lineage-telemetry","config":{"otel_endpoint":"otel-collector.rossoctl-system.svc.cluster.local:4317","capture_io":false,"namespace_file":"/var/run/secrets/kubernetes.io/serviceaccount/namespace"}}],"outbound":[{"name":"token-exchange"},{"name":"a2a-parser"},{"name":"mcp-parser"},{"name":"inference-parser"},{"name":"lineage-telemetry","config":{"otel_endpoint":"otel-collector.rossoctl-system.svc.cluster.local:4317","capture_io":false,"namespace_file":"/var/run/secrets/kubernetes.io/serviceaccount/namespace"}}]}'
+  body="${body//otel-collector.rossoctl-system.svc.cluster.local:4317/${LIVE_OTEL_ENDPOINT:-otel-collector.rossoctl-system.svc.cluster.local:4317}}"
   printf '%s' "${body}"
   exit 0
 fi
@@ -270,7 +275,7 @@ fi
 
 # ---- component/tee preflight probes -----------------------------------------
 # Namespace presence (component installed?).
-if [[ "$*" == *"get"* && "$*" == *"namespace"* && "$*" == *"data-governance"* ]]; then
+if [[ "$*" == *"get"* && "$*" == *"namespace"* && "$*" == *"${DG_NAMESPACE:-data-governance}"* ]]; then
   if [[ "${NS_PRESENT:-1}" == "1" ]]; then
     printf '%s\n' "data-governance"; exit 0
   else
@@ -613,6 +618,80 @@ def sandbox(tmp_path: Path):
             )
 
     return _Sandbox()
+
+
+@pytest.mark.parametrize("context,explicit", [("kind-dg-alt", True), ("kind-selected", False)])
+def test_instrumentation_shim_uses_the_selected_context(sandbox, context, explicit):
+    sandbox.set_namespace({"research-agent": {"sidecar": "proxy", "trusted_type": "agent"}})
+    sandbox.set_flag(KIND_CLUSTER="", KIND_CLUSTER_NAME="", CURRENT_CONTEXT=context)
+    options = ("--context", context) if explicit else ()
+    result = sandbox.run(*options, "namespace", "travel-advisor", "instrument")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"KIND_CLUSTER_NAME={context.removeprefix('kind-')}" in sandbox.kit_log()
+    if explicit:
+        assert all(call.startswith(f"--context {context} ") for call in sandbox.kubectl_calls())
+
+
+@pytest.mark.parametrize("context,cluster", [("kind-dg-alt", "rossoctl"), ("staging", "")])
+def test_instrumentation_rejects_a_conflicting_or_non_kind_delivery_target(sandbox, context, cluster):
+    sandbox.set_namespace({"research-agent": {"sidecar": "proxy", "trusted_type": "agent"}})
+    sandbox.set_flag(KIND_CLUSTER=cluster, KIND_CLUSTER_NAME="")
+    result = sandbox.run("--context", context, "namespace", "travel-advisor", "instrument")
+    assert result.returncode != 0
+    assert "shim" in result.stderr and ("disagrees" in result.stderr or "kind context" in result.stderr)
+    assert "argv: agent-examples-snp:latest" not in sandbox.kit_log()
+    assert not any(" replace " in f" {call} " or " apply " in f" {call} " or "rollout restart" in call
+                   for call in sandbox.kubectl_calls())
+
+
+def recorded_component(sandbox, namespace, *, mode="rossoctl", state="ready"):
+    record = {"schema_version": 1, "installation": "recorded-installation", "namespace": namespace,
+              "mode": mode, "state": state,
+              "settings": {"collector_namespace": "shared-observability", "collector_configmap": "shared-collector-config"}}
+    doc = {"apiVersion": "v1", "kind": "ConfigMap",
+           "metadata": {"name": "dg-installation", "namespace": namespace,
+                        "labels": {"data-governance.io/installation": record["installation"]}},
+           "data": {"installation.json": json.dumps(record)}}
+    (sandbox.fixdir / "cm-dg-installation.json").write_text(json.dumps(doc))
+
+
+def test_instrumentation_and_status_reuse_recorded_shared_collector_settings(sandbox):
+    namespace = "dg-platform"
+    recorded_component(sandbox, namespace)
+    sandbox.set_namespace({"research-agent": {"sidecar": "proxy", "trusted_type": "agent"}})
+    collector = {"kind": "ConfigMap", "metadata": {"namespace": "shared-observability", "name": "shared-collector-config"},
+                 "data": {"base.yaml": f"service:\n  pipelines:\n    traces/data_governance-{namespace}: {{}}\n"}}
+    (sandbox.fixdir / "cm-shared-collector-config.json").write_text(json.dumps(collector))
+    endpoint = "otel-collector.shared-observability.svc.cluster.local:4317"
+    sandbox.set_flag(LIVE_OTEL_ENDPOINT=endpoint)
+    result = sandbox.run("--namespace", namespace, "namespace", "travel-advisor", "instrument")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert any("-n shared-observability get cm shared-collector-config" in call for call in sandbox.kubectl_calls())
+    assert not any("get cm otel-collector-config" in call for call in sandbox.kubectl_calls())
+    wired = json.loads((sandbox.fixdir / "cm-authbridge-runtime-config-wired.json").read_text())
+    assert endpoint in wired["data"]["config.yaml"]
+    # Model the API/admission state after the requested image/env rollout and
+    # the operator's render of the namespace pipeline into the mounted config.
+    sandbox.set_namespace({"research-agent": {"sidecar": "proxy", "trusted_type": "agent",
+                                               "activated": True, "image": "agent-examples-snp-otel:latest"}})
+    mounted_path = sandbox.fixdir / "cm-authbridge-lineage-config-research-agent.json"
+    mounted = json.loads(mounted_path.read_text())
+    mounted["data"]["config.yaml"] = wired["data"]["config.yaml"]
+    mounted_path.write_text(json.dumps(mounted))
+    status = sandbox.run("--namespace", namespace, "namespace", "travel-advisor", "status")
+    assert status.returncode == 0, status.stdout + status.stderr
+    assert "lineage=yes" in status.stdout and "live=yes" in status.stdout
+
+
+@pytest.mark.parametrize("mode,state", [("standalone", "ready"), ("rossoctl", "retained"), ("rossoctl", "failed")])
+def test_instrumentation_refuses_an_incompatible_or_unready_component_record(sandbox, mode, state):
+    recorded_component(sandbox, "data-governance", mode=mode, state=state)
+    sandbox.set_namespace({"research-agent": {"sidecar": "proxy", "trusted_type": "agent"}})
+    result = sandbox.run("namespace", "travel-advisor", "instrument")
+    assert result.returncode != 0 and ("Rossoctl integration" in result.stderr or "not ready" in result.stderr)
+    assert sandbox.kit_log() == ""
+    assert not any(" apply " in f" {call} " or " replace " in f" {call} " or "rollout restart" in call
+                   for call in sandbox.kubectl_calls())
 
 
 # ===========================================================================

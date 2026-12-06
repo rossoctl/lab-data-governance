@@ -35,6 +35,12 @@ def image_name(ref: str) -> str:
     return "docker.io/" + (ref if "/" in ref else "library/" + ref)
 
 
+def kind_cluster_name(context: str) -> str | None:
+    if not context.startswith("kind-"):
+        return None
+    return context.removeprefix("kind-") or None
+
+
 def container_tool(explicit: str | None = None) -> str:
     candidate = explicit or os.environ.get("CONTAINER_TOOL")
     if not candidate:
@@ -49,6 +55,14 @@ def container_tool(explicit: str | None = None) -> str:
     return candidate
 
 
+def kind_environment(tool: str) -> dict:
+    provider = "podman" if "podman" in Path(tool).name else "docker"
+    selected = os.environ.get("KIND_EXPERIMENTAL_PROVIDER")
+    if selected and selected != provider:
+        raise InstallError(f"KIND_EXPERIMENTAL_PROVIDER={selected} disagrees with runtime {tool}")
+    return os.environ | {"KIND_EXPERIMENTAL_PROVIDER": provider}
+
+
 def compatible_kind() -> str:
     selected = os.environ.get("DG_KIND_BIN") or shutil.which("kind")
     if selected:
@@ -59,7 +73,7 @@ def compatible_kind() -> str:
         if os.environ.get("DG_KIND_BIN"):
             raise InstallError("DG_KIND_BIN must be kind >=v0.33.0 (containerd config v4 support)")
     system = platform.system().lower()
-    arch = {"x86_64": "amd64", "aarch64": "arm64"}.get(platform.machine())
+    arch = {"x86_64": "amd64", "aarch64": "arm64", "arm64": "arm64"}.get(platform.machine())
     if system not in {"linux", "darwin"} or not arch:
         raise InstallError("install kind >=v0.33.0 and set DG_KIND_BIN on this host architecture")
     cache = Path(os.environ.get("DG_TOOL_CACHE", Path.home() / ".cache/data-governance"))
@@ -100,7 +114,7 @@ class Images:
                  no_build: bool, push: bool):
         self.kube = kube
         context = kube.context
-        inferred = context.removeprefix("kind-") if context.startswith("kind-") else None
+        inferred = kind_cluster_name(context)
         if kind_cluster and kind_cluster != inferred:
             raise InstallError(f"--kind-cluster {kind_cluster} disagrees with Kubernetes context {context}")
         self.cluster = kind_cluster or inferred
@@ -111,11 +125,7 @@ class Images:
         if self.cluster or not no_build:
             self.tool = container_tool(tool)
         if self.cluster:
-            provider = "podman" if "podman" in Path(self.tool).name else "docker"
-            selected = os.environ.get("KIND_EXPERIMENTAL_PROVIDER")
-            if selected and selected != provider:
-                raise InstallError(f"KIND_EXPERIMENTAL_PROVIDER={selected} disagrees with runtime {self.tool}")
-            self.env = os.environ | {"KIND_EXPERIMENTAL_PROVIDER": provider}
+            self.env = kind_environment(self.tool)
             self.kind = compatible_kind()
             cluster_config = yaml.safe_load(run(
                 [self.kind, "get", "kubeconfig", "--name", self.cluster], env=self.env).stdout)
@@ -173,3 +183,20 @@ class Images:
                 node_id = loaded["status"]["id"].removeprefix("sha256:")
                 if node_id != host_id:
                     raise InstallError(f"image identity mismatch for {ref} on {node}: host sha256:{host_id}, node sha256:{node_id}; refusing deployment")
+
+
+if __name__ == "__main__":
+    import argparse
+    import sys
+    parser = argparse.ArgumentParser(description="Resolve builder runtime and image names using the installer rules.")
+    parser.add_argument("--container-tool", nargs="?", const="")
+    parser.add_argument("images", nargs="*")
+    args = parser.parse_args()
+    try:
+        if args.container_tool is not None:
+            print(container_tool(args.container_tool or None))
+        if args.images:
+            print(" ".join(image_name(ref) for ref in args.images))
+    except (InstallError, OSError) as exc:
+        print(f"error: builder inputs: {exc}", file=sys.stderr)
+        sys.exit(1)

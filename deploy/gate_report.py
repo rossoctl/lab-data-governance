@@ -38,6 +38,7 @@ import argparse
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 import json
+import os
 import re
 import subprocess
 import sys
@@ -88,8 +89,12 @@ def host_only(host: str) -> str:
 
 def get(namespace: str, pod: str, path: str) -> dict:
     """One session API answer of a sidecar, through ``kubectl exec ... wget``."""
-    out = subprocess.run(["kubectl", "-n", namespace, "exec", pod, "-c", "authbridge-proxy", "--",
-                          "wget", "-qO-", SESSION_API + path], capture_output=True, text=True, timeout=120)
+    argv = ["kubectl"]
+    if context := os.environ.get("DG_KUBE_CONTEXT"):
+        argv += ["--context", context]
+    argv += ["-n", namespace, "exec", pod, "-c", "authbridge-proxy", "--",
+             "wget", "-qO-", SESSION_API + path]
+    out = subprocess.run(argv, capture_output=True, text=True, timeout=120)
     if out.returncode != 0:
         raise RuntimeError(f"GET {path}: {out.stderr.strip()[:200] or 'exit %d' % out.returncode}")
     return json.loads(out.stdout)

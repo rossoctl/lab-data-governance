@@ -71,7 +71,7 @@ def load_config(path: str | None) -> dict:
     return config
 
 
-def render(root: Path, args, installation: str, config: dict) -> tuple[list[dict], dict]:
+def render(root: Path, args, installation: str, config: dict, *, registry_delivery: bool) -> tuple[list[dict], dict]:
     namespace = args.namespace
     source = Path(__import__("os").environ.get("DG_K8S_DIR", root / "deploy/k8s"))
     docs = []
@@ -106,7 +106,7 @@ def render(root: Path, args, installation: str, config: dict) -> tuple[list[dict
         if doc["kind"] == "HTTPRoute":
             meta["namespace"] = args.gateway_namespace
             meta["name"] = "data-governance-ui" if namespace == "data-governance" else f"dg-ui-{namespace}"
-            doc["spec"]["hostnames"] = [args.ui_hostname or ("dg.localtest.me" if namespace == "data-governance" else f"{namespace}.localtest.me")]
+            doc["spec"]["hostnames"] = [args.ui_hostname]
             for ref in doc["spec"]["parentRefs"]:
                 ref["namespace"], ref["name"] = args.gateway_namespace, args.gateway_name
             for rule in doc["spec"]["rules"]:
@@ -132,6 +132,9 @@ def render(root: Path, args, installation: str, config: dict) -> tuple[list[dict
             for container in pod.get("initContainers", []) + pod.get("containers", []):
                 if container["image"] in defaults:
                     container["image"] = images[defaults[container["image"]]]
+                # Registry tags must refresh on reinstall, including migrations.
+                # Kind uses the verified imports even for configurable latest tags.
+                container["imagePullPolicy"] = "Always" if registry_delivery else "IfNotPresent"
                 # UI must not falsely report ready while its catalog is absent.
                 for volume in pod.get("volumes", []):
                     if volume.get("configMap", {}).get("name") == "opa-policy":

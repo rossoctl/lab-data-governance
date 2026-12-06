@@ -97,6 +97,11 @@ cursor processors must retain one replica. Use `--storage-class` and
 Postgres claim. Empty storage class selects preprovisioned storage. Existing claim
 templates are immutable; PVC expansion, backups and production sizing are
 operator storage operations.
+After `--keep-data`, reinstall must match the retained PVC's actual class and
+size. Operator-managed expansion or migration must complete before requesting
+the changed storage configuration.
+Kubernetes-equivalent quantities, such as `10240Mi` and `10Gi`, are accepted
+without changing the claim's capacity.
 
 The default standalone manifests request 2.3 CPU cores and 5760 MiB memory across
 15 pods, plus a 10Gi Postgres PVC. Leave additional capacity for Kubernetes,
@@ -137,6 +142,10 @@ It preserves the namespace, unrelated objects and shared platform services.
 record; the next install restores consumers against the same database. A selected
 mode that disagrees with the record fails before changing or deleting resources.
 [ADR-0036](../../docs/adr/0036-standalone-component-ownership.md) records the ownership decision.
+Retained status and reinstall verify that the PVC and credentials still exist
+and are usable. To relocate shared collector/Gateway integration, detach it with
+`component uninstall --for-rossoctl --keep-data` using the original targets,
+then reinstall with the new target options.
 
 ## UI, telemetry and access policies
 
@@ -192,6 +201,10 @@ admission/configuration. See
 [ADR-0031](../../docs/adr/0031-non-reversible-namespace-lineage-activation.md),
 [ADR-0033](../../docs/adr/0033-dg-sh-vendors-lineage-attach-proxy-default-one-trace.md)
 and [CLI reference](../../docs/cli.md).
+Activation/status reuse recorded shared collector overrides. Selected kind
+contexts determine shim delivery, with conflicting cluster environment settings
+rejected before mutation. Standalone workloads use their SDK/exporter or local
+Cortex capture configuration directly.
 
 ## Live standalone acceptance
 

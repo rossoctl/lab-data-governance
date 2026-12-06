@@ -13,13 +13,14 @@ import secrets
 import shutil
 import sys
 import uuid
+from decimal import Decimal
 from pathlib import Path
 
 import yaml
 
 from component_access import Access
 from component_resources import OWNER, PART_OF, POSTGRES, RECORD, load_config, render, resource_key
-from image_delivery import Images, InstallError, image_name, run
+from image_delivery import Images, InstallError, image_name, kind_cluster_name, run
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -35,6 +36,29 @@ def port(value: str) -> int:
     if not re.fullmatch(r"[0-9]+", value) or not 1 <= int(value) <= 65535:
         raise argparse.ArgumentTypeError("port must be an integer in 1..65535")
     return int(value)
+
+
+def credential_keys(name: str) -> list[str]:
+    return ["POSTGRES_DB", "POSTGRES_USER", "POSTGRES_PASSWORD"] if name == POSTGRES else ["secret"]
+
+
+def storage_bytes(value: str) -> Decimal:
+    """Compare Kubernetes quantities independently of their serialized spelling."""
+    match = re.fullmatch(r"([0-9]+(?:\.[0-9]+)?)([EPTGMK]i|[EPTGMk]|[mun]|[eE][+-]?[0-9]+)?", str(value))
+    if not match:
+        raise InstallError(f"invalid Kubernetes storage quantity {value!r}")
+    number, suffix = match.groups()
+    if not suffix:
+        multiplier = 1
+    elif suffix.endswith("i"):
+        multiplier = 1024 ** ("KMGTPE".index(suffix[0]) + 1)
+    elif suffix in {"n", "u", "m"}:
+        multiplier = Decimal(10) ** {"n": -9, "u": -6, "m": -3}[suffix]
+    elif suffix not in {"E"} and suffix[0] in {"e", "E"}:
+        multiplier = Decimal(10) ** int(suffix[1:])
+    else:
+        multiplier = 1000 ** ("kMGTPE".index(suffix) + 1)
+    return Decimal(number) * multiplier
 
 
 def parser() -> argparse.ArgumentParser:
@@ -121,11 +145,20 @@ def settings(args, saved: dict) -> None:
     for key, default in DEFAULTS.items():
         if getattr(args, key) is None:
             setattr(args, key, previous.get(key, default))
+    if args.for_rossoctl and not args.ui_hostname:
+        args.ui_hostname = "dg.localtest.me" if args.namespace == "data-governance" else f"{args.namespace}.localtest.me"
+    if saved and args.for_rossoctl and saved.get("state") != "retained":
+        targets = ("collector_namespace", "collector_configmap", "collector_deployment", "gateway_namespace", "gateway_name")
+        changed = ["--" + key.replace("_", "-") for key in targets
+                   if getattr(args, key) != previous.get(key, DEFAULTS[key])]
+        if changed:
+            raise InstallError("changing recorded shared targets (" + ", ".join(changed) +
+                               ") requires component uninstall --for-rossoctl --keep-data before reinstalling with the new target options")
     try:
         ipaddress.ip_address(args.bind_address)
     except ValueError as exc:
         raise InstallError("--bind-address must be an IP address (default 127.0.0.1)") from exc
-    if not re.fullmatch(r"[1-9][0-9]*(?:Ei|Pi|Ti|Gi|Mi|Ki|E|P|T|G|M|K)?", args.storage_size):
+    if not re.fullmatch(r"[1-9][0-9]*(?:Ei|Pi|Ti|Gi|Mi|Ki|E|P|T|G|M|k)?", args.storage_size):
         raise InstallError("--storage-size must be a positive Kubernetes storage quantity, such as 10Gi")
     if any(char.isspace() for char in args.image_repo + args.image_tag) or not args.image_repo or not args.image_tag:
         raise InstallError("--image-repo and --image-tag must be nonempty image reference parts")
@@ -211,7 +244,8 @@ class Installation:
             raise InstallError("installation record has inconsistent ownership; refusing lifecycle operations")
         settings(args, self.saved)
         self.config = load_config(args.config) if args.config else self.saved.get("config", {})
-        self.docs, self.images = render(ROOT, args, self.id, self.config)
+        self.docs, self.images = render(ROOT, args, self.id, self.config,
+                                       registry_delivery=kind_cluster_name(self.kube.context) is None)
         self.policy, self.policy_hash = policy(ROOT, self.id, args.namespace)
         self.docs.insert(0, self.policy)
         self.access = Access(self.kube, args)
@@ -237,6 +271,8 @@ class Installation:
 
     def preflight(self) -> set[str]:
         args, kube = self.args, self.kube
+        if self.saved.get("state") == "retained" and not self.retained_ready():
+            raise InstallError("retained data/credentials are incomplete; restore the missing resources before reinstalling")
         self.access.preflight()
         storage = kube.get("storageclasses")["items"]
         if args.storage_class is None:
@@ -280,7 +316,7 @@ class Installation:
                 actual_class = claim.get("storageClassName")
                 if actual_class is None and bound_claim:
                     actual_class = bound_claim["spec"].get("storageClassName")
-                if actual_class != args.storage_class or claim["resources"]["requests"]["storage"] != args.storage_size:
+                if actual_class != args.storage_class or storage_bytes(claim["resources"]["requests"]["storage"]) != storage_bytes(args.storage_size):
                     raise InstallError("Postgres volumeClaimTemplate is immutable; reuse its recorded --storage-class/--storage-size (PVC expansion is an operator storage operation)")
                 # Kubernetes forbids editing the claim template, including
                 # adding labels/class to an older template. Label the PVC itself.
@@ -288,13 +324,20 @@ class Installation:
         pvc = kube.get("pvc", "data-" + POSTGRES + "-0", args.namespace)
         if pvc:
             self.check_owner(pvc, adopt=args.adopt_existing)
+            if not legacy_postgres:
+                spec = pvc["spec"]
+                actual_class = spec.get("storageClassName") or ""
+                actual_size = spec.get("resources", {}).get("requests", {}).get("storage")
+                if actual_class != args.storage_class or storage_bytes(actual_size) != storage_bytes(args.storage_size):
+                    raise InstallError(f"retained Postgres PVC uses storage class {actual_class!r} and size {actual_size!r}; "
+                                       "reuse its --storage-class/--storage-size (PVC expansion or migration is an operator storage operation)")
             if not kube.get("secret", POSTGRES, args.namespace):
                 raise InstallError("existing Postgres PVC has no credential Secret; restore the original Secret before reinstalling")
         for name in (POSTGRES, "dg-verdict-secret"):
             existing = kube.get("secret", name, args.namespace)
             if existing:
                 self.check_owner(existing, adopt=args.adopt_existing)
-                required = ["POSTGRES_DB", "POSTGRES_USER", "POSTGRES_PASSWORD"] if name == POSTGRES else ["secret"]
+                required = credential_keys(name)
                 if any(not existing.get("data", {}).get(key) for key in required):
                     raise InstallError(f"Secret {args.namespace}/{name} lacks required nonempty values")
         return existing_workloads
@@ -393,14 +436,33 @@ class Installation:
         self.kube.call(["-n", self.args.namespace, "get", "pods,pvc"], capture=False)
         self.kube.call(["-n", self.args.namespace, "get", "events", "--sort-by=.lastTimestamp"], capture=False)
 
+    def retained_ready(self) -> bool:
+        intact = True
+        for item in self.saved["inventory"]:
+            obj = self.kube.get(item["kind"], item["name"], item["namespace"])
+            okay = bool(obj)
+            if obj:
+                self.check_owner(obj)
+                if item["kind"] == "PersistentVolumeClaim":
+                    okay = obj.get("status", {}).get("phase") == "Bound"
+                elif item["kind"] == "Secret":
+                    okay = all(obj.get("data", {}).get(key) for key in credential_keys(item["name"]))
+            print(f"  retained {item['kind']}/{item['name']}: {'available' if okay else 'MISSING or unavailable'}")
+            intact &= okay
+        return intact
+
     def status(self) -> int:
         if not self.saved:
             print(f"component: NOT installed (no installation record in {self.args.namespace}); collector is unmanaged")
             return 0
         print(f"component: mode={self.mode}; namespace={self.args.namespace}; context={self.kube.context}; state={self.saved['state']}")
         if self.saved["state"] == "retained":
-            print("Postgres PVC and credentials retained; run component install to restore workloads")
-            return 0
+            intact = self.retained_ready()
+            if intact:
+                print("Postgres PVC and credentials retained; run component install to restore workloads")
+            else:
+                print("retained data/credentials are incomplete; restore the missing resources before reinstalling")
+            return 0 if intact else 1
         ready = self.saved["state"] == "ready"
         for doc in self.docs:
             if doc["kind"] not in {"Deployment", "StatefulSet"}:
@@ -425,7 +487,7 @@ class Installation:
                     print(f"  {item['kind']}/{item['name']}: MISSING")
                     ready = False
                 elif item["kind"] == "Secret":
-                    keys = ["POSTGRES_DB", "POSTGRES_USER", "POSTGRES_PASSWORD"] if item["name"] == POSTGRES else ["secret"]
+                    keys = credential_keys(item["name"])
                     if any(not exists.get("data", {}).get(key) for key in keys):
                         print(f"  Secret/{item['name']}: required credentials MISSING")
                         ready = False

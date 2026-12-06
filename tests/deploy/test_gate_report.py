@@ -12,6 +12,7 @@ import importlib.util
 import json
 import re
 import stat
+from types import SimpleNamespace
 
 import pytest
 
@@ -38,6 +39,23 @@ exec "$(dirname "$0")/kubectl-gated" "$@"
 """
 
 OLD = "1a2b3c4d5e6f" + "0" * 52  # a revision the namespace no longer runs
+
+
+@pytest.mark.parametrize("context", [None, "kind-reviewed"])
+def test_sidecar_requests_use_the_selected_context(monkeypatch, context):
+    if context:
+        monkeypatch.setenv("DG_KUBE_CONTEXT", context)
+    else:
+        monkeypatch.delenv("DG_KUBE_CONTEXT", raising=False)
+    calls = []
+    def run(argv, **kwargs):
+        calls.append(argv)
+        return SimpleNamespace(returncode=0, stdout='{"sessions":[]}', stderr="")
+    monkeypatch.setattr(gate_report.subprocess, "run", run)
+    assert gate_report.get("harnesses", "agent-pod", "/v1/sessions") == {"sessions": []}
+    expected = ["kubectl"] + (["--context", context] if context else [])
+    assert calls == [expected + ["-n", "harnesses", "exec", "agent-pod", "-c", "authbridge-proxy",
+                                "--", "wget", "-qO-", "http://127.0.0.1:9094/v1/sessions"]]
 
 
 @pytest.fixture()

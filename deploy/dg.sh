@@ -594,6 +594,7 @@ namespace_status() {
 
     command -v python3 >/dev/null 2>&1 \
         || die "'python3' is required for sidecar detection (namespace status); install it"
+    load_component_telemetry_settings
 
     # Enumerate up front so a bad <entity> fails loud before any per-entity work.
     local names
@@ -715,19 +716,61 @@ DG_RUNTIME_CONFIGMAP="authbridge-runtime-config"
 # used to drive build-otel-shim.sh WITHOUT forwarding a cluster name — so on a
 # cluster NOT named `rossoctl` the load silently targeted the wrong cluster and
 # the operator's cluster never received the image (#241 review → parked on #244).
-# Resolve the operator's choice once and forward it as KIND_CLUSTER_NAME:
-#   KIND_CLUSTER_NAME (the kit's own var) wins; else the DG-wide KIND_CLUSTER
-#   (build-and-load.sh, deploy/k8s/README.md); else the historical `rossoctl`.
-# Bridging KIND_CLUSTER keeps `dg.sh instrument` and `build-and-load.sh` on the
-# SAME cluster when an operator sets only the DG-wide var. An empty value is
-# treated as unset (so `KIND_CLUSTER_NAME= dg.sh ...` still gets the default).
+# Resolve the selected kind context and reject disagreeing legacy overrides.
+# Explicit cluster environment settings remain usable for legacy unrecorded
+# installations whose context does not carry kind's conventional name.
 resolve_kind_cluster_name() {
-    if [[ -n "${KIND_CLUSTER_NAME:-}" ]]; then
-        printf '%s' "${KIND_CLUSTER_NAME}"
-    elif [[ -n "${KIND_CLUSTER:-}" ]]; then
-        printf '%s' "${KIND_CLUSTER}"
+    local selected="${KIND_CLUSTER_NAME:-${KIND_CLUSTER:-}}" context="${DG_KUBE_CONTEXT:-}"
+    [[ -n "${context}" ]] || context="$(kubectl config current-context)" \
+        || die "cannot resolve the selected context for shim image delivery"
+    if [[ "${context}" == kind-?* ]]; then
+        local inferred="${context#kind-}"
+        [[ -z "${selected}" || "${selected}" == "${inferred}" ]] \
+            || die "shim cluster '${selected}' disagrees with selected context '${context}'; correct KIND_CLUSTER_NAME/KIND_CLUSTER before instrumentation"
+        printf '%s' "${inferred}"
+    elif [[ -z "${DG_KUBE_CONTEXT:-}" && -n "${selected}" ]]; then
+        printf '%s' "${selected}"
     else
-        printf '%s' "rossoctl"
+        die "shim building/loading requires a kind context; use an already attested published shim on a non-kind cluster"
+    fi
+}
+
+# Reuse the component's recorded shared collector for workload activation and
+# status. A missing record is the supported legacy environment-based path.
+load_component_telemetry_settings() {
+    local document values
+    document="$(kubectl -n "${DG_NAMESPACE}" get configmap dg-installation -o json --ignore-not-found)" \
+        || die "failed to read the DG installation record in ${DG_NAMESPACE}; mutating nothing"
+    [[ -n "${document}" ]] || return 0
+    values="$(printf '%s' "${document}" | python3 -c '
+import json, re, sys
+namespace, default_namespace, default_configmap = sys.argv[1:]
+doc = json.load(sys.stdin)
+encoded = (doc.get("data") or {}).get("installation.json")
+if not encoded:
+    raise SystemExit("DG installation ConfigMap has no installation.json")
+record = json.loads(encoded)
+owner = (doc.get("metadata", {}).get("labels") or {}).get("data-governance.io/installation")
+if record.get("schema_version") != 1 or record.get("namespace") != namespace or not record.get("installation") or owner != record.get("installation"):
+    raise SystemExit("DG installation record has inconsistent schema, namespace or ownership")
+mode, state = record.get("mode"), record.get("state")
+if mode not in ("standalone", "rossoctl") or state not in ("installing", "ready", "failed", "retained"):
+    raise SystemExit("DG installation record has an invalid mode or state")
+settings = record.get("settings") or {}
+collector_namespace = settings.get("collector_namespace", default_namespace)
+collector_configmap = settings.get("collector_configmap", default_configmap)
+if not isinstance(collector_namespace, str) or len(collector_namespace) > 63 or not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?", collector_namespace):
+    raise SystemExit("DG installation record has an invalid collector namespace")
+if not isinstance(collector_configmap, str) or len(collector_configmap) > 253 or not re.fullmatch(r"[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?", collector_configmap):
+    raise SystemExit("DG installation record has an invalid collector ConfigMap name")
+print(mode, state, collector_namespace, collector_configmap)
+' "${DG_NAMESPACE}" "${DG_COLLECTOR_NAMESPACE}" "${DG_COLLECTOR_CONFIGMAP}")" \
+        || die "cannot use the DG installation record; mutating nothing"
+    read -r DG_RECORDED_MODE DG_RECORDED_STATE DG_COLLECTOR_NAMESPACE DG_COLLECTOR_CONFIGMAP <<< "${values}"
+    if [[ "${DG_RECORDED_MODE}" == standalone ]]; then
+        DG_OTEL_ENDPOINT="dg-otel-collector.${DG_NAMESPACE}.svc.cluster.local:4317"
+    else
+        DG_OTEL_ENDPOINT="otel-collector.${DG_COLLECTOR_NAMESPACE}.svc.cluster.local:4317"
     fi
 }
 
@@ -783,6 +826,12 @@ component_installed() {
 instrument_preflight() {
     component_installed \
         || die "the data-governance component is not installed (namespace ${DG_NAMESPACE} absent) — run 'dg.sh component install' first; mutating nothing"
+    load_component_telemetry_settings
+    if [[ "${DG_RECORDED_MODE:-rossoctl}" != rossoctl ]]; then
+        die "namespace instrument requires the Rossoctl integration; standalone workloads must export to dg-otel-collector.${DG_NAMESPACE}.svc.cluster.local:4317 directly. Mutating nothing."
+    fi
+    [[ "${DG_RECORDED_STATE:-ready}" == ready ]] \
+        || die "DG installation is not ready; restore the component before instrumenting workloads. Mutating nothing."
     if ! tee_is_wired; then
         die "the collector tee is not wired (pipeline ${DG_TEE_PIPELINE} absent in ${DG_COLLECTOR_NAMESPACE}/${DG_COLLECTOR_CONFIGMAP}) — spans would not reach the receiver; run 'dg.sh component install'; mutating nothing"
     fi
@@ -1058,7 +1107,7 @@ preflight_trusted_proxies() {
     : > "${plan_file}"
     local cache_file
     cache_file="$(mktemp)"
-    local entity dep app base cached shim bake_out bake_status
+    local entity dep app base cached shim bake_out bake_status kind_cluster
     local -A proxy=()
     while IFS= read -r entity; do
         [[ -n "${entity}" ]] || continue
@@ -1084,8 +1133,10 @@ preflight_trusted_proxies() {
             printf '%s\t%s\n' "${base}" "${shim}" >> "${cache_file}"
         else
             err ">> instrument: preflight baking + attesting '${base}' for trusted proxy workloads"
+            kind_cluster="$(resolve_kind_cluster_name)" \
+                || die "instrument: cannot resolve shim image delivery; mutating no workloads"
             bake_status=0
-            bake_out="$(KIND_CLUSTER_NAME="$(resolve_kind_cluster_name)" \
+            bake_out="$(KIND_CLUSTER_NAME="${kind_cluster}" \
                 "${KIT_DIR}/build-otel-shim.sh" "${base}" 2>&1)" || bake_status=$?
             printf '%s\n' "${bake_out}" >&2
             [[ "${bake_status}" -eq 0 ]] \

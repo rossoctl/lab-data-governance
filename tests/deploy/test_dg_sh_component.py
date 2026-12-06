@@ -1,5 +1,6 @@
 """Drive dg.sh through real Kubernetes/runtime process boundaries and forwards."""
 from __future__ import annotations
+import copy
 import json
 import os
 import signal
@@ -200,6 +201,33 @@ def test_build_failure_and_non_kind_registry_path(sandbox):
     assert image == "registry.example/dg/receiver:latest"
 
 
+def test_registry_build_push_reinstall_refreshes_application_and_migration_tags(sandbox, tmp_path):
+    push_log = tmp_path / "pushes"
+    tool = sandbox.tool("podman", r'''
+if [[ "$1" == --version ]]; then echo podman; fi
+if [[ "$1" == push ]]; then printf '%s\n' "$2" >> "$PUSH_LOG"; fi
+exit 0
+''')
+    options = ("--push", "--image-repo", "registry.example/dg", "--container-tool", tool)
+    first = sandbox.run("component", "install", *options, PUSH_LOG=str(push_log))
+    assert first.returncode == 0, first.stdout + first.stderr
+    initial = sandbox.state()
+    repeated = sandbox.run("component", "reinstall", *options, PUSH_LOG=str(push_log))
+    assert repeated.returncode == 0, repeated.stdout + repeated.stderr
+    state = sandbox.state()
+    for key, obj in state.items():
+        if obj["kind"] not in {"Deployment", "StatefulSet"}:
+            continue
+        pod = obj["spec"]["template"]["spec"]
+        old = initial[key]["spec"]["template"]["spec"]
+        for field in ("containers", "initContainers"):
+            assert [c["image"] for c in pod.get(field, [])] == [c["image"] for c in old.get(field, [])]
+            assert all(c["imagePullPolicy"] == "Always" for c in pod.get(field, []))
+    assert push_log.read_text().splitlines() == [
+        f"registry.example/dg/{role}:latest" for _ in range(2) for role in ("receiver", "ui", "classification")]
+    assert state["Secret/data-governance/data-governance-postgres"] == initial["Secret/data-governance/data-governance-postgres"]
+
+
 def shared_platform(sandbox):
     state = sandbox.state()
     config = {"receivers": {"otlp": {}}, "processors": {"batch": {}},
@@ -265,6 +293,129 @@ def test_rossoctl_rerun_checks_unchanged_shared_collector_readiness(sandbox):
     assert result.returncode != 0 and "shared collector rossoctl-system/otel-collector: NOT ready" in result.stdout
 
 
+def test_shared_target_changes_require_detach_before_any_lifecycle_mutation(sandbox):
+    shared_platform(sandbox)
+    options = ("--for-rossoctl", "--namespace", "dg-platform", "--ui-port", "8081")
+    sandbox.install(*options)
+    original = sandbox.state()
+    before = len(mutations(sandbox))
+    for action in ("install", "reinstall", "status", "uninstall"):
+        for option in ("--collector-namespace", "--collector-configmap", "--collector-deployment",
+                       "--gateway-namespace", "--gateway-name"):
+            result = sandbox.run("component", action, *options, option, "new-target")
+            assert result.returncode != 0, result.stdout
+            assert "--keep-data" in result.stderr and option in result.stderr
+            assert len(mutations(sandbox)) == before
+            assert sandbox.state() == original
+
+
+def test_retained_rossoctl_install_can_relocate_without_leaving_old_integration(sandbox):
+    original = shared_platform(sandbox)
+    options = ("--for-rossoctl", "--namespace", "dg-platform", "--ui-port", "8081")
+    sandbox.install(*options)
+    pvc = sandbox.state()["PersistentVolumeClaim/dg-platform/data-data-governance-postgres-0"]
+    credentials = sandbox.state()["Secret/dg-platform/data-governance-postgres"]
+    removed = sandbox.run("component", "uninstall", *options, "--keep-data")
+    assert removed.returncode == 0, removed.stderr
+    state = sandbox.state()
+    for kind, old_name, new_name in (("ConfigMap", "otel-collector-config", "new-config"),
+                                    ("Deployment", "otel-collector", "new-collector"),
+                                    ("Gateway", "http", "new-gateway")):
+        obj = copy.deepcopy(state[f"{kind}/rossoctl-system/{old_name}"])
+        obj["metadata"].update(namespace="new-platform", name=new_name)
+        state[f"{kind}/new-platform/{new_name}"] = obj
+    sandbox.write(state)
+    sandbox.install(*options, "--collector-namespace", "new-platform", "--collector-configmap", "new-config",
+                    "--collector-deployment", "new-collector", "--gateway-namespace", "new-platform",
+                    "--gateway-name", "new-gateway")
+    state = sandbox.state()
+    assert "HTTPRoute/rossoctl-system/dg-ui-dg-platform" not in state
+    assert "HTTPRoute/new-platform/dg-ui-dg-platform" in state
+    assert state["PersistentVolumeClaim/dg-platform/data-data-governance-postgres-0"] == pvc
+    assert state["Secret/dg-platform/data-governance-postgres"] == credentials
+    assert yaml.safe_load(state["ConfigMap/rossoctl-system/otel-collector-config"]["data"]["base.yaml"]) == original
+    result = sandbox.run("component", "uninstall", *options)
+    assert result.returncode == 0, result.stdout + result.stderr
+    state = sandbox.state()
+    assert not any(key.startswith("HTTPRoute/") for key in state)
+    for namespace, name in (("rossoctl-system", "otel-collector-config"), ("new-platform", "new-config")):
+        assert yaml.safe_load(state[f"ConfigMap/{namespace}/{name}"]["data"]["base.yaml"]) == original
+
+
+def test_retained_pvc_settings_must_match_before_reinstall(sandbox):
+    sandbox.install()
+    result = sandbox.run("component", "uninstall", "--keep-data")
+    assert result.returncode == 0, result.stderr
+    original = sandbox.state()
+    original["StorageClass//premium"] = {"apiVersion": "storage.k8s.io/v1", "kind": "StorageClass",
+                                        "metadata": {"name": "premium"}}
+    sandbox.write(original)
+    before = len(mutations(sandbox))
+    for options in (("--storage-size", "20Gi"), ("--storage-class", "premium"),
+                    ("--storage-class", "premium", "--storage-size", "20Gi")):
+        result = sandbox.run("component", "install", "--no-build", *options)
+        assert result.returncode != 0 and "retained Postgres PVC" in result.stderr
+        assert sandbox.state() == original
+        assert len(mutations(sandbox)) == before
+    sandbox.install()
+    assert sandbox.state()["PersistentVolumeClaim/data-governance/data-data-governance-postgres-0"] == original["PersistentVolumeClaim/data-governance/data-data-governance-postgres-0"]
+
+
+def test_retained_install_uses_an_operator_expanded_pvc_without_claiming_to_expand_it(sandbox):
+    sandbox.install()
+    assert sandbox.run("component", "uninstall", "--keep-data").returncode == 0
+    state = sandbox.state()
+    state["PersistentVolumeClaim/data-governance/data-data-governance-postgres-0"]["spec"]["resources"]["requests"]["storage"] = "20Gi"
+    sandbox.write(state)
+    sandbox.install("--storage-size", "20Gi")
+    assert record(sandbox)["settings"]["storage_size"] == "20Gi"
+
+
+def test_kubernetes_quantity_canonicalization_survives_reinstall_and_retention(sandbox):
+    sandbox.install("--storage-size", "10240Mi")
+    state = sandbox.state()
+    pvc = "PersistentVolumeClaim/data-governance/data-data-governance-postgres-0"
+    state[pvc]["spec"]["resources"]["requests"]["storage"] = "10Gi"
+    state["StatefulSet/data-governance/data-governance-postgres"]["spec"]["volumeClaimTemplates"][0]["spec"]["resources"]["requests"]["storage"] = "10Gi"
+    sandbox.write(state)
+    repeated = sandbox.run("component", "reinstall", "--no-build")
+    assert repeated.returncode == 0, repeated.stdout + repeated.stderr
+    assert record(sandbox)["settings"]["storage_size"] == "10240Mi"
+    assert sandbox.run("component", "uninstall", "--keep-data").returncode == 0
+    sandbox.install("--storage-size", "10Gi")
+    assert sandbox.state()[pvc] == state[pvc]
+    assert sandbox.state()["Secret/data-governance/data-governance-postgres"] == state["Secret/data-governance/data-governance-postgres"]
+
+
+def test_retained_status_checks_pvc_and_credentials_without_mutation(sandbox):
+    sandbox.install()
+    assert sandbox.run("component", "uninstall", "--keep-data").returncode == 0
+    original = sandbox.state()
+    assert sandbox.run("component", "status").returncode == 0
+    before = len(mutations(sandbox))
+    pvc_key = "PersistentVolumeClaim/data-governance/data-data-governance-postgres-0"
+    for missing in (pvc_key, "Secret/data-governance/data-governance-postgres", "Secret/data-governance/dg-verdict-secret"):
+        state = copy.deepcopy(original)
+        state.pop(missing)
+        sandbox.write(state)
+        result = sandbox.run("component", "status")
+        assert result.returncode != 0 and "PVC and credentials retained" not in result.stdout
+        assert len(mutations(sandbox)) == before
+        reinstall = sandbox.run("component", "install", "--no-build")
+        assert reinstall.returncode != 0 and "restore the missing resources" in reinstall.stderr
+        assert sandbox.state() == state
+        assert len(mutations(sandbox)) == before
+    state = copy.deepcopy(original)
+    state[pvc_key]["status"]["phase"] = "Pending"
+    sandbox.write(state)
+    assert sandbox.run("component", "status").returncode != 0
+    state = copy.deepcopy(original)
+    state["Secret/data-governance/dg-verdict-secret"]["data"]["secret"] = ""
+    sandbox.write(state)
+    assert sandbox.run("component", "status").returncode != 0
+    assert len(mutations(sandbox)) == before
+
+
 def test_status_reports_stopped_otlp_forward(sandbox, tmp_path):
     sandbox.install()
     state = json.loads(next((tmp_path / "forwards").glob("*.json")).read_text())
@@ -306,6 +457,11 @@ def test_kind_individual_imports_verify_every_node_identity(sandbox, tmp_path):
     assert len(refs) == len(set(refs)) == 6
     assert "docker.io/openpolicyagent/opa:1.19.0" in refs
     assert "docker.io/library/postgres:16-alpine" in refs
+    for obj in sandbox.state().values():
+        if obj["kind"] in {"Deployment", "StatefulSet"}:
+            pod = obj["spec"]["template"]["spec"]
+            assert all(c["imagePullPolicy"] == "IfNotPresent"
+                       for c in pod.get("containers", []) + pod.get("initContainers", []))
 
 
 @pytest.mark.parametrize("overrides,options", [

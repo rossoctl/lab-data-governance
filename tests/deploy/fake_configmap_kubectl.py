@@ -82,6 +82,9 @@ sys.stdout.write("map[" + inner + "]")
 PY
     exit 0
   fi
+  if [[ "$*" == *"--ignore-not-found"* ]]; then
+    exit 0
+  fi
   printf '%s\n' "Error from server (NotFound): configmaps \"${cmname}\" not found" >&2
   exit 1
 fi

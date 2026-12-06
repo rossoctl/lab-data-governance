@@ -12,7 +12,8 @@ ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "deploy" / "build-and-load.sh"
 
 
-def run_with_fake_images(tmp_path: Path, *, cached: bool, has_verdict: bool = True) -> tuple[subprocess.CompletedProcess[str], list[str]]:
+def run_with_fake_images(tmp_path: Path, *, cached: bool, has_verdict: bool = True,
+                         image_overrides: dict[str, str] | None = None) -> tuple[subprocess.CompletedProcess[str], list[str]]:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     log = tmp_path / "commands.log"
@@ -61,7 +62,7 @@ exit 0
         "CONTAINER_TOOL": "podman",
         "KIND_CLUSTER": "rossoctl",
         "DG_INSTALLER_PYTHON": sys.executable,
-    }
+    } | (image_overrides or {})
     result = subprocess.run(
         ["bash", str(SCRIPT), "--reuse-classification"],
         cwd=ROOT,
@@ -105,3 +106,16 @@ def test_reuse_classification_fails_before_build_when_cache_is_missing(tmp_path:
     assert result.returncode != 0
     assert "classification" in result.stderr.lower()
     assert not any(call.startswith("podman build ") for call in calls)
+
+
+def test_builder_and_imports_use_the_same_single_component_image_names(tmp_path: Path) -> None:
+    result, calls = run_with_fake_images(tmp_path, cached=True, image_overrides={
+        "DG_RECEIVER_IMAGE": "receiver:latest", "DG_UI_IMAGE": "ui:latest",
+        "DG_CLASSIFICATION_IMAGE": "classification:latest",
+    })
+    assert result.returncode == 0, result.stderr
+    assert "podman tag receiver:latest docker.io/library/receiver:latest" in calls
+    assert "podman tag receiver:latest docker.io/library/ui:latest" in calls
+    for role in ("receiver", "ui", "classification"):
+        assert any(f"kind load docker-image docker.io/library/{role}:latest --name rossoctl" in call
+                   for call in calls)

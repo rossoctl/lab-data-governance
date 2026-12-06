@@ -145,7 +145,7 @@ class Access:
         if self.forward_ui:
             host = f"[{self.args.bind_address}]" if ":" in self.args.bind_address else self.args.bind_address
         else:
-            host = self.args.ui_hostname or ("dg.localtest.me" if self.args.namespace == "data-governance" else f"{self.args.namespace}.localtest.me")
+            host = self.args.ui_hostname
         self.ui_url = f"http://{host}:{self.args.ui_port}/"
         # Do not let host proxy variables intercept loopback UI verification.
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -160,7 +160,7 @@ class Access:
         host = self.args.bind_address
         if ":" in host:
             host = f"[{host}]"
-        ui_host = host if self.forward_ui else self.args.ui_hostname or ("dg.localtest.me" if self.args.namespace == "data-governance" else f"{self.args.namespace}.localtest.me")
+        ui_host = host if self.forward_ui else self.args.ui_hostname
         print(f"UI: http://{ui_host}:{self.args.ui_port}/")
         if not self.args.for_rossoctl:
             print(f"OTLP gRPC: {host}:{self.args.otlp_grpc_port}")

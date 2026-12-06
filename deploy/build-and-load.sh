@@ -48,6 +48,11 @@ UI_IMAGE="${DG_UI_IMAGE:-${IMAGE_REPO}/ui:${IMAGE_TAG}}"
 # is built from its own Containerfile.classification with the weights baked in.
 CLASSIFICATION_IMAGE="${DG_CLASSIFICATION_IMAGE:-${IMAGE_REPO}/classification:${IMAGE_TAG}}"
 
+# Resolve the repo root from this script's location so the build context is
+# stable regardless of caller cwd.
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd -- "${SCRIPT_DIR}/.." && pwd)"
+
 # When containerd (the runtime under Kind) resolves a bare image reference
 # like ``data-governance/receiver:latest``, it expands it to
 # ``docker.io/data-governance/receiver:latest``. Some `kind load`
@@ -56,39 +61,16 @@ CLASSIFICATION_IMAGE="${DG_CLASSIFICATION_IMAGE:-${IMAGE_REPO}/classification:${
 # docker.io and fails with ErrImagePull. Loading both names below
 # ensures the bare reference in the manifests resolves regardless of
 # how the local toolchain ended up storing the image.
-canonical_image() {
-    local first="${1%%/*}"
-    case "$first" in *.*|*:*|localhost) printf '%s' "$1" ;;
-        *) printf 'docker.io/%s' "$1" ;;
-    esac
-}
-RECEIVER_DOCKERIO="$(canonical_image "${RECEIVER_IMAGE}")"
-UI_DOCKERIO="$(canonical_image "${UI_IMAGE}")"
-CLASSIFICATION_DOCKERIO="$(canonical_image "${CLASSIFICATION_IMAGE}")"
+# Builder aliases and node imports use the same normalization, including
+# single-component names such as receiver:latest -> docker.io/library/receiver.
+canonical_images="$(bash "${SCRIPT_DIR}/installer-python.sh" "${SCRIPT_DIR}/image_delivery.py" \
+    "${RECEIVER_IMAGE}" "${UI_IMAGE}" "${CLASSIFICATION_IMAGE}")"
+read -r RECEIVER_DOCKERIO UI_DOCKERIO CLASSIFICATION_DOCKERIO <<< "${canonical_images}"
 
-# Resolve the repo root from this script's location so the build context is
-# stable regardless of caller cwd.
-SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd -- "${SCRIPT_DIR}/.." && pwd)"
-
-# Pick a container tool: explicit override wins, then docker, then podman.
-# Both the upstream Kagenti `kind` cluster and this repo are tested against
-# both runtimes; on this dev machine `docker` is a podman shim.
-if [[ -n "${CONTAINER_TOOL:-}" ]]; then
-    : # caller-provided
-elif command -v docker >/dev/null 2>&1; then
-    CONTAINER_TOOL=docker
-elif command -v podman >/dev/null 2>&1; then
-    CONTAINER_TOOL=podman
-else
-    echo "error: no container tool found; install docker or podman" >&2
-    exit 1
-fi
-
-# Detect Docker compatibility shims so build and kind target the same runtime.
-if "${CONTAINER_TOOL}" --version 2>/dev/null | grep -qi podman; then
-    CONTAINER_TOOL=podman
-fi
+# Resolve explicit overrides, defaults and Docker/Podman shims identically to
+# cluster creation and image delivery, including an absolute runtime path.
+CONTAINER_TOOL="$(bash "${SCRIPT_DIR}/installer-python.sh" "${SCRIPT_DIR}/image_delivery.py" \
+    --container-tool "${CONTAINER_TOOL:-}")"
 case "${DG_IMAGE_DELIVERY}" in
     kind)
         delivery_args=()

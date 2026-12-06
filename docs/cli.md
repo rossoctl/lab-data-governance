@@ -49,6 +49,11 @@ unowned resources carrying `app.kubernetes.io/part-of=data-governance`, plus kno
 legacy PVC/credential/policy resources tied to the DG Postgres installation, can
 be adopted. Existing Postgres and verdict credentials are preserved.
 
+To change a recorded shared collector or Gateway target, first uninstall with
+`--for-rossoctl --keep-data` using the original targets. Then reinstall with the
+new target options. This removes the old tee and route before replacing their
+ownership record.
+
 Install provisions the standalone OTLP collector, canonically compiled OPA policy
 and matching catalog, generated credentials, storage and every shipped DG
 workload. Postgres/PVC readiness precedes the receiver's migration init gate;
@@ -73,6 +78,9 @@ and policy/collector resources, while retaining the PVC, credentials and a
 retained-data record; install restores the stack against the same data. It never
 removes a shared collector or Gateway. See
 [ADR-0036](adr/0036-standalone-component-ownership.md).
+Retained status and reinstall check the saved PVC and credentials. Restore any
+missing resources before reinstalling; the installer will not silently replace
+retained data with a new empty database.
 
 ## Cluster and image configuration
 
@@ -114,6 +122,9 @@ prebuilt images use `--no-build --image-repo registry.example/team/dg --image-ta
 <version>`; to build and push use `--push --image-repo registry.example/team/dg`.
 Registry-qualified image names keep their registry prefix. A build on non-kind
 without `--push` fails with guidance rather than loading an unrelated kind cluster.
+Registry delivery uses `imagePullPolicy: Always`, so reinstalling a republished
+tag refreshes application and migration images. Verified kind imports keep
+`IfNotPresent` to use the exact images loaded into the selected nodes.
 
 | Option | Default | Purpose |
 | --- | --- | --- |
@@ -126,6 +137,8 @@ without `--push` fails with guidance rather than loading an unrelated kind clust
 
 See [deployment examples](../deploy/k8s/README.md) for a configuration file.
 PVC expansion, backups and production storage operations remain operator tasks.
+Equivalent quantities such as `10240Mi` and `10Gi` are compared by capacity on
+reinstall, including after retained-data teardown.
 Build/runtime, registry, PVC, migrations, collector and policy failures exit
 nonzero and provide diagnostics; they do not produce an install-success message.
 
@@ -195,6 +208,14 @@ instrumentation below remains exclusive to admitted Rossoctl workloads.
 ./deploy/dg.sh namespace <ns> instrument
 ./deploy/dg.sh namespace <ns> instrument <entity>
 ```
+
+For recorded installations, activation and status use the selected component
+namespace's shared collector settings. `--context kind-<name>` also selects the
+shim import cluster; conflicting `KIND_CLUSTER` / `KIND_CLUSTER_NAME` values fail
+before a build or workload mutation. Non-kind targets need an already attested
+published application shim. An absent installation record keeps the legacy
+environment-based collector/cluster configuration. A standalone or unready
+component cannot activate Rossoctl instrumentation.
 
 The optional entity is selected by `app.kubernetes.io/name`. Without it,
 instrumentation selects every agent/tool with a trusted
