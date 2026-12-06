@@ -20,52 +20,42 @@ Every call to a remote MCP server is the same request, for example `POST api.git
 ## How it fits together
 
 ```
-agent ─▶ DAM gateway ─▶ DAM ext_authz (owner's rules, holds)
-                     ─▶ MCP policy enforcement point (PEP) ──▶ Sentry's MCP policy service (PDP)
-                     ─▶ credential injection ─▶ api.githubcopilot.com      ├─ aiac: OPA, decisions from the description
-                                                                           └─ dg: lineage span ─▶ dg verdict
+agent ─▶ DAM gateway ─▶ DAM ext_authz gate ─┬─ DAM's policy: tool rules, company role rules (filled in by aiac)
+                                            ├─ Sentry's data check ─▶ lineage span ─▶ dg verdict
+                                            └─ holds, egress rules
+                     ─▶ credential injection ─▶ api.githubcopilot.com
 ```
 
-### DAM side (branch `sentry-dam` of DAM, local only)
+### DAM side (branch `dam_integration` of DAM, local only)
 
-- **The switch.** The experimental per-agent setting `mcpPolicyEnforcement`, shown under the agent's **Network access** with the name the install gives it (Helm `controller.mcpPolicy.name`, here "Sentry").
-  It shows only to an owner who turned on the `mcp-policy-enforcement` experimental feature.
-- **What the PEP does.** The agent's gateway adds a second ext_authz in Envoy HTTP mode, on every credentialed, non-model chain, after DAM's own check and before the credential is injected.
-  It sends the whole body as `POST /check/<agent id><path>`; the controller sets the agent id, which the agent cannot change.
-  A 2xx response allows the request; any other status denies it, and the agent receives the reason.
-- **Whom the agent acts for.** DAM's chat relay already stamps the signed-in person on every prompt.
-  It also records, per agent, the people whose turns are open (a prompt opens a turn, a steer joins it, the prompt's answer closes it).
-  Sentry reads that list at `GET /internal/mcp-policy/agents/<id>/acting-for`, with a token (Helm `controller.mcpPolicy.serviceTokenSecret`).
-  A call is allowed only when every person on the list may make it, so the agent cannot gain anyone's permissions.
-- **The company security policy.** A card on the Operator page, stored with a version; Sentry reads it at `GET /internal/mcp-policy/company-policy`.
+- **The switch.** A per-agent **Sentry** switch in the agent's General settings (Helm `apiServer.sentry`).
+- **The decision.** DAM's gate decides every MCP tool call of the agent in its own policy, from the tool rules Sentry wrote from the description and the company rules about who may do what, for the people of the Session that made the call.
+- **The data check.** Once DAM's policy allows a call, or before it asks someone to approve it, the gate asks Sentry's data check about the data the call carries (Helm `apiServer.sentry.dataCheck`), and refuses the call on a deny, or when no verdict comes in time.
+- **The company security policy.** A card on the Operator page; Sentry reads each version from DAM's in-cluster Sentry API.
 - **The people.** Keycloak realm roles `developer` and `tester` (Helm `keycloak.extraRealmRoles`), and the users `alice` (Alice Mayer, developer) and `bob` (Bob Segal, tester); `dev` is the operator.
 
-### Sentry's MCP policy service (this directory)
+### Sentry (this directory)
 
-One pod in namespace `sentry-dam`, three containers:
+One pod in namespace `sentry-dam`, two containers:
 
-- **`server`** (`policy-service/`) is the PDP.
-  - It reads each JSON-RPC message strictly; an unreadable body to an MCP host is denied.
-  - For each `tools/call` it derives the call's operations (`operations.py`, from the shape of the arguments only), reads whom the agent acts for from DAM, and asks OPA.
-  - When OPA allows and the company policy has data rules, data governance judges the data (`dg_check.py`): it emits the lineage request span and polls dg's verdict, and only the dg rules the company policy maps onto can deny.
-- **`opa`** evaluates `opa/mcp.rego`: the agent's standing, its description's decision for each operation, then the company policy's role rules.
+- **`server`** (`policy-service/`) is Sentry's data check.
+  - `POST /v1/data-check`, with the data check token DAM's gate presents: `{agent: {id, name}, connection: {id, name}, host, tool, operations, people, arguments}`.
+    It answers `{"verdict": "allow"}`, `{"verdict": "deny", "policy": [sentence, ...], "carries": "<what data, in plain words>"}` or `{"verdict": "undecided"}`.
+  - It emits the lineage request span with the call's arguments to dg's receiver and waits for dg's verdict (`dg_check.py`); only the dg rules the company policy maps onto can deny.
+  - `PUT /v1/data-rules` and `GET /v1/data-rules`, with the data rules token only the onboarder holds: the company policy's data rules (`{version, rules: [{text, dg_rules}]}`), held in memory.
+    Before they are written every check is undecided, and a company policy with no data rule refuses nothing.
 - **`onboarder`** is aiac's `demo/dam/controller.py`, in the aiac repository.
-  - For every enforcing agent, it decides each operation from the agent's description and the organisation policy (`demo/dam/policy.md`), with aiac's Policy Rules Builder.
-  - It splits each new version of the company policy once, with one LLM pass (`demo/dam/company_policy.py`), into role rules on operations and agents, and data rules mapped onto dg's catalogue (DG-001, ...); a sentence neither kind expresses is kept as unmatched.
-  - It reads the holders of the role rules' roles from Keycloak (client `sentry-policy`) on every loop, so a change of who holds a role needs no LLM.
-  - While an agent or the company policy is being decided, calls are denied.
+  - For every agent with Sentry on, it decides each tool and operation from the agent's description and writes them to DAM as tool rules.
+  - It splits each new version of the company policy once, with one LLM pass (`demo/dam/company_policy.py`), into role rules, which it writes to DAM, and data rules mapped onto dg's catalogue (DG-001, ...), which it writes to the data check, again whenever the data check does not hold them.
 
 Every reason names the agent's description or the company policy, never a mechanism:
 
 ```
-Denied by policy: github-mcp.issue_write.close for agent issue-workbench is denied: the policy prohibits it,
-agent specifically states that it never closes issues.
-
-Denied by policy: github-mcp.issue_write.close for agent qa-signoff, asked by alice, is denied: the company
-security policy states "The QA sign-off agent is used by testers only."
+... because the company security policy says: "Personal data and restricted data must not be sent to an
+untrusted external destination." and this call carries personal contact details
 ```
 
-Everything fails closed: DAM, OPA, Keycloak or data governance unreachable is a deny.
+Everything fails closed: the data check or data governance unreachable, or no verdict in time, refuses the call.
 
 ## The story
 
@@ -82,7 +72,7 @@ Three acts, the same requests each time: Sentry off; Sentry on with an empty com
 
 ## Deploy on a local DAM install
 
-1. **DAM with the PEP.** In the DAM checkout on branch `sentry-dam`, run:
+1. **DAM with Sentry.** In the DAM checkout on branch `dam_integration`, run:
 
    ```sh
    mise run cluster:install -- --helm-values ~/development/sentry/lab-data-governance/demos/dam/dam-values.yaml
@@ -107,8 +97,8 @@ Three acts, the same requests each time: Sentry off; Sentry on with an empty com
    (cd ~/development/dam && mise run cluster:import -- /tmp/a.tar)
    ```
 
-4. **The policy service.** Run `demos/dam/deploy.sh`.
-   It copies dg's verdict secret and the LiteLLM key, makes the service token (restarting DAM's api-server once) and the Keycloak client `sentry-policy`, never printing any of them, and seeds `mcp-policy-data`.
+4. **Sentry.** Run `demos/dam/deploy.sh`.
+   It copies dg's verdict secret and the LiteLLM key, makes the tokens (restarting DAM's api-server once) and the Keycloak client `sentry-policy`, never printing any of them, and makes an empty `mcp-policy-data`.
 
 5. **In DAM**, set up the connection and the agent:
    - **The connection.** Add an MCP server, `github-mcp`, for `https://api.githubcopilot.com/mcp/`.
@@ -125,26 +115,22 @@ Watch what happens:
 
 ```sh
 kubectl -n sentry-dam logs deploy/mcp-policy -c onboarder -f   # descriptions and the company policy
-kubectl -n sentry-dam logs deploy/mcp-policy -c server -f      # each decision
+kubectl -n sentry-dam logs deploy/mcp-policy -c server -f      # each data check
 ```
 
 ## Tests
 
 ```sh
-opa test demos/dam/opa                                   # the story's decisions, as a table
-~/development/sentry/aiac/.venv/bin/pytest demos/dam/tests -c /dev/null --rootdir demos/dam   # the PDP over HTTP, real OPA
+~/development/sentry/aiac/.venv/bin/pytest demos/dam/tests -c /dev/null --rootdir demos/dam   # the data check over HTTP, dg faked
 ```
 
 ## Files
 
 | file | what |
 |---|---|
-| `policy-service/server.py` | the PDP: strict JSON-RPC, whom the agent acts for, OPA, then data governance |
-| `policy-service/operations.py` | a call's operations, from the shape of its arguments |
-| `policy-service/dg_check.py` | data governance: lineage request span (protobuf), verdict poll, refusal wording |
-| `opa/mcp.rego`, `opa/mcp_test.rego` | the decision: description, then the company policy's role rules; its table tests |
-| `opa/build_data.py`, `decisions/` | the seed of `mcp-policy-data` |
-| `tests/` | the PDP through its HTTP interface |
+| `policy-service/server.py` | the data check: its endpoints, the data rules held, the verdict |
+| `policy-service/dg_check.py` | data governance: lineage request span (protobuf), verdict poll, what the data is in words |
+| `tests/` | the data check through its HTTP interface |
 | `k8s/policy-service.yaml` | the pod, RBAC and Service |
-| `deploy.sh`, `deploy-dg.sh` | deploy the policy service, deploy dg |
-| `dam-values.yaml` | DAM Helm values: where the PDP is, its name, its token, the roles and the people |
+| `deploy.sh`, `deploy-dg.sh` | deploy Sentry, deploy dg |
+| `dam-values.yaml` | DAM Helm values: Sentry's switch, its tokens, the data check's address, the roles and the people |

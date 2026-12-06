@@ -1,20 +1,19 @@
-# Sentry's MCP policy service (the PDP) for DAM's experimental MCP policy
-# enforcement. A call goes through only if the agent's description and the
-# company security policy (written in DAM) both allow it. One pod, three
-# containers:
-# - server: server.py, operations.py and dg_check.py (from a ConfigMap, stock
-#   python image). For each MCP tool call it reads whom the agent acts for
-#   from DAM, asks OPA, and, when the company policy has data rules, asks data
-#   governance's verdict service (namespace data-governance) about the data.
-# - opa: evaluates opa/mcp.rego; it holds no data of its own.
+# Sentry on DAM, in namespace sentry-dam. DAM decides who may make which tool
+# call in its own policy; Sentry fills in its rules and checks the data. One
+# pod, two containers:
+# - server: Sentry's data check (server.py and dg_check.py, from a ConfigMap,
+#   stock python image). DAM's egress gate asks it about the data of every tool
+#   call of an agent with Sentry on that DAM's policy allowed or asks about; it
+#   emits the lineage request span to data governance's receiver (namespace
+#   data-governance), waits for the verdict, and refuses only on the data rules
+#   the company security policy maps onto. It holds those data rules in memory.
 # - onboarder: aiac's demo/dam/controller.py on the aiac image. It decides each
-#   enforcing agent's operations from its description, splits the company
-#   policy into role rules and data rules, reads the roles' holders from
-#   Keycloak, writes all of it into OPA and keeps it in ConfigMap
-#   mcp-policy-data.
-# deploy.sh creates the ConfigMaps and the Secrets. Outside the mesh: an
-# agent gateway reaches it through the `controller.gatewayEgress.peers` entry
-# in dam-values.yaml.
+#   Sentry agent's tool rules from its description and writes them to DAM, splits
+#   the company security policy into role rules, which it writes to DAM, and data
+#   rules, which it writes to the data check on the pod's loopback. It keeps its
+#   state in ConfigMap mcp-policy-data.
+# deploy.sh creates the ConfigMaps and the Secrets. DAM's api-server reaches the
+# data check at mcp-policy.sentry-dam.svc:9191 (dam-values.yaml).
 apiVersion: v1
 kind: Namespace
 metadata:
@@ -48,19 +47,20 @@ spec:
           env:
             - name: PORT
               value: "9191"
-            - name: OPA_URL
-              value: "http://127.0.0.1:8181"
             - name: DG_VERDICT_SECRET
               valueFrom: {secretKeyRef: {name: dg-verdict-secret, key: secret}}
-            - name: DAM_API_URL
-              value: "http://platform-apiserver.default.svc:4000"
-            - name: MCP_POLICY_SERVICE_TOKEN
-              valueFrom: {secretKeyRef: {name: mcp-policy-service-token, key: token}}
+            # The bearer DAM's gate presents.
+            - name: DATA_CHECK_TOKEN
+              valueFrom: {secretKeyRef: {name: sentry-data-check-token, key: token}}
+            # The bearer the onboarder presents to write the data rules.
+            - name: DATA_RULES_TOKEN
+              valueFrom: {secretKeyRef: {name: sentry-data-rules-token, key: token}}
           ports:
             - name: http
               containerPort: 9191
           readinessProbe:
-            tcpSocket:
+            httpGet:
+              path: /healthz
               port: 9191
             periodSeconds: 5
           resources:
@@ -72,27 +72,6 @@ spec:
           volumeMounts:
             - name: app
               mountPath: /app
-        - name: opa
-          image: mirror.gcr.io/openpolicyagent/opa:1.20.2-static
-          args:
-            - run
-            - --server
-            - --addr=127.0.0.1:8181
-            - --watch
-            - /policy/mcp.rego
-          readinessProbe:
-            exec:
-              command: ["/opa", "eval", "--fail", "--data", "/policy/mcp.rego", "data.dam.mcp"]
-            periodSeconds: 10
-          resources:
-            requests:
-              cpu: 20m
-              memory: 64Mi
-            limits:
-              memory: 256Mi
-          volumeMounts:
-            - name: policy
-              mountPath: /policy
         - name: onboarder
           image: localhost/aiac-agent:local
           imagePullPolicy: Never
@@ -106,8 +85,10 @@ spec:
               value: sentry-dam
             - name: DATA_CONFIGMAP
               value: mcp-policy-data
-            - name: OPA_URL
-              value: "http://127.0.0.1:8181"
+            - name: DATA_CHECK_URL
+              value: "http://127.0.0.1:9191"
+            - name: DATA_RULES_TOKEN
+              valueFrom: {secretKeyRef: {name: sentry-data-rules-token, key: token}}
             - name: TOOLS_FILE
               value: /dam/github-mcp-tools.json
             - name: AIAC_POLICY_FILE
@@ -123,9 +104,9 @@ spec:
             - name: LLM_API_KEY
               valueFrom: {secretKeyRef: {name: aiac-dam-llm, key: LLM_API_KEY}}
             - name: DAM_API_URL
-              value: "http://platform-apiserver.default.svc:4000"
-            - name: MCP_POLICY_SERVICE_TOKEN
-              valueFrom: {secretKeyRef: {name: mcp-policy-service-token, key: token}}
+              value: "http://platform-apiserver.default.svc:4003"
+            - name: SENTRY_SERVICE_TOKEN
+              valueFrom: {secretKeyRef: {name: sentry-service-token, key: token}}
             - name: DG_RULES_FILE
               value: /dg/rules_source.json
             - name: KEYCLOAK_URL
@@ -151,9 +132,6 @@ spec:
         - name: app
           configMap:
             name: mcp-policy-server
-        - name: policy
-          configMap:
-            name: mcp-policy-rego
         - name: onboarder
           configMap:
             name: aiac-dam-onboarder

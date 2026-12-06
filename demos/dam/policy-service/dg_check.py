@@ -2,7 +2,7 @@
 
 Sentry has two components, aiac (automated access control: which tools an agent
 may use) and dg (data governance: which data may go where). This module is dg's
-side of Sentry's MCP policy service, which plays the two parts the Cortex
+side of Sentry's data check, which plays the two parts the Cortex
 sidecar plays for dg:
 the ``lineage-telemetry`` producer, emitting the lineage wire contract's request
 span (v1.8.1) with the tool call's arguments, and the dg gate, waiting for
@@ -32,6 +32,8 @@ WAIT_MS = min(int(os.environ.get("DG_WAIT_MS", "3000")), 3000)
 DENY_ON = {v.strip() for v in os.environ.get("DG_DENY_ON", "block").split(",") if v.strip()}
 # The agent's namespace as the lineage record names it (a DNS label).
 SELF_NAMESPACE = os.environ.get("DG_SELF_NAMESPACE", "dam")
+# How much longer than its own wait the verdict service may take to answer.
+VERDICT_GRACE_SECONDS = 3.0
 MAX_PAYLOAD_BYTES = int(os.environ.get("DG_MAX_PAYLOAD_BYTES", "4096"))
 
 # How a label reads in a refusal: what kind of data the arguments carry.
@@ -124,11 +126,15 @@ def export_request(spans: list[bytes]) -> bytes:
 SPAN_KIND_CLIENT = 3
 
 
-def request_span(trace_id: bytes, span_id: bytes, agent: str, host: str, method: str, path: str, body: bytes,
-                 tool: str, arguments: Any) -> bytes:
+# The MCP endpoint path the lineage record names: the gate asks about MCP tool calls only.
+MCP_PATH = "/mcp"
+
+
+def request_span(trace_id: bytes, span_id: bytes, agent: str, host: str, tool: str, arguments: Any) -> bytes:
     now = time.time_ns()
     value = json.dumps(arguments if arguments is not None else {}, separators=(",", ":"), ensure_ascii=False)
-    if len(value.encode()) > MAX_PAYLOAD_BYTES:
+    size = len(value.encode())
+    if size > MAX_PAYLOAD_BYTES:
         value = value.encode()[:MAX_PAYLOAD_BYTES].decode("utf-8", errors="ignore") + "…[truncated]"
     exchange = span_id.hex()
     attrs = {
@@ -140,10 +146,10 @@ def request_span(trace_id: bytes, span_id: bytes, agent: str, host: str, method:
         "lineage.protocol": "mcp",
         "lineage.peer.host": host,
         "lineage.parent.source": "none",
-        "http.method": method,
-        "url.path": path.split("?", 1)[0],
+        "http.method": "POST",
+        "url.path": MCP_PATH,
         "url.scheme": "https",
-        "http.request.body.size": len(body),
+        "http.request.body.size": size,
         "mcp.method": "tools/call",
         "mcp.tool": tool,
         "input.value": value,
@@ -179,7 +185,7 @@ def _post_spans(spans: list[bytes]) -> None:
 def _verdict(trace_hex: str, exchange_hex: str) -> dict[str, Any]:
     request = urllib.request.Request(f"{VERDICT_URL}/verdicts/{trace_hex}/{exchange_hex}?wait_ms={WAIT_MS}",
                                      headers={"authorization": f"Bearer {VERDICT_SECRET}"})
-    with urllib.request.urlopen(request, timeout=WAIT_MS / 1000 + 3) as response:
+    with urllib.request.urlopen(request, timeout=WAIT_MS / 1000 + VERDICT_GRACE_SECONDS) as response:
         return json.load(response)
 
 
@@ -197,49 +203,45 @@ def _labels_in_words(labels: list[str]) -> str:
     return _join(words) if words else "sensitive data"
 
 
-def judge(agent: str, connection: str, host: str, method: str, path: str, body: bytes,
-          message: dict[str, Any], policy: dict[str, str]) -> dict[str, Any]:
-    """dg's decision on one tools/call: {"allow": bool, "reason": str, "dg": {...}}.
+def judge(agent: str, connection: str, host: str, tool: str, arguments: Any,
+          policy: dict[str, str]) -> dict[str, Any]:
+    """dg's verdict on one tools/call, as the data check answers it:
+    ``{"verdict": "allow" | "deny" | "undecided", ...}``, with ``dg`` for the log.
 
     ``policy`` is the company security policy's data rules: each dg catalogue rule it maps onto,
     with the policy sentence it comes from. Only those rules decide: a verdict that blocks on
-    other rules alone allows, and the reason quotes the company's own sentence.
+    other rules alone allows. A deny carries the policy's sentences and, in plain words, what data
+    the arguments carry.
 
-    Fails closed: a span that cannot be sent, a verdict that does not come, or one Sentry's policy
-    service cannot read, is a deny. The reason names the policy and the data, never a component.
+    Fails closed: a span that cannot be sent, a verdict that does not come, or one that is not
+    decided, is undecided. The reason is for the log only.
     """
-    params = message.get("params") if isinstance(message.get("params"), dict) else {}
-    tool = str(params.get("name", ""))
-    subject = f"{connection}.{tool} for agent {agent}"
     trace_id, span_id = secrets.token_bytes(16), secrets.token_bytes(8)
-    key = {"trace_id": trace_id.hex(), "exchange_id": span_id.hex()}
+    key = {"trace_id": trace_id.hex(), "exchange_id": span_id.hex(), "connection": connection}
     try:
-        _post_spans([request_span(trace_id, span_id, agent, host, method, path, body, tool, params.get("arguments"))])
+        _post_spans([request_span(trace_id, span_id, agent, host, tool, arguments)])
         answer = _verdict(key["trace_id"], key["exchange_id"])
     except (OSError, ValueError) as err:
-        return {"allow": False, "dg": key,
-                "reason": f"{subject} is denied: the data governance check is unavailable ({type(err).__name__}), so nothing allows it"}
+        return {"verdict": "undecided", "dg": key, "reason": f"no exchange with the verdict ({type(err).__name__})"}
+    if not isinstance(answer, dict):
+        return {"verdict": "undecided", "dg": key, "reason": "the verdict is not readable"}
 
     state, verdict = answer.get("state"), answer.get("verdict")
     fired = [r for r in (answer.get("rules") or []) if r in policy]
     info = {**key, "state": state, "verdict": verdict, "rules": answer.get("rules"), "labels": answer.get("labels"),
             "enforced": fired}
     if state == "decided" and (verdict not in DENY_ON or not fired):
-        return {"allow": True, "dg": info, "reason": f"{subject}: the company security policy prohibits none of the data"}
+        return {"verdict": "allow", "dg": info}
 
+    if state == "decided":
+        out = {"verdict": "deny", "dg": info, "policy": list(dict.fromkeys(policy[r] for r in fired)),
+               "carries": _labels_in_words(answer.get("labels") or [])}
+    elif state == "unjudged":
+        out = {"verdict": "undecided", "dg": info, "reason": f"the request could not be read whole ({answer.get('reason')})"}
+    else:
+        out = {"verdict": "undecided", "dg": info, "reason": "no verdict in time"}
     try:
-        if state == "decided":
-            what = _labels_in_words(answer.get("labels") or [])
-            flagged = answer.get("redacted_payload")
-            sentences = list(dict.fromkeys(policy[r] for r in fired))
-            stated = " ".join(f'"{x}"' for x in sentences)
-            reason = (f"{subject} is denied: the company security policy states {stated}, "
-                      f"and the request carries {what}" + (f": {flagged}" if flagged else ""))
-        elif state == "unjudged":
-            reason = f"{subject} is denied: data governance could not read the whole request ({answer.get('reason')})"
-        else:
-            reason = f"{subject} is denied: data governance gave no verdict in time, so nothing allows it"
         _post_spans([denied_response_span(trace_id, span_id, agent, host, tool)])
     except (OSError, ValueError):
         pass
-    return {"allow": False, "dg": info, "reason": reason}
+    return out

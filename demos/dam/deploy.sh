@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Deploy (or update) the MCP policy service, its OPA and the aiac onboarder
-# into a local DAM cluster.
+# Deploy (or update) Sentry's data check and the aiac onboarder into a local
+# DAM cluster.
 #
 # Usage: demos/dam/deploy.sh [DAM checkout, default ~/development/dam] [aiac checkout, default ~/development/sentry/aiac]
 #
@@ -10,8 +10,8 @@
 # - The LLM Secret is made once, from the key of the DAM install's ibm-litellm
 #   connection; the key is copied, never printed. LLM_MODEL and LLM_BASE_URL
 #   may be overridden in the environment.
-# - The decisions ConfigMap is seeded from decisions/ only when it does not
-#   exist yet: after that, the onboarder owns it.
+# - The onboarder's state ConfigMap is made empty only when it does not exist
+#   yet: after that, the onboarder owns it.
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DAM="${1:-$HOME/development/dam}"
@@ -30,9 +30,7 @@ apply_cm() { # name, then --from-file arguments
 kc apply -f - < "$HERE/k8s/policy-service.yaml"
 
 apply_cm mcp-policy-server --from-file=server.py="$HERE/policy-service/server.py" \
-  --from-file=operations.py="$HERE/policy-service/operations.py" \
   --from-file=dg_check.py="$HERE/policy-service/dg_check.py"
-apply_cm mcp-policy-rego --from-file=mcp.rego="$HERE/opa/mcp.rego"
 apply_cm aiac-dam-onboarder \
   --from-file=controller.py="$AIAC/demo/dam/controller.py" \
   --from-file=onboard_dam_agent.py="$AIAC/demo/dam/onboard_dam_agent.py" \
@@ -41,26 +39,43 @@ apply_cm aiac-dam-onboarder \
   --from-file=policy.md="$AIAC/demo/dam/policy.md"
 
 if ! kc get configmap mcp-policy-data -n sentry-dam -o name | grep -q configmap; then
-  python3 -I "$HERE/opa/build_data.py" "$HERE/decisions" > "$TMP/data.json"
-  apply_cm mcp-policy-data --from-file=data.json="$TMP/data.json"
-  echo "seeded mcp-policy-data from decisions/"
+  apply_cm mcp-policy-data
+  echo "made an empty mcp-policy-data"
 fi
 
 # dg's rule catalogue, which the company policy's data rules are mapped onto.
 apply_cm dg-rules-source --from-file=rules_source.json="$HERE/../../data_governance/risk/rules/_policy_data/rules_source.json"
 
-# The token Sentry presents to DAM's in-cluster MCP policy API (whom an agent acts for, the
-# company security policy): one value, in DAM's release namespace and in sentry-dam. The
-# api-server reads it at start, so it restarts once when the token is new.
-if ! kc get secret mcp-policy-service-token -n default -o name | grep -q secret; then
+# The tokens, each made once and never printed:
+# - sentry-service-token: Sentry's onboarding presents it to DAM's in-cluster Sentry API.
+# - sentry-data-check-token: DAM's gate presents it to Sentry's data check.
+# Both live in DAM's release namespace and in sentry-dam; the api-server reads them at start,
+# so it restarts once when one is new.
+# - sentry-data-rules-token: the onboarder presents it to the data check to write the company
+#   policy's data rules; it lives in sentry-dam only, so DAM never holds it.
+new_token() { # name, namespaces...
+  local name=$1; shift
   openssl rand -hex 32 | tr -d '\n' > "$TMP/token"
-  for ns in default sentry-dam; do
-    kc create secret generic mcp-policy-service-token -n "$ns" --from-file=token="$TMP/token" --dry-run=client -o yaml > "$TMP/s.yaml"
+  for ns in "$@"; do
+    kc create secret generic "$name" -n "$ns" --from-file=token="$TMP/token" --dry-run=client -o yaml > "$TMP/s.yaml"
     kc apply -f - < "$TMP/s.yaml" >/dev/null
   done
+  echo "created $name ($*)"
+}
+restart=0
+for name in sentry-service-token sentry-data-check-token; do
+  if ! kc get secret "$name" -n default -o name | grep -q secret; then
+    new_token "$name" default sentry-dam
+    restart=1
+  fi
+done
+if ! kc get secret sentry-data-rules-token -n sentry-dam -o name | grep -q secret; then
+  new_token sentry-data-rules-token sentry-dam
+fi
+if [ "$restart" = 1 ]; then
   kc rollout restart deployment/platform-apiserver -n default >/dev/null
   kc rollout status deployment/platform-apiserver -n default --timeout=300s
-  echo "created mcp-policy-service-token (default, sentry-dam) and restarted the api-server"
+  echo "restarted the api-server for its new tokens"
 fi
 
 # Sentry's own Keycloak client, to read the realm's roles and who holds them (the company
@@ -109,7 +124,7 @@ if ! kc get secret aiac-dam-llm -n sentry-dam -o name | grep -q secret; then
   echo "created Secret aiac-dam-llm from ${src#secret/}"
 fi
 
-SHA="$(cat "$HERE/policy-service/"{server.py,operations.py,dg_check.py} "$HERE/opa/mcp.rego" "$AIAC/demo/dam/"{controller.py,onboard_dam_agent.py,company_policy.py,github-mcp-tools.json,policy.md} | shasum -a 256 | cut -c1-12)"
+SHA="$(cat "$HERE/policy-service/"{server.py,dg_check.py} "$AIAC/demo/dam/"{controller.py,onboard_dam_agent.py,company_policy.py,github-mcp-tools.json,policy.md} | shasum -a 256 | cut -c1-12)"
 kc patch deployment mcp-policy -n sentry-dam --type merge \
   -p "{\"spec\":{\"template\":{\"metadata\":{\"annotations\":{\"sentry-dam/server-sha\":\"$SHA\"}}}}}"
 kc rollout status deployment/mcp-policy -n sentry-dam --timeout=180s

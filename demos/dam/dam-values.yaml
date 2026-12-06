@@ -1,26 +1,23 @@
-# Extra Helm values for a local DAM install (branch sentry-dam) that uses the
-# MCP policy service in k8s/policy-service.yaml. Pass it to DAM's install:
+# Extra Helm values for a local DAM install (branch dam_integration) with
+# Sentry in k8s/policy-service.yaml. Pass it to DAM's install:
 #   mise run cluster:install -- --helm-values <path to this file>
-controller:
-  mcpPolicy:
-    host: mcp-policy.sentry-dam.svc.cluster.local
-    port: 9191
-    timeoutSeconds: 10
-    # What the agent's enforcement card calls the policy service.
+apiServer:
+  sentry:
+    # Shows each Agent's Sentry switch, under this name.
+    enabled: true
     name: Sentry
     description: >-
-      Decide every MCP tool call the agent makes from its own description and
-      the company security policy: which operations it may make, who may ask
-      for them, and which data may go where. Experimental.
-    # The Secret (release namespace) whose token Sentry presents to read whom
-    # an agent acts for and the company security policy; deploy.sh makes it.
-    serviceTokenSecret: mcp-policy-service-token
-  gatewayEgress:
-    peers:
-      - namespace: sentry-dam
-        podLabels:
-          app: mcp-policy
-        ports: [9191]
+      Fill in this agent's tool rules from its description, apply the company
+      security policy to every call, and check which data each call carries.
+    # The Secret (release namespace) whose token Sentry's onboarding presents
+    # to DAM's in-cluster Sentry API; deploy.sh makes it.
+    serviceTokenSecret: sentry-service-token
+    # Sentry's data check, which DAM's gate asks about the data of each call of
+    # an agent with Sentry on; deploy.sh makes the token Secret.
+    dataCheck:
+      url: http://mcp-policy.sentry-dam.svc.cluster.local:9191
+      tokenSecret: sentry-data-check-token
+      timeoutSeconds: 6
 # The people of the demo: Alice Mayer develops, Bob Segal tests. Their roles
 # are Keycloak realm roles, which the company security policy names.
 keycloak:
@@ -32,7 +29,3 @@ keycloak:
   extraTestUsers:
     - {username: alice, password: alice, firstName: Alice, lastName: Mayer, realmRoles: [developer]}
     - {username: bob, password: bob, firstName: Bob, lastName: Segal, realmRoles: [tester]}
-# Show the feature's switch in the Experimental features tab (the default),
-# so the demo can turn it on and off per user.
-features:
-  mcp-policy-enforcement: experimental

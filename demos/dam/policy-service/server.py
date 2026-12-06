@@ -1,272 +1,224 @@
-"""MCP policy service for DAM's experimental MCP policy enforcement.
+"""Sentry's data check for DAM: the bridge between DAM's egress gate and dg.
 
-DAM's agent gateway (an agent with ``mcpPolicyEnforcement``) sends every request on
-a credentialed, non-model chain here as Envoy HTTP ext_authz: the original
-method, ``/check/<agent id>`` + the original path, the original Host, and
-the whole body. The gateway's controller sets the agent id; the agent's own
-path only follows it, so the agent cannot name another agent.
-A 2xx answer allows the request; any other status denies it, and its status,
-body and ``x-mcp-policy-*`` headers reach the agent.
+DAM decides who may make which tool call itself, in its own policy. For an agent with Sentry on,
+once DAM's policy allows a call, or before it asks someone to approve it, DAM's gate asks this
+service about the data the call carries. The service applies the company security policy's data
+rules: it emits the lineage request span to dg's receiver and waits for dg's verdict
+(``dg_check.py``), and only the dg rules the company policy maps onto can refuse.
 
-Each MCP JSON-RPC message is logged as one JSON line (host, JSON-RPC method,
-tool name, argument keys, operations, the people the agent acts for; never
-argument values). Each tools/call is decided by OPA's ``data.dam.mcp.decision``
-on its operations (``operations.py``: ``issue_write`` as close, assign, edit,
-...) and the people the agent acts for, which DAM's relay records
-(``DAM_API_URL``, ``MCP_POLICY_SERVICE_TOKEN``). OPA holds what each agent's
-description grants and the company security policy's role rules; when the
-call is allowed and the company policy has data rules, data governance
-(``dg_check.py``) judges the data against those rules. A deny answers 403 with
-a JSON-RPC error that carries the reason, which names the agent's description
-or the company policy. Anything unreachable, or answering nothing, is a deny:
-the service fails closed.
+Endpoints, all JSON:
+
+- ``POST /v1/data-check`` (bearer ``DATA_CHECK_TOKEN``, which DAM's gate presents), with
+  ``{agent: {id, name}, connection: {id, name}, host, tool, operations, people, arguments}``.
+  Answers 200 with ``{"verdict": "allow"}``, ``{"verdict": "deny", "policy": [sentence, ...],
+  "carries": "<what data, in plain words>"}`` or ``{"verdict": "undecided", "reason": ...}``.
+- ``PUT /v1/data-rules`` (bearer ``DATA_RULES_TOKEN``, which Sentry's onboarding presents), with
+  ``{version, rules: [{text, dg_rules: [...]}]}``: the data rules of one company policy version,
+  held in memory. An older version than the one held is refused (409).
+- ``GET /v1/data-rules`` (the same bearer): the rules held, or 404 before the first write, so the
+  onboarding writes them again after a restart.
+- ``GET /healthz``: the service is up.
+
+Fails closed: before the data rules are known, every check is undecided, as is a check whose
+exchange with dg fails or gets no verdict in time. A company policy with no data rule refuses
+nothing, and the check then does not ask dg.
 
 Standard library only, so it runs from a ConfigMap on a stock python image.
 """
 
 from __future__ import annotations
 
+import hmac
 import json
 import logging
 import os
 import sys
 import threading
-import time
-import urllib.parse
-import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
 import dg_check
-from operations import operations_of
 
-LOG = logging.getLogger("mcp-policy")
+LOG = logging.getLogger("sentry-data-check")
 PORT = int(os.environ.get("PORT", "9191"))
-CHECK_PREFIX = "/check"
-OPA_URL = os.environ.get("OPA_URL", "").rstrip("/")
-DECISION_PATH = "/v1/data/dam/mcp/decision"
-
-# The hosts that speak MCP: a request to one of them must carry readable JSON-RPC or nothing.
-MCP_HOSTS = {h.strip().lower() for h in os.environ.get("MCP_HOSTS", "api.githubcopilot.com").split(",") if h.strip()}
-
-
-class Unreadable(ValueError):
-    """A body the policy cannot read the way the MCP server would: it is refused, never passed."""
+# The bearer DAM's gate presents. Never logged.
+DATA_CHECK_TOKEN = os.environ.get("DATA_CHECK_TOKEN", "")
+# The bearer Sentry's onboarding presents to write the data rules. Never logged.
+DATA_RULES_TOKEN = os.environ.get("DATA_RULES_TOKEN", "")
+MAX_QUESTION_BYTES = 4 * 1024 * 1024
+MAX_RULES = 200
 
 
-def _no_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    keys = [k for k, _ in pairs]
-    if len(keys) != len(set(keys)):
-        raise Unreadable("a JSON object repeats a key")
-    return dict(pairs)
+class DataRules:
+    """The company security policy's data rules, as the onboarding last wrote them: None until the
+    first write, then {version, rules}."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._held: dict[str, Any] | None = None
+
+    def get(self) -> dict[str, Any] | None:
+        with self._lock:
+            return self._held
+
+    def put(self, version: int, rules: list[dict[str, Any]]) -> bool:
+        with self._lock:
+            if self._held is not None and version < self._held["version"]:
+                return False
+            self._held = {"version": version, "rules": rules}
+            return True
+
+    def by_dg_rule(self) -> dict[str, str] | None:
+        """Each dg rule id the policy maps onto, with the sentence it comes from; None when unknown."""
+        held = self.get()
+        if held is None:
+            return None
+        out: dict[str, str] = {}
+        for rule in held["rules"]:
+            for dg_rule in rule["dg_rules"]:
+                out.setdefault(dg_rule, rule["text"])
+        return out
 
 
-def _no_constants(name: str) -> Any:
-    raise Unreadable(f"non-standard JSON constant {name}")
+RULES = DataRules()
 
 
-def _valid_message(m: Any) -> bool:
-    """A JSON-RPC 2.0 request, notification or response (a client answers server requests too)."""
-    if not isinstance(m, dict) or m.get("jsonrpc") != "2.0":
-        return False
-    if "method" in m:
-        return isinstance(m["method"], str) and ("params" not in m or isinstance(m["params"], (dict, list)))
-    return "id" in m and (("result" in m) != ("error" in m))
-
-
-def mcp_messages(body: bytes) -> list[dict[str, Any]]:
-    """The JSON-RPC messages in a body: one object, a batch, or none for an empty body.
-
-    Strict, so that the policy reads a body exactly as any MCP server would: strict UTF-8, one
-    standard JSON document, no repeated key in any object, and every element a well-formed
-    JSON-RPC 2.0 message. Anything else raises ``Unreadable``.
-    """
-    if not body.strip():
-        return []
-    try:
-        text = body.decode("utf-8", errors="strict")
-        doc = json.loads(text, object_pairs_hook=_no_duplicate_keys, parse_constant=_no_constants)
-    except UnicodeDecodeError as err:
-        raise Unreadable("the body is not UTF-8") from err
-    except json.JSONDecodeError as err:
-        raise Unreadable(f"the body is not one JSON document ({err.msg})") from err
-    items = doc if isinstance(doc, list) else [doc]
-    if not items or not all(_valid_message(m) for m in items):
-        raise Unreadable("the body is not JSON-RPC 2.0")
-    return items
-
-
-def describe(message: dict[str, Any]) -> dict[str, Any]:
-    """What the policy decides on, without logging argument values."""
-    params = message.get("params") if isinstance(message.get("params"), dict) else {}
-    out: dict[str, Any] = {"rpc": message.get("method"), "id": message.get("id")}
-    if message.get("method") == "tools/call":
-        out["tool"] = params.get("name")
-        args = params.get("arguments")
-        out["arg_keys"] = sorted(args) if isinstance(args, dict) else []
-        out["operations"] = operations_of(str(params.get("name", "")), args)
-    return out
-
-
-CONNECTIONS = {"api.githubcopilot.com": "github-mcp"}
-DAM_API_URL = os.environ.get("DAM_API_URL", "").rstrip("/")
-DAM_API_TOKEN = os.environ.get("MCP_POLICY_SERVICE_TOKEN", "")
-ACTING_FOR_TTL_SECONDS = 1.0
-_acting_lock = threading.Lock()
-_acting_cache: dict[str, tuple[float, list[str]]] = {}
-
-
-def acting_for(agent_id: str) -> list[str] | None:
-    """The usernames of the people the agent acts for right now, from DAM's relay (cached for a
-    second); ``None`` when DAM cannot say, which the policy treats as nobody it can allow."""
-    with _acting_lock:
-        hit = _acting_cache.get(agent_id)
-        if hit and time.monotonic() - hit[0] < ACTING_FOR_TTL_SECONDS:
-            return hit[1]
-    if not DAM_API_URL:
+def valid_rules(doc: Any) -> tuple[int, list[dict[str, Any]]] | None:
+    """The write's version and rules, or None when it is not ``{version: int, rules: [{text, dg_rules}]}``."""
+    if not isinstance(doc, dict) or not isinstance(doc.get("version"), int) or isinstance(doc["version"], bool):
         return None
-    request = urllib.request.Request(
-        f"{DAM_API_URL}/internal/mcp-policy/agents/{urllib.parse.quote(agent_id)}/acting-for",
-        headers={"authorization": f"Bearer {DAM_API_TOKEN}", "accept": "application/json"},
-    )
-    try:
-        with urllib.request.urlopen(request, timeout=2) as response:
-            people = sorted({str(p["username"]) for p in json.load(response).get("people", [])})
-    except (OSError, ValueError, KeyError, TypeError):
+    rules = doc.get("rules")
+    if not isinstance(rules, list) or len(rules) > MAX_RULES:
         return None
-    with _acting_lock:
-        _acting_cache[agent_id] = (time.monotonic(), people)
-    return people
+    out = []
+    for rule in rules:
+        if not isinstance(rule, dict) or not isinstance(rule.get("text"), str) or not rule["text"].strip():
+            return None
+        ids = rule.get("dg_rules")
+        if not isinstance(ids, list) or not ids or not all(isinstance(i, str) and i for i in ids):
+            return None
+        out.append({"text": rule["text"], "dg_rules": sorted(set(ids))})
+    return doc["version"], out
 
 
-def agent_name(agent_id: str) -> str:
-    """The agent's name, as the onboarder publishes it for every enforcing agent; else its id."""
-    if not OPA_URL or not agent_id:
-        return agent_id
-    try:
-        url = f"{OPA_URL}/v1/data/dam/names/{urllib.parse.quote(agent_id)}"
-        with urllib.request.urlopen(url, timeout=2) as response:
-            return str(json.load(response).get("result") or agent_id)
-    except (OSError, ValueError):
-        return agent_id
+def valid_question(doc: Any) -> dict[str, Any] | None:
+    """The gate's question, or None when it lacks what the check needs."""
+    if not isinstance(doc, dict):
+        return None
+    agent, connection = doc.get("agent"), doc.get("connection")
+    if not isinstance(agent, dict) or not isinstance(agent.get("id"), str) or not isinstance(agent.get("name"), str):
+        return None
+    if not isinstance(connection, dict) or not isinstance(connection.get("name"), str):
+        return None
+    if not isinstance(doc.get("host"), str) or not isinstance(doc.get("tool"), str) or not doc["tool"]:
+        return None
+    if not isinstance(doc.get("operations", []), list):
+        return None
+    people = doc.get("people")
+    if people is not None and not isinstance(people, list):
+        return None
+    return doc
 
 
-def split_check_path(raw: str) -> tuple[str, str]:
-    """``/check/<agent id>/<original path>`` -> (agent id, original path). The gateway's controller
-    writes the agent id; the agent's own path only follows it, so it cannot name another agent."""
-    if not raw.startswith(CHECK_PREFIX + "/"):
-        return "", raw
-    agent, _, rest = raw[len(CHECK_PREFIX) + 1:].partition("/")
-    return agent, "/" + rest
+def check(question: dict[str, Any]) -> dict[str, Any]:
+    """The verdict for one tool call: the data rules held, then dg's verdict on its arguments."""
+    policy = RULES.by_dg_rule()
+    if policy is None:
+        return {"verdict": "undecided", "reason": "the company security policy's data rules are not known yet"}
+    if not policy:
+        return {"verdict": "allow"}
+    return dg_check.judge(question["agent"]["name"], question["connection"]["name"], question["host"],
+                          question["tool"], question.get("arguments"), policy)
 
 
-def opa_decision(agent: str, host: str, message: dict[str, Any], people: list[str] | None) -> dict[str, Any]:
-    """OPA's decision for one JSON-RPC message, on the call's operations and the people the agent
-    acts for; a failure is a deny. An allowed call names the company's data rules that apply
-    (``data_rules``: dg rule id -> the policy sentence)."""
-    params = message.get("params") if isinstance(message.get("params"), dict) else {}
-    tool = str(params.get("name", ""))
-    query = {"input": {"agent": agent, "host": host, "rpc": message.get("method"), "tool": tool,
-                       "operations": operations_of(tool, params.get("arguments")), "people": people}}
-    request = urllib.request.Request(
-        OPA_URL + DECISION_PATH,
-        data=json.dumps(query).encode(),
-        headers={"content-type": "application/json"},
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(request, timeout=3) as response:
-            result = json.load(response).get("result")
-    except (OSError, ValueError) as err:
-        return {"allow": False, "reason": f"policy decision point unavailable ({type(err).__name__}); denied"}
-    if not isinstance(result, dict) or "allow" not in result:
-        return {"allow": False, "reason": "policy decision point gave no decision; denied"}
-    return result
-
-
-def denial_body(message: dict[str, Any] | None, reason: str) -> bytes:  # noqa: D401
-    """A JSON-RPC error for the denied message, so the MCP client shows the reason."""
-    return json.dumps({
-        "jsonrpc": "2.0",
-        "id": (message or {}).get("id"),
-        "error": {"code": -32001, "message": f"Denied by policy: {reason}"},
-    }).encode()
+def _bearer_is(header: str | None, token: str) -> bool:
+    return bool(token) and hmac.compare_digest((header or "").encode(), f"Bearer {token}".encode())
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "mcp-policy/0.1"
+    server_version = "sentry-data-check/0.2"
 
-    def _check(self) -> None:
-        length = int(self.headers.get("content-length") or 0)
-        body = self.rfile.read(length) if length else b""
-        agent, path = split_check_path(self.path)
-        host = self.headers.get("host", "")
-        unreadable = ""
-        try:
-            messages = mcp_messages(body)
-        except Unreadable as err:
-            messages, unreadable = [], str(err)
-        if unreadable and host.split(":")[0].lower() not in MCP_HOSTS:
-            unreadable = ""  # not an MCP server: its bodies are not JSON-RPC, and the PEP has no say over them
-        denied: tuple[dict[str, Any], str] | None = None
-        reasons: list[str] = []
-        if unreadable:
-            denied = (None, f"the request to {host} is denied: the policy cannot read it ({unreadable}), so nothing allows it")
-            reasons.append(denied[1])
-        calls = [m for m in messages if m.get("method") == "tools/call"]
-        name = agent_name(agent) if calls else agent
-        people = acting_for(agent) if calls else []
-        connection = CONNECTIONS.get(host.split(":")[0].lower(), host)
-        checked: list[dict[str, Any]] = []
-        for message in [] if unreadable else calls:
-            verdict = opa_decision(agent, host, message, people) if OPA_URL else {
-                "allow": False, "reason": "the policy has no decision point, so nothing allows it"}
-            reasons.append(str(verdict.get("reason", "")))
-            checked.append({"check": "access", "allow": bool(verdict.get("allow"))})
-            if not verdict.get("allow"):
-                denied = (message, str(verdict.get("reason", "denied")))
-                break
-            data_rules = verdict.get("data_rules") if isinstance(verdict.get("data_rules"), dict) else {}
-            if data_rules:
-                verdict = dg_check.judge(name, connection, host, self.command, path, body, message, data_rules)
-                reasons.append(verdict["reason"])
-                checked.append({"check": "data", "allow": verdict["allow"], **verdict.get("dg", {})})
-                if not verdict["allow"]:
-                    denied = (message, verdict["reason"])
-                    break
-        record: dict[str, Any] = {
-            "decision": "deny" if denied else "allow",
-            "agent": agent,
-            "agent_name": name,
-            "people": people,
-            "checked": checked,
-            "method": self.command,
-            "host": host,
-            "path": path,
-            "connection": self.headers.get("x-platform-conn"),
-            "body_bytes": len(body),
-            "mcp": [describe(m) for m in messages],
-            "reasons": reasons,
-        }
-        LOG.info(json.dumps(record))
-        if denied:
-            payload = denial_body(*denied)
-            self.send_response(403)
-            self.send_header("content-type", "application/json")
-            self.send_header("x-mcp-policy-decision", "deny")
-            self.send_header("content-length", str(len(payload)))
-            self.end_headers()
-            self.wfile.write(payload)
-            return
-        self.send_response(200)
-        self.send_header("x-mcp-policy-decision", "allow")
-        self.send_header("content-length", "0")
+    def _answer(self, status: int, body: Any) -> None:
+        payload = json.dumps(body).encode()
+        self.send_response(status)
+        self.send_header("content-type", "application/json")
+        self.send_header("content-length", str(len(payload)))
         self.end_headers()
+        self.wfile.write(payload)
 
-    do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = do_HEAD = do_OPTIONS = _check
+    def _read_json(self) -> Any:
+        length = int(self.headers.get("content-length") or 0)
+        if length <= 0 or length > MAX_QUESTION_BYTES:
+            raise ValueError("no body, or one too large")
+        return json.loads(self.rfile.read(length).decode("utf-8"))
+
+    def do_GET(self) -> None:  # noqa: N802 - stdlib signature
+        if self.path == "/healthz":
+            self._answer(200, {"ok": True})
+        elif self.path == "/v1/data-rules":
+            if not _bearer_is(self.headers.get("authorization"), DATA_RULES_TOKEN):
+                self._answer(401, {"error": "unauthorized"})
+                return
+            held = RULES.get()
+            self._answer(200, held) if held is not None else self._answer(404, {"error": "no data rules yet"})
+        else:
+            self._answer(404, {"error": "not found"})
+
+    def do_PUT(self) -> None:  # noqa: N802 - stdlib signature
+        if self.path != "/v1/data-rules":
+            self._answer(404, {"error": "not found"})
+            return
+        if not _bearer_is(self.headers.get("authorization"), DATA_RULES_TOKEN):
+            self._answer(401, {"error": "unauthorized"})
+            return
+        try:
+            found = valid_rules(self._read_json())
+        except (ValueError, UnicodeDecodeError):
+            found = None
+        if found is None:
+            self._answer(400, {"error": "expected {version, rules: [{text, dg_rules}]}"})
+            return
+        version, rules = found
+        if not RULES.put(version, rules):
+            self._answer(409, {"error": "stale-version", "held": RULES.get()["version"]})
+            return
+        LOG.info(json.dumps({"event": "data-rules", "version": version, "rules": len(rules),
+                             "dg_rules": sorted({d for r in rules for d in r["dg_rules"]})}))
+        self._answer(200, {"version": version, "rules": len(rules)})
+
+    def do_POST(self) -> None:  # noqa: N802 - stdlib signature
+        if self.path != "/v1/data-check":
+            self._answer(404, {"error": "not found"})
+            return
+        if not _bearer_is(self.headers.get("authorization"), DATA_CHECK_TOKEN):
+            self._answer(401, {"error": "unauthorized"})
+            return
+        try:
+            question = valid_question(self._read_json())
+        except (ValueError, UnicodeDecodeError):
+            question = None
+        if question is None:
+            self._answer(400, {"error": "expected {agent, connection, host, tool, operations, people, arguments}"})
+            return
+        verdict = check(question)
+        answer = {k: v for k, v in verdict.items() if k in ("verdict", "policy", "carries", "reason")}
+        LOG.info(json.dumps({
+            "event": "data-check",
+            "verdict": answer["verdict"],
+            "agent": question["agent"]["id"],
+            "agent_name": question["agent"]["name"],
+            "connection": question["connection"].get("id"),
+            "host": question["host"],
+            "tool": question["tool"],
+            "operations": question.get("operations", []),
+            "people": [p.get("username") for p in question.get("people") or [] if isinstance(p, dict)],
+            "dg": verdict.get("dg", {}),
+            "reason": answer.get("reason"),
+        }))
+        self._answer(200, answer)
 
     def log_message(self, format: str, *args: Any) -> None:  # noqa: A002 - stdlib signature
-        return  # one JSON line per check is logged in _check
+        return  # one JSON line per check is logged in do_POST
 
 
 def main() -> None:
