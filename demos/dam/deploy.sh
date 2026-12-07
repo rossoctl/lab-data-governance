@@ -124,7 +124,7 @@ if ! kc get secret aiac-dam-llm -n sentry-dam -o name | grep -q secret; then
   echo "created Secret aiac-dam-llm from ${src#secret/}"
 fi
 
-SHA="$(cat "$HERE/policy-service/"{server.py,dg_check.py} "$AIAC/demo/dam/"{controller.py,onboard_dam_agent.py,policy.md} | shasum -a 256 | cut -c1-12)"
+SHA="$(cat "$HERE/policy-service/"{server.py,dg_check.py} "$AIAC/demo/dam/"{controller.py,onboard_dam_agent.py,policy.md} "$AIAC/src/aiac/agent/company_policy/"*.py "$AIAC/src/aiac/agent/policy_rules_builder/"*.py | shasum -a 256 | cut -c1-12)"
 kc patch deployment mcp-policy -n sentry-dam --type merge \
   -p "{\"spec\":{\"template\":{\"metadata\":{\"annotations\":{\"sentry-dam/server-sha\":\"$SHA\"}}}}}"
 kc rollout status deployment/mcp-policy -n sentry-dam --timeout=180s
