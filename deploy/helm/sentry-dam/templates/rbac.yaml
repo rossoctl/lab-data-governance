@@ -1,0 +1,65 @@
+{{- /* The onboarder reads DAM's Agent resources and keeps its state in one ConfigMap. */ -}}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ .Values.serviceAccount.name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "sentry-dam.labels" . | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: aiac-dam-agent-reader
+  namespace: {{ .Values.agents.namespace }}
+  labels:
+    {{- include "sentry-dam.labels" . | nindent 4 }}
+rules:
+  - apiGroups: ["agent-platform.ai"]
+    resources: ["agents"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: aiac-dam-agent-reader
+  namespace: {{ .Values.agents.namespace }}
+  labels:
+    {{- include "sentry-dam.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: aiac-dam-agent-reader
+subjects:
+  - kind: ServiceAccount
+    name: {{ .Values.serviceAccount.name }}
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: aiac-dam-decisions
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "sentry-dam.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: [{{ .Values.onboarder.stateConfigMap | quote }}]
+    verbs: ["get", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: aiac-dam-decisions
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "sentry-dam.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: aiac-dam-decisions
+subjects:
+  - kind: ServiceAccount
+    name: {{ .Values.serviceAccount.name }}
+    namespace: {{ .Release.Namespace }}

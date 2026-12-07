@@ -1,0 +1,37 @@
+{{- /*
+dg's own NetworkPolicies admit only its platform namespaces. These add, in
+dg's namespace, ingress from this release's pod alone to each dg target it
+calls: the receiver and the verdict service (the data check) and dg's API
+(the onboarder, for dg's rule catalogue). NetworkPolicies are additive, so
+dg's own manifests stay as they are.
+*/ -}}
+{{- if .Values.dg.networkPolicy.enabled }}
+{{- range .Values.dg.networkPolicy.targets }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ printf "%s-to-%s" $.Release.Namespace .name | trunc 63 | trimSuffix "-" }}
+  namespace: {{ $.Values.dg.namespace }}
+  labels:
+    {{- include "sentry-dam.labels" $ | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- toYaml .podLabels | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ $.Release.Namespace }}
+          podSelector:
+            matchLabels:
+              {{- include "sentry-dam.selectorLabels" $ | nindent 14 }}
+      ports:
+        {{- range .ports }}
+        - protocol: TCP
+          port: {{ . }}
+        {{- end }}
+{{- end }}
+{{- end }}

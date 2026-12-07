@@ -2,21 +2,24 @@
 # Deploy the enforcement path of Sentry's dg (data governance) component into a
 # local DAM cluster:
 # Postgres, the OTLP receiver, interactions (sidecar algorithm), classification,
-# leg-ready, OPA and the verdict service. The UI, alerts, data-lineage,
+# leg-ready, OPA, the verdict service and dg's API (data-governance-ui, whose
+# rule catalogue Sentry's company-policy split maps onto). Alerts, data-lineage,
 # label-lineage and the rossoctl HTTPRoute are left out; RISK_INHERITED_LABELS
 # stays off (level A: a verdict judges the request's own payload).
 #
 # Usage: demos/dam/deploy-dg.sh [DAM checkout, default ~/development/dam]
 #
-# Prerequisite: the images docker.io/data-governance/{receiver,classification}:latest
-# built from this checkout and imported into k3s (see README, "Sentry").
+# Prerequisite: the images docker.io/data-governance/{receiver,ui,classification}:latest
+# built from this checkout (ui is the receiver's image under a second tag) and
+# imported into k3s (see README, "dg").
 #
 # Changes against deploy/k8s/, all made here and not in the shipped manifests:
-# - an extra NetworkPolicy lets namespace sentry-dam (Sentry's MCP policy service)
-#   reach the receiver (4318) and the verdict service (8080);
 # - leg-ready's internal-destination patterns also name k3s's pod and Service
 #   ranges (10.42.0.0/16, 10.43.0.0/16) instead of only kind's;
 # - the verdict service runs one replica: each holds the classifier in memory.
+# The NetworkPolicies that let Sentry's pod reach the receiver, the verdict
+# service and the API come with Sentry's chart (deploy/helm/sentry-dam,
+# dg.networkPolicy), since they follow Sentry's namespace.
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$HERE/../.." && pwd)"
@@ -26,50 +29,9 @@ NS=data-governance
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
-for f in 00-namespace 10-postgres-secret 20-postgres 30-receiver 45-verdict 50-networkpolicy 70-interactions 80-classification 85-leg-ready 95-opa; do
+for f in 00-namespace 10-postgres-secret 20-postgres 30-receiver 40-ui 45-verdict 50-networkpolicy 70-interactions 80-classification 85-leg-ready 95-opa; do
   kubectl apply -f "$REPO/deploy/k8s/$f.yaml" >/dev/null && echo "applied $f"
 done
-
-cat > "$TMP/sentry-dam-ingress.yaml" <<'EOF'
-# The MCP policy service in namespace sentry-dam emits lineage spans to the
-# receiver and asks the verdict service, as a Sentry gate would.
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata:
-  name: sentry-dam-to-receiver
-  namespace: data-governance
-spec:
-  podSelector:
-    matchLabels:
-      app.kubernetes.io/name: data-governance-receiver
-  policyTypes: [Ingress]
-  ingress:
-    - from:
-        - namespaceSelector:
-            matchLabels:
-              kubernetes.io/metadata.name: sentry-dam
-      ports:
-        - {protocol: TCP, port: 4318}
----
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata:
-  name: sentry-dam-to-verdict
-  namespace: data-governance
-spec:
-  podSelector:
-    matchLabels:
-      app.kubernetes.io/name: data-governance-verdict
-  policyTypes: [Ingress]
-  ingress:
-    - from:
-        - namespaceSelector:
-            matchLabels:
-              kubernetes.io/metadata.name: sentry-dam
-      ports:
-        - {protocol: TCP, port: 8080}
-EOF
-kubectl apply -f "$TMP/sentry-dam-ingress.yaml" >/dev/null && echo "applied sentry-dam ingress policies"
 
 # k3s ranges are internal too (kind's are what the shipped manifest names).
 current="$(kubectl -n $NS get deploy data-governance-leg-ready -o jsonpath='{.spec.template.spec.containers[0].env[?(@.name=="RISK_INTERNAL_URL_WHITELIST_PATTERNS")].value}')"
@@ -100,6 +62,6 @@ kubectl create configmap opa-policy -n $NS \
 echo "applied opa-policy (shipped catalog)"
 
 kubectl -n $NS rollout restart deploy --selector app.kubernetes.io/part-of=data-governance >/dev/null
-for d in data-governance-receiver data-governance-interactions data-governance-classification data-governance-leg-ready opa data-governance-verdict; do
+for d in data-governance-receiver data-governance-ui data-governance-interactions data-governance-classification data-governance-leg-ready opa data-governance-verdict; do
   kubectl -n $NS rollout status deploy/$d --timeout=600s
 done

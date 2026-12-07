@@ -36,7 +36,7 @@ agent ─▶ DAM gateway ─▶ DAM ext_authz gate ─┬─ DAM's policy: tool 
 
 ### Sentry (this directory)
 
-One pod in namespace `sentry-dam`, two containers:
+One pod in namespace `sentry-dam`, from Sentry's chart (`deploy/helm/sentry-dam`), two containers:
 
 - **`server`** (`policy-service/`) is Sentry's data check.
   - `POST /v1/data-check`, with the data check token DAM's gate presents: `{agent: {id, name}, connection: {id, name}, host, tool, operations, people, arguments}`.
@@ -44,7 +44,7 @@ One pod in namespace `sentry-dam`, two containers:
   - It emits the lineage request span with the call's arguments to dg's receiver and waits for dg's verdict (`dg_check.py`); only the dg rules the company policy maps onto can deny.
   - `PUT /v1/data-rules` and `GET /v1/data-rules`, with the data rules token only the onboarder holds: the company policy's data rules (`{version, rules: [{text, dg_rules}]}`), held in memory.
     Before they are written every check is undecided, and a company policy with no data rule refuses nothing.
-- **`onboarder`** is aiac's `demo/dam/controller.py`, in the aiac repository.
+- **`onboarder`** is aiac's DAM integration, `aiac.integrations.dam` in the aiac repository (`python -u -m aiac.integrations.dam` on the aiac image).
   - For every agent with Sentry on, it decides each tool and operation from the agent's description and writes them to DAM as tool rules.
   - It splits each new version of the company policy once, with one LLM pass (aiac's `aiac.agent.company_policy`, in the onboarder's image), each rule quoting its own clause of the policy, into role rules, which it writes to DAM, and data rules mapped onto dg's catalogue (DG-001, ...), which it writes to the data check, again whenever the data check does not hold them.
 
@@ -78,12 +78,14 @@ Three acts, the same requests each time: Sentry off; Sentry on with an empty com
    mise run cluster:install -- --helm-values ~/development/sentry/lab-data-governance/demos/dam/dam-values.yaml
    ```
 
-2. **dg.** Build the images, import them into k3s, and deploy:
+2. **dg.** Build the images, import them into k3s, and deploy.
+   dg's API (`data-governance-ui`) is the receiver's image under a second tag.
 
    ```sh
    uv lock && docker build -f Containerfile -t docker.io/data-governance/receiver:latest .
+   docker tag docker.io/data-governance/receiver:latest docker.io/data-governance/ui:latest
    docker build -f Containerfile.classification -t docker.io/data-governance/classification:latest .
-   docker save docker.io/data-governance/receiver:latest -o /tmp/r.tar
+   docker save docker.io/data-governance/receiver:latest docker.io/data-governance/ui:latest -o /tmp/r.tar
    docker save docker.io/data-governance/classification:latest -o /tmp/c.tar
    (cd ~/development/dam && mise run cluster:import -- /tmp/r.tar /tmp/c.tar)
    demos/dam/deploy-dg.sh
@@ -97,8 +99,32 @@ Three acts, the same requests each time: Sentry off; Sentry on with an empty com
    (cd ~/development/dam && mise run cluster:import -- /tmp/a.tar)
    ```
 
-4. **Sentry.** Run `demos/dam/deploy.sh`.
-   It copies dg's verdict secret and the LiteLLM key, makes the tokens (restarting DAM's api-server once) and the Keycloak client `sentry-policy`, never printing any of them, and makes an empty `mcp-policy-data`.
+4. **Sentry.** Sentry's chart, `deploy/helm/sentry-dam` (its README covers upgrade, uninstall and every value), with `sentry-values.yaml`.
+   First, the two Secrets it expects, made without printing either: the LLM's, from the key of the DAM install's ibm-litellm connection, and a copy of dg's verdict secret.
+
+   ```sh
+   export KUBECONFIG="$(cd ~/development/dam && mise run -q cluster:kubeconfig 2>/dev/null | tail -1)"
+   kubectl create namespace sentry-dam
+   src="$(kubectl -n platform-agents get secrets -o name | grep -m1 'secret/platform-secret-connection-ibm-litellm-')"
+   kubectl -n sentry-dam create secret generic aiac-dam-llm \
+     --from-file=LLM_API_KEY=<(kubectl -n platform-agents get "$src" -o jsonpath='{.data.value}' | base64 -d) \
+     --from-literal=LLM_MODEL=aws/claude-sonnet-5-5 \
+     --from-literal=LLM_BASE_URL=https://ete-litellm.ai-models.vpc.res.ibm.com/v1
+   kubectl -n sentry-dam create secret generic dg-verdict-secret \
+     --from-file=secret=<(kubectl -n data-governance get secret dg-verdict-secret -o jsonpath='{.data.secret}' | base64 -d)
+   helm upgrade --install sentry deploy/helm/sentry-dam -n sentry-dam -f demos/dam/sentry-values.yaml
+   kubectl -n default rollout restart deployment/platform-apiserver   # once, for the new tokens
+   ```
+
+   The chart makes:
+   - the tokens, in `sentry-dam` and, for the two DAM reads, in `default`;
+   - the Keycloak client `sentry-policy`, through a hook Job;
+   - the RBAC, and an empty `mcp-policy-data`;
+   - the NetworkPolicies that let Sentry's pod reach dg.
+
+   It never prints a secret.
+   It replaces `deploy.sh` and `k8s/policy-service.yaml`.
+   A cluster that ran them moves over as the chart's README says ("Moving from `demos/dam/deploy.sh`").
 
 5. **In DAM**, set up the connection and the agent:
    - **The connection.** Add an MCP server, `github-mcp`, for `https://api.githubcopilot.com/mcp/`.
@@ -122,6 +148,7 @@ kubectl -n sentry-dam logs deploy/mcp-policy -c server -f      # each data check
 
 ```sh
 ~/development/sentry/aiac/.venv/bin/pytest demos/dam/tests -c /dev/null --rootdir demos/dam   # the data check over HTTP, dg faked
+.venv/bin/pytest tests/deploy/test_sentry_dam_chart.py tests/deploy/test_sentry_dam_keycloak_client.py   # Sentry's chart, rendered; its Keycloak Job
 ```
 
 ## Files
@@ -131,6 +158,7 @@ kubectl -n sentry-dam logs deploy/mcp-policy -c server -f      # each data check
 | `policy-service/server.py` | the data check: its endpoints, the data rules held, the verdict |
 | `policy-service/dg_check.py` | data governance: lineage request span (protobuf), verdict poll, what the data is in words |
 | `tests/` | the data check through its HTTP interface |
-| `k8s/policy-service.yaml` | the pod, RBAC and Service |
-| `deploy.sh`, `deploy-dg.sh` | deploy Sentry, deploy dg |
+| `../../deploy/helm/sentry-dam/` | Sentry's chart: the pod, its Service, tokens, Keycloak client, RBAC and NetworkPolicies to dg |
+| `sentry-values.yaml` | the chart's values for this demo |
+| `deploy-dg.sh` | deploy dg |
 | `dam-values.yaml` | DAM Helm values: Sentry's switch, its tokens, the data check's address, the roles and the people |
