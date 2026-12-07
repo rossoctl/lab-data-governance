@@ -46,7 +46,7 @@ One pod in namespace `sentry-dam`, two containers:
     Before they are written every check is undecided, and a company policy with no data rule refuses nothing.
 - **`onboarder`** is aiac's `demo/dam/controller.py`, in the aiac repository.
   - For every agent with Sentry on, it decides each tool and operation from the agent's description and writes them to DAM as tool rules.
-  - It splits each new version of the company policy once, with one LLM pass (`demo/dam/company_policy.py`), into role rules, which it writes to DAM, and data rules mapped onto dg's catalogue (DG-001, ...), which it writes to the data check, again whenever the data check does not hold them.
+  - It splits each new version of the company policy once, with one LLM pass (aiac's `aiac.agent.company_policy`, in the onboarder's image), each rule quoting its own clause of the policy, into role rules, which it writes to DAM, and data rules mapped onto dg's catalogue (DG-001, ...), which it writes to the data check, again whenever the data check does not hold them.
 
 Every reason names the agent's description or the company policy, never a mechanism:
 

@@ -6,7 +6,9 @@
 #
 # - The onboarder's code, tool catalogue and organisation policy come from the
 #   aiac checkout's demo/dam/. Its image is localhost/aiac-agent:local, which
-#   must already be imported into the cluster (see README).
+#   must already be imported into the cluster (see README); the image carries
+#   aiac's package, with the company-policy split (aiac.agent.company_policy),
+#   so a change to the split needs the image built and imported again.
 # - The LLM Secret is made once, from the key of the DAM install's ibm-litellm
 #   connection; the key is copied, never printed. LLM_MODEL and LLM_BASE_URL
 #   may be overridden in the environment.
@@ -34,7 +36,6 @@ apply_cm mcp-policy-server --from-file=server.py="$HERE/policy-service/server.py
 apply_cm aiac-dam-onboarder \
   --from-file=controller.py="$AIAC/demo/dam/controller.py" \
   --from-file=onboard_dam_agent.py="$AIAC/demo/dam/onboard_dam_agent.py" \
-  --from-file=company_policy.py="$AIAC/demo/dam/company_policy.py" \
   --from-file=policy.md="$AIAC/demo/dam/policy.md"
 
 if ! kc get configmap mcp-policy-data -n sentry-dam -o name | grep -q configmap; then
@@ -123,7 +124,7 @@ if ! kc get secret aiac-dam-llm -n sentry-dam -o name | grep -q secret; then
   echo "created Secret aiac-dam-llm from ${src#secret/}"
 fi
 
-SHA="$(cat "$HERE/policy-service/"{server.py,dg_check.py} "$AIAC/demo/dam/"{controller.py,onboard_dam_agent.py,company_policy.py,policy.md} | shasum -a 256 | cut -c1-12)"
+SHA="$(cat "$HERE/policy-service/"{server.py,dg_check.py} "$AIAC/demo/dam/"{controller.py,onboard_dam_agent.py,policy.md} | shasum -a 256 | cut -c1-12)"
 kc patch deployment mcp-policy -n sentry-dam --type merge \
   -p "{\"spec\":{\"template\":{\"metadata\":{\"annotations\":{\"sentry-dam/server-sha\":\"$SHA\"}}}}}"
 kc rollout status deployment/mcp-policy -n sentry-dam --timeout=180s
