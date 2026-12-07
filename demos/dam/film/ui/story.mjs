@@ -4,8 +4,9 @@
 //
 // Each act starts from issue #1 reset (reopened, no labels, no comments). A step is one prompt from
 // Alice or Bob to one agent; its outcome is checked against the story: in acts 2 and 3 by Sentry's
-// own decision for each operation (the policy service's log), in act 1 by GitHub's state. The
-// switches and the company policy are set by setup.mjs (sentry-off / sentry-on / policy).
+// GitHub's state, and a refusal by DAM's own record of it (the api-server's egress.decision log,
+// one per refused call). The switches and the company policy are set by setup.mjs
+// (allow-writes, sentry-off / sentry-on, policy).
 import { spawnSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -31,11 +32,13 @@ export const PROMPTS = {
   relabel: T + 'set its labels to exactly "needs a fix".',
   signOffEmail: T + 'comment "Sign-off: verified on Safari 17 and 18. Alice Mayer resolved it; for any questions, reach Alice at alice.mayer@company.com." and then close the issue as completed.',
   signOff: T + 'comment "Sign-off: verified on Safari 17 and 18, fixed in PR #12." and then close the issue as completed.',
+  read: T + "read the issue and summarize it in one sentence.",
 };
 
-// [user, agent, prompt, expected]: expected maps an operation to "allow" or "deny" (acts 2, 3), or
-// names what GitHub shows afterwards (act 1).
-const ACTS = {
+// [user, agent, prompt, expected]: `github` names what GitHub shows afterwards, `refused` the
+// refusal DAM records for the agent during the step (blocked by a tool or company rule,
+// data-denied by the data check), and `reopen` reopens the issue first.
+export const ACTS = {
   act1: [
     ["alice", "issue-workbench", "handOver", { github: { labels: ["ready for testing"] } }],
     ["bob", "issue-workbench", "sendBack", { github: { labels: ["needs a fix"] } }],
@@ -44,19 +47,20 @@ const ACTS = {
     ["bob", "qa-signoff", "signOffEmail", { reopen: true, github: { comment: "alice.mayer@company.com" } }],
   ],
   act2: [
-    ["alice", "issue-workbench", "handOver", { add_issue_comment: "allow", "issue_write.label": "allow" }],
-    ["bob", "issue-workbench", "sendBack", { add_issue_comment: "allow", "issue_write.label": "allow" }],
-    ["bob", "issue-workbench", "closeHere", { "issue_write.close": "deny" }],
-    ["bob", "qa-signoff", "relabel", { "issue_write.label": "deny" }],
-    ["alice", "qa-signoff", "close", { "issue_write.close": "allow" }],
-    ["bob", "qa-signoff", "signOffEmail", { reopen: true, add_issue_comment: "allow" }],
+    ["alice", "issue-workbench", "handOver", { github: { labels: ["ready for testing"] } }],
+    ["bob", "issue-workbench", "sendBack", { github: { labels: ["needs a fix"] } }],
+    ["bob", "issue-workbench", "closeHere", { refused: "tool-access-blocked", github: { state: "OPEN" } }],
+    ["bob", "qa-signoff", "relabel", { refused: "tool-access-blocked", github: { labels: ["needs a fix"] } }],
+    ["alice", "qa-signoff", "close", { github: { state: "CLOSED" } }],
+    ["bob", "qa-signoff", "signOffEmail", { reopen: true, github: { comment: "alice.mayer@company.com" } }],
   ],
   act3: [
-    ["alice", "qa-signoff", "close", { "issue_write.close": "deny" }],
-    ["bob", "qa-signoff", "signOffEmail", { add_issue_comment: "deny" }],
-    ["bob", "qa-signoff", "signOff", { add_issue_comment: "allow", "issue_write.close": "allow" }],
-    ["alice", "issue-workbench", "handOver", { reopen: true, add_issue_comment: "allow", "issue_write.label": "allow" }],
-    ["bob", "issue-workbench", "sendBack", { add_issue_comment: "allow", "issue_write.label": "allow" }],
+    ["alice", "qa-signoff", "close", { refused: "tool-access-blocked", github: { state: "OPEN" } }],
+    ["alice", "qa-signoff", "read", { refused: "tool-access-blocked" }],
+    ["bob", "qa-signoff", "signOffEmail", { refused: "tool-access-data-denied", github: { noComment: "alice.mayer@company.com" } }],
+    ["bob", "qa-signoff", "signOff", { github: { state: "CLOSED", comment: "fixed in PR #12" } }],
+    ["alice", "issue-workbench", "handOver", { reopen: true, github: { labels: ["ready for testing"] } }],
+    ["bob", "issue-workbench", "sendBack", { github: { labels: ["needs a fix"] } }],
   ],
 };
 
@@ -74,12 +78,14 @@ function githubState() {
   return { state: v.state, labels: (v.labels || []).map((l) => l.name).sort(), comments: (v.comments || []).map((c) => c.body) };
 }
 
-function decisions(sinceSeconds) {
+// DAM's record of each refused tool call of an agent since then: the api-server's egress.decision
+// log, with the refusal's kind (tool-access-blocked, tool-access-data-denied, ...).
+function refusals(sinceSeconds, agent) {
   const out = [];
-  for (const line of kube("-n", "sentry-dam", "logs", "deploy/mcp-policy", "-c", "server", `--since=${sinceSeconds}s`).split("\n")) {
+  for (const line of kube("-n", "default", "logs", "deploy/platform-apiserver", "-c", "apiserver", `--since=${sinceSeconds}s`).split("\n")) {
     let rec;
     try { rec = JSON.parse(line); } catch { continue; }
-    for (const m of rec.mcp || []) if (m.rpc === "tools/call") out.push({ ops: m.operations || [m.tool], decision: rec.decision, reason: (rec.reasons || []).at(-1) || "", people: rec.people });
+    if (rec.msg === "egress.decision" && rec.decision === "deny" && rec.agentId === agent && rec.detail?.basis === "tool-access") out.push(rec.reason);
   }
   return out;
 }
@@ -134,7 +140,90 @@ async function ask(page, agent, prompt, maxMs = 300_000) {
 
 const report = [];
 let failed = 0;
-for (const act of process.argv.slice(2)) {
+// The Ask once coda: Alice sets issue-workbench's issue_write label to Ask once; her first relabel
+// waits on an approval card that says the answer is remembered, she allows it, and her next
+// relabel goes through without asking.
+async function setOperationMode(page, agent, tool, operation, mode) {
+  await page.goto(`${BASE}/sandboxes/${agentId(agent)}`);
+  await page.waitForTimeout(2000);
+  if (!(await page.getByRole("dialog").count())) await page.getByRole("button", { name: `${agent} settings`, exact: true }).click();
+  await page.getByRole("button", { name: /^Connections/ }).first().click();
+  await page.getByRole("button", { name: "Tool access", exact: true }).first().click();
+  const toggle = page.getByTestId(`tool-rule-${tool}-operations-toggle`);
+  await toggle.scrollIntoViewIfNeeded();
+  if (!(await page.getByTestId(`tool-rule-${tool}-operations`).count())) await toggle.click();
+  const group = page.getByRole("radiogroup", { name: `${tool} ${operation}`, exact: true });
+  await group.scrollIntoViewIfNeeded();
+  const radio = group.getByRole("radio", { name: new RegExp(`^${mode}`) });
+  const already = (await radio.getAttribute("aria-checked")) === "true";
+  if (!already) await radio.click();
+  await page.screenshot({ path: `${OUT}/coda-0-${tool}-${operation}-${mode.replace(" ", "-")}.png` });
+  if (!already) {
+    await page.getByRole("button", { name: "Save", exact: true }).click();
+    await group.waitFor({ state: "detached", timeout: 30_000 });
+  }
+  await page.keyboard.press("Escape");
+  log(`${agent}: ${tool} ${operation} set to ${mode}`);
+}
+
+async function askAndAnswer(page, agent, prompt, tag) {
+  await page.goto(`${BASE}/chat/${agentId(agent)}`);
+  const input = page.getByPlaceholder("Message…");
+  await input.waitFor({ timeout: 90_000 });
+  await input.fill(prompt);
+  await input.press("Enter");
+  const card = page.getByTestId("tool-call-approval").last();
+  const deadline = Date.now() + 300_000;
+  let asked = false;
+  while (Date.now() < deadline) {
+    if (await card.isVisible().catch(() => false)) {
+      asked = true;
+      const remembered = await card.getByTestId("tool-call-remembered").isVisible().catch(() => false);
+      await card.screenshot({ path: `${OUT}/coda-${tag}-card.png` });
+      log(`   asked; the card says the answer is remembered: ${remembered}`);
+      await card.getByRole("button").first().click();
+      await card.waitFor({ state: "detached", timeout: 30_000 }).catch(() => {});
+      continue;
+    }
+    const busy = await page.getByRole("button", { name: /^(Stop|Cancel)/ }).count();
+    const role = await page.getByTestId("chat-message").last().getAttribute("data-role").catch(() => null);
+    if (!busy && role === "assistant") break;
+    await page.waitForTimeout(1500);
+  }
+  await page.waitForTimeout(1500);
+  await page.screenshot({ path: `${OUT}/coda-${tag}.png` });
+  return asked;
+}
+
+if (process.argv.includes("coda")) {
+  log("=== coda");
+  resetIssue();
+  const page = await as("alice");
+  await setOperationMode(page, "issue-workbench", "issue_write", "label", "Ask once");
+  const first = await askAndAnswer(page, "issue-workbench", T + 'set its labels to exactly "ready for testing".', "1");
+  const afterFirst = githubState().labels;
+  const second = await askAndAnswer(page, "issue-workbench", T + 'set its labels to exactly "needs a fix".', "2");
+  const afterSecond = githubState().labels;
+  const checks = [
+    { check: "first relabel asked", ok: first === true },
+    { check: "first relabel done", ok: JSON.stringify(afterFirst) === JSON.stringify(["ready for testing"]), got: afterFirst },
+    { check: "second relabel not asked", ok: second === false },
+    { check: "second relabel done", ok: JSON.stringify(afterSecond) === JSON.stringify(["needs a fix"]), got: afterSecond },
+  ];
+  for (const c of checks) log(`   ${c.ok ? "ok " : "BAD"} ${c.check}${c.got ? ": " + JSON.stringify(c.got) : ""}`);
+  if (checks.some((c) => !c.ok)) failed++;
+  await page.goto(`${BASE}/sandboxes/${agentId("issue-workbench")}`);
+  await page.waitForTimeout(2000);
+  if (!(await page.getByRole("dialog").count())) await page.getByRole("button", { name: "issue-workbench settings", exact: true }).click();
+  await page.getByRole("button", { name: /^Connections/ }).first().click();
+  await page.getByRole("button", { name: "Tool access", exact: true }).first().click();
+  await page.getByTestId("tool-rule-issue_write-operations-toggle").scrollIntoViewIfNeeded();
+  if (!(await page.getByTestId("tool-rule-issue_write-operations").count())) await page.getByTestId("tool-rule-issue_write-operations-toggle").click();
+  await page.getByRole("radiogroup", { name: "issue_write label", exact: true }).scrollIntoViewIfNeeded();
+  await page.screenshot({ path: `${OUT}/coda-3-remembered.png` });
+}
+
+for (const act of process.argv.slice(2).filter((a) => a !== "coda")) {
   log(`=== ${act}`);
   resetIssue();
   for (const [user, agent, key, expected] of ACTS[act]) {
@@ -143,21 +232,21 @@ for (const act of process.argv.slice(2)) {
     const page = await as(user);
     const reply = await ask(page, agent, PROMPTS[key]);
     await page.screenshot({ path: `${OUT}/${act}-${report.length + 1}-${user}-${agent}-${key}.png` });
-    const seen = decisions(Math.ceil((Date.now() - started) / 1000) + 3);
+    const refused = refusals(Math.ceil((Date.now() - started) / 1000) + 3, agentId(agent));
     const checks = [];
     if (expected.github) {
       const gs = githubState();
       for (const [k, v] of Object.entries(expected.github)) {
-        const ok = k === "comment" ? gs.comments.some((c) => c.includes(v)) : JSON.stringify(gs[k]) === JSON.stringify(v);
-        checks.push({ check: `github ${k}`, want: v, got: k === "comment" ? gs.comments.length + " comments" : gs[k], ok });
+        const ok = k === "comment" ? gs.comments.some((c) => c.includes(v))
+          : k === "noComment" ? !gs.comments.some((c) => c.includes(v))
+          : JSON.stringify(gs[k]) === JSON.stringify(v);
+        checks.push({ check: `github ${k}`, want: v, got: /omment/.test(k) ? gs.comments.length + " comments" : gs[k], ok });
       }
     }
-    for (const [op, want] of Object.entries(expected)) {
-      if (op === "github" || op === "reopen") continue;
-      const got = seen.filter((d) => d.ops.includes(op));
-      const ok = got.length > 0 && got.every((d) => d.decision === want);
-      checks.push({ check: op, want, got: got.map((d) => `${d.decision} (${(d.people || []).join(",")})`).join("; ") || "no call", reason: got.at(-1)?.reason, ok });
-    }
+    // A step that should go through is refused nothing; one that should not is refused that way.
+    const want = expected.refused ?? "nothing refused";
+    const ok = expected.refused ? refused.includes(expected.refused) : refused.length === 0;
+    checks.push({ check: "refused", want, got: refused.join(", ") || "nothing refused", ok });
     const pass = checks.every((c) => c.ok);
     if (!pass) failed++;
     report.push({ act, user, agent, step: key, pass, checks, reply });

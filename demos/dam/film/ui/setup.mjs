@@ -3,8 +3,8 @@
 //   LITELLM_KEY=... PW_FROM=~/development/dam/packages/e2e/playwright node setup.mjs <step>...
 //
 // Steps (each safe to run again):
-//   alice-base   Alice accepts the terms, turns on the experimental features the story uses
-//                (MCP policy enforcement, Advanced connections) and connects the model provider.
+//   alice-base   Alice accepts the terms, turns on the internal features the story uses
+//                (Advanced connections) and connects the model provider.
 //   bob-base     Bob accepts the terms.
 //   dev-base     dev (the operator) accepts the terms.
 //   mcp-server   Alice's MCP server connection github-mcp (https://api.githubcopilot.com/mcp/).
@@ -75,8 +75,10 @@ async function setSwitch(page, name, on) {
   }
 }
 
+// The story's features are internal ones, switched on from the Internal features page, which
+// only its address opens.
 async function features(page, names) {
-  await page.goto(BASE + "/settings/features");
+  await page.goto(BASE + "/settings/internal");
   for (const name of names) await setSwitch(page, name, true);
 }
 
@@ -145,13 +147,27 @@ async function createAgent(page, name) {
     log(`${name}: exists`);
     return;
   }
-  await sidebar(page).getByRole("button", { name: "Create agent" }).click();
-  await page.getByText("Blank agent", { exact: true }).click();
-  await page.getByRole("button", { name: /^Rename / }).first().waitFor({ timeout: 90_000 });
-  await page.getByRole("button", { name: /^Rename / }).first().click();
-  await page.keyboard.press("ControlOrMeta+A");
-  await page.keyboard.type(name);
-  await page.keyboard.press("Enter");
+  // A General agent is made at once, under a name of DAM's choosing, and opens in its chat;
+  // the agent menu there renames it.
+  const [spare] = Object.entries(agentIds()).find(([n]) => /^general-agent/.test(n))?.[1] ?? [];
+  if (spare) await page.goto(`${BASE}/sandboxes/${spare}`);
+  else {
+    await sidebar(page).getByRole("button", { name: "Create agent" }).click();
+    await page.getByText("General agent", { exact: true }).click();
+  }
+  const heading = page.getByRole("heading", { level: 2, name: /^general-agent(-\d+)?$/ });
+  await heading.waitFor({ timeout: 90_000 });
+  const made = (await heading.innerText()).trim();
+  // A new agent opens its settings over the chat: close them to reach the agent menu.
+  if (await page.getByRole("dialog").count()) {
+    await page.keyboard.press("Escape");
+    await page.getByRole("dialog").waitFor({ state: "detached", timeout: 10_000 }).catch(() => {});
+  }
+  await page.getByRole("button", { name: `${made} menu`, exact: true }).click();
+  await page.getByRole("menuitem", { name: "Rename" }).click();
+  const field = page.getByRole("textbox", { name: "Name", exact: true });
+  await field.fill(name);
+  await field.press("Enter");
   await sidebar(page).getByText(name, { exact: true }).first().waitFor({ timeout: 30_000 });
   log(`${name}: created`);
 }
@@ -176,9 +192,9 @@ async function dump(page, tag) {
   console.log(`== ${tag}\n` + [...new Set(items)].join("\n"));
 }
 
-// Sentry on or off for an agent: its Network access switch, which restarts the gateway.
+// Sentry on or off for an agent: the Sentry card in its General settings.
 async function setSentry(page, name, on) {
-  await openSettings(page, name, "Network access");
+  await openSettings(page, name, "General");
   const sw = page.getByRole("switch", { name: "Sentry", exact: true });
   await sw.scrollIntoViewIfNeeded();
   if ((await sw.getAttribute("aria-checked")) === String(on)) {
@@ -215,9 +231,75 @@ for (const step of steps) {
     const { ctx, page } = await signIn("alice");
     for (const name of Object.keys(AGENTS)) await setSentry(page, name, step === "sentry-on");
     await ctx.close();
+  } else if (step === "create-dump") {
+    const { ctx, page } = await signIn("alice");
+    await sidebar(page).getByRole("button", { name: "Create agent" }).click();
+    await page.getByText("General agent", { exact: true }).click();
+    await page.waitForTimeout(8000);
+    await page.screenshot({ path: "/tmp/dam-explore/create.png", fullPage: true });
+    await dump(page, "create");
+    await ctx.close();
+  } else if (step === "connections-dump") {
+    const { ctx, page } = await signIn("alice");
+    for (const name of Object.keys(AGENTS))
+      for (const section of ["Connections", "People"]) {
+        await openSettings(page, name, section);
+        await page.screenshot({ path: `/tmp/dam-explore/${name}-${section}.png` });
+      }
+    await ctx.close();
+  } else if (step === "operator-dump") {
+    const { ctx, page } = await signIn("dev");
+    await page.goto(BASE + "/settings/operator");
+    await page.getByTestId("company-policy").waitFor({ timeout: 30_000 });
+    await page.waitForTimeout(2000);
+    await page.getByTestId("company-policy").screenshot({ path: "/tmp/dam-explore/operator.png" });
+    await ctx.close();
+  } else if (step === "allow-writes") {
+    // DAM as it is, for Act 1: the agents' tools that post or change run without asking.
+    const { ctx, page } = await signIn("alice");
+    for (const name of Object.keys(AGENTS)) {
+      await openSettings(page, name, "Connections");
+      await page.getByRole("button", { name: "Tool access", exact: true }).first().click();
+      const group = page.getByRole("radiogroup", { name: "Tools that post or change", exact: true });
+      await group.waitFor({ timeout: 30_000 });
+      const allow = group.getByRole("radio", { name: /^Allow/ });
+      if ((await allow.getAttribute("aria-checked")) === "true") log(`${name}: writes already allowed`);
+      else {
+        await allow.click();
+        await page.getByRole("button", { name: "Save", exact: true }).click();
+        await group.waitFor({ state: "detached", timeout: 30_000 });
+        log(`${name}: tools that post or change allowed`);
+      }
+      await page.keyboard.press("Escape");
+    }
+    await ctx.close();
+  } else if (step === "toolaccess-dump") {
+    const { ctx, page } = await signIn("alice");
+    await openSettings(page, process.env.AGENT ?? "issue-workbench", "Connections");
+    await page.getByRole("button", { name: "Tool access", exact: true }).first().click();
+    await page.waitForTimeout(2500);
+    const toggle = page.getByTestId("tool-rule-issue_write-operations-toggle");
+    await toggle.scrollIntoViewIfNeeded();
+    if (!(await page.getByTestId("tool-rule-issue_write-operations").count())) await toggle.click();
+    await page.getByTestId("tool-rule-issue_write-operations").scrollIntoViewIfNeeded();
+    await page.waitForTimeout(800);
+    await page.screenshot({ path: "/tmp/dam-explore/toolaccess.png" });
+    const dialog = page.getByRole("dialog").last();
+    await dialog.evaluate((d) => d.querySelector("[class*=overflow-y]")?.scrollTo(0, 0));
+    await page.waitForTimeout(500);
+    await page.screenshot({ path: "/tmp/dam-explore/toolaccess-top.png" });
+    await dump(page, "toolaccess");
+    await ctx.close();
+  } else if (step === "features-dump") {
+    const { ctx, page } = await signIn("alice");
+    await page.goto(BASE + "/settings/features");
+    await page.waitForTimeout(3000);
+    await page.screenshot({ path: "/tmp/dam-explore/features.png", fullPage: true });
+    await dump(page, "features");
+    await ctx.close();
   } else if (step === "alice-base") {
     const { ctx, page } = await signIn("alice");
-    await features(page, ["MCP policy enforcement", "Advanced connections"]);
+    await features(page, ["Advanced connections", "Network approvals in the chat"]);
     await connectLiteLLM(page);
     await page.screenshot({ path: "/tmp/dam-explore/alice-base.png" });
     await ctx.close();
@@ -304,15 +386,16 @@ for (const step of steps) {
       }
       await openSettings(page, name, "People");
       if (!(await page.getByRole("button", { name: /^People/ }).filter({ hasText: /bob|editor/i }).count())) {
-        await page.getByRole("textbox", { name: "Editor email address" }).fill("bob@platform.local");
-        await page.getByRole("button", { name: "Add", exact: true }).click();
+        const people = page.getByTestId("agent-people");
+        await people.getByRole("textbox", { name: "Editor email address" }).fill("bob@platform.local");
+        await people.getByRole("button", { name: "Add", exact: true }).click();
         await page.getByRole("button", { name: "Save", exact: true }).click();
         await page.getByRole("button", { name: /^People/ }).filter({ hasText: /bob|1 editor/i }).waitFor({ timeout: 30_000 });
         log(`${name}: Bob is an editor`);
       }
       for (const [category, conn] of [["MCP servers", "github-mcp"]]) {
         await openSettings(page, name, "Connections");
-        if (await page.locator("main").getByText(conn, { exact: true }).count()) continue;
+        if (await page.getByRole("dialog").first().getByText(conn, { exact: true }).count()) continue;
         await page.getByRole("button", { name: "Add connection" }).click();
         const dialog = page.getByRole("dialog").last();
         await dialog.getByText("Connection catalog").waitFor();
@@ -322,10 +405,17 @@ for (const step of steps) {
         await row.getByRole("button", { name: "Add to agent" }).click();
         await page.waitForTimeout(1500);
         await page.screenshot({ path: `/tmp/dam-explore/add-${name}-${conn}.png` });
+        // A Shared Agent's owner confirms that its editors may use the connection with their access.
+        const share = page.getByRole("button", { name: "Add connection", exact: true });
+        if (await share.isVisible().catch(() => false)) {
+          await share.click();
+          await page.waitForTimeout(1500);
+          log(`${name}: confirmed sharing ${conn} with its editors`);
+        }
         const restart = page.getByRole("alertdialog").or(page.getByRole("dialog")).last().getByRole("button").filter({ hasText: /restart|add|apply|confirm/i });
         if (await restart.count()) { log(`${name}: confirming "${await restart.first().innerText()}"`); await restart.first().click(); await page.waitForTimeout(1500); }
         await page.keyboard.press("Escape");
-        await page.locator("main").getByText(conn, { exact: true }).first().waitFor({ timeout: 30_000 });
+        await page.getByRole("dialog").first().getByText(conn, { exact: true }).first().waitFor({ timeout: 30_000 });
         log(`${name}: ${conn} added`);
       }
       await dump(page, `agent-${name}`);
