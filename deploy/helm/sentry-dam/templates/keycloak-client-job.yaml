@@ -1,0 +1,139 @@
+{{- /*
+Sentry's Keycloak client, made after every install and upgrade by a hook Job
+(files/keycloak_client.py), idempotently, through Keycloak's admin REST API.
+The Job reads Keycloak's admin password from its Secret through the Kubernetes
+API (a Role on that one Secret), and sets the client's secret to the one in
+Sentry's Secret, which it mounts. Nothing secret is logged.
+*/ -}}
+{{- if .Values.keycloak.client.manage }}
+{{- $name := printf "%s-keycloak-client" .Values.name }}
+{{- $adminNs := include "sentry-dam.kcAdminNamespace" . }}
+{{- $hook := dict "helm.sh/hook" "post-install,post-upgrade" "helm.sh/hook-delete-policy" "before-hook-creation,hook-succeeded" }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "sentry-dam.labels" . | nindent 4 }}
+  annotations:
+    {{- toYaml $hook | nindent 4 }}
+    helm.sh/hook-weight: "-10"
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ printf "%s-%s" .Release.Namespace $name | trunc 63 | trimSuffix "-" }}
+  namespace: {{ $adminNs }}
+  labels:
+    {{- include "sentry-dam.labels" . | nindent 4 }}
+  annotations:
+    {{- toYaml $hook | nindent 4 }}
+    helm.sh/hook-weight: "-10"
+rules:
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames: [{{ .Values.keycloak.admin.existingSecret.name | quote }}]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ printf "%s-%s" .Release.Namespace $name | trunc 63 | trimSuffix "-" }}
+  namespace: {{ $adminNs }}
+  labels:
+    {{- include "sentry-dam.labels" . | nindent 4 }}
+  annotations:
+    {{- toYaml $hook | nindent 4 }}
+    helm.sh/hook-weight: "-9"
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ printf "%s-%s" .Release.Namespace $name | trunc 63 | trimSuffix "-" }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "sentry-dam.labels" . | nindent 4 }}
+  annotations:
+    {{- toYaml $hook | nindent 4 }}
+    helm.sh/hook-weight: "-9"
+data:
+  keycloak_client.py: |-
+    {{- .Files.Get "files/keycloak_client.py" | nindent 4 }}
+---
+{{- $image := .Values.keycloak.job.image }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "sentry-dam.labels" . | nindent 4 }}
+  annotations:
+    {{- toYaml $hook | nindent 4 }}
+    helm.sh/hook-weight: "0"
+spec:
+  backoffLimit: {{ .Values.keycloak.job.backoffLimit }}
+  activeDeadlineSeconds: {{ .Values.keycloak.job.activeDeadlineSeconds }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: {{ $name }}
+        app.kubernetes.io/instance: {{ .Release.Name }}
+    spec:
+      restartPolicy: Never
+      serviceAccountName: {{ $name }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: keycloak-client
+          {{- if $image.repository }}
+          image: {{ printf "%s:%s" $image.repository (default "latest" $image.tag) | quote }}
+          imagePullPolicy: {{ default "IfNotPresent" $image.pullPolicy }}
+          {{- else }}
+          image: {{ include "sentry-dam.onboarderImage" . | quote }}
+          imagePullPolicy: {{ .Values.onboarder.image.pullPolicy }}
+          {{- end }}
+          command: ["python", "-u", "/job/keycloak_client.py"]
+          env:
+            - {name: PYTHONDONTWRITEBYTECODE, value: "1"}
+            - {name: KEYCLOAK_URL, value: {{ .Values.keycloak.url | quote }}}
+            - {name: KEYCLOAK_REALM, value: {{ .Values.keycloak.realm | quote }}}
+            - {name: KEYCLOAK_CLIENT_ID, value: {{ .Values.keycloak.client.id | quote }}}
+            - {name: KEYCLOAK_CLIENT_ROLES, value: {{ join "," .Values.keycloak.client.roles | quote }}}
+            - {name: KEYCLOAK_CLIENT_SECRET_FILE, value: "/var/run/secrets/sentry/keycloak/{{ include "sentry-dam.kcSecretKey" . }}"}
+            - {name: KEYCLOAK_ADMIN_REALM, value: {{ .Values.keycloak.admin.realm | quote }}}
+            - {name: KEYCLOAK_ADMIN_CLIENT_ID, value: {{ .Values.keycloak.admin.clientId | quote }}}
+            - {name: ADMIN_USERNAME, value: {{ .Values.keycloak.admin.username | quote }}}
+            - {name: ADMIN_USERNAME_KEY, value: {{ .Values.keycloak.admin.existingSecret.usernameKey | quote }}}
+            - {name: ADMIN_SECRET_NAMESPACE, value: {{ $adminNs | quote }}}
+            - {name: ADMIN_SECRET_NAME, value: {{ .Values.keycloak.admin.existingSecret.name | quote }}}
+            - {name: ADMIN_PASSWORD_KEY, value: {{ .Values.keycloak.admin.existingSecret.passwordKey | quote }}}
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65534
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+          resources:
+            {{- toYaml .Values.keycloak.job.resources | nindent 12 }}
+          volumeMounts:
+            - {name: script, mountPath: /job, readOnly: true}
+            - {name: client-secret, mountPath: /var/run/secrets/sentry/keycloak, readOnly: true}
+      volumes:
+        - name: script
+          configMap:
+            name: {{ $name }}
+        - name: client-secret
+          secret:
+            secretName: {{ include "sentry-dam.kcSecretName" . }}
+{{- end }}

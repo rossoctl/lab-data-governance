@@ -1,0 +1,168 @@
+# Sentry beside DAM. Install it into Sentry's own namespace (for example
+# `sentry-dam`); the defaults fit a DAM release `platform` in `default`.
+
+# -- DAM, which Sentry fills in and which asks Sentry's data check.
+dam:
+  # DAM's release namespace: its api-server reads the two token Secrets there.
+  namespace: default
+  # The api-server's Service and the port it publishes Sentry's in-cluster
+  # API on (DAM's `apiServer.sentry.port`, Service port name `sentry`).
+  apiServer:
+    service: platform-apiserver
+    sentryPort: 4003
+  # DAM's Sentry API, in full; empty derives it from the two values above.
+  apiUrl: ""
+  # Also create the two Secrets DAM needs (the service token and the data
+  # check token) in DAM's namespace, with the same values as Sentry's copies.
+  # The release then needs rights to read and write Secrets there. False: copy
+  # them yourself (NOTES.txt says how).
+  createSecrets: true
+
+# -- The namespace of DAM's Agent resources, which the onboarder reads.
+agents:
+  namespace: platform-agents
+
+# -- The tokens, each generated once on first install (random, never printed)
+# and kept on every upgrade. These are the Secret names; each holds key `token`.
+tokens:
+  # The onboarder presents it to DAM's Sentry API (DAM: apiServer.sentry.serviceTokenSecret).
+  serviceToken: sentry-service-token
+  # DAM's gate presents it to the data check (DAM: apiServer.sentry.dataCheck.tokenSecret).
+  dataCheckToken: sentry-data-check-token
+  # The onboarder presents it to the data check to write the data rules.
+  # Sentry's namespace only: DAM never holds it.
+  dataRulesToken: sentry-data-rules-token
+
+# -- Keycloak, whose realm roles the company policy names.
+keycloak:
+  url: http://platform-keycloak.default.svc.cluster.local:8080
+  realm: platform
+  client:
+    # The confidential client whose service account reads the realm's roles.
+    id: sentry-policy
+    # The Secret (key `secret`) the chart makes with a generated client secret,
+    # kept across upgrades.
+    secretName: sentry-policy-keycloak
+    # Use an existing Secret in Sentry's namespace instead; the chart makes none.
+    existingSecret: ""
+    existingSecretKey: secret
+    # A post-install/upgrade hook Job makes the client in Keycloak, or brings an
+    # existing one to the client secret above, idempotently, through Keycloak's
+    # admin REST API. False: the client must already exist with that secret.
+    manage: true
+    # The realm-management roles its service account gets.
+    roles: [view-users, view-realm]
+  # The admin credential the Job uses; it is read once through the Kubernetes
+  # API (never mounted, never logged). DAM's chart keeps the password in
+  # `<release>-keycloak-secrets`, key KEYCLOAK_ADMIN_PASSWORD; the user is
+  # DAM's `keycloak.admin.user`.
+  admin:
+    realm: master
+    clientId: admin-cli
+    username: admin
+    existingSecret:
+      # Empty: dam.namespace.
+      namespace: ""
+      name: platform-keycloak-secrets
+      passwordKey: KEYCLOAK_ADMIN_PASSWORD
+      # Read the user name from this key of the same Secret instead of `username`.
+      usernameKey: ""
+  job:
+    # Empty: the onboarder's image (it needs only Python's standard library).
+    image: {}
+    backoffLimit: 4
+    activeDeadlineSeconds: 600
+    resources:
+      requests: {cpu: 10m, memory: 64Mi}
+      limits: {memory: 128Mi}
+
+# -- dg, Sentry's data governance component, deployed on its own (demos/dam/deploy-dg.sh).
+dg:
+  namespace: data-governance
+  # dg's API, for its rule catalogue. Empty: http://data-governance-ui.<namespace>:8080.
+  apiUrl: ""
+  # An optional bearer for dg's API: a Secret in Sentry's namespace.
+  apiTokenSecret:
+    name: ""
+    key: token
+  # The data check emits lineage spans to dg's receiver and asks dg's verdict
+  # service. Empty: dg_check.py's defaults in dg.namespace.
+  receiverUrl: ""
+  verdictUrl: ""
+  # dg's verdict secret, which must exist in Sentry's namespace before install:
+  # a copy of `dg-verdict-secret` in dg's namespace (the README says how).
+  verdictSecret:
+    name: dg-verdict-secret
+    key: secret
+  # Additive NetworkPolicies in dg's namespace that let this release's pod reach
+  # dg; dg's own policies admit only its platform namespaces. Each is named
+  # `<Sentry's namespace>-to-<name>`. The release needs rights there.
+  networkPolicy:
+    enabled: true
+    targets:
+      - name: receiver
+        podLabels: {app.kubernetes.io/name: data-governance-receiver}
+        ports: [4318]
+      - name: verdict
+        podLabels: {app.kubernetes.io/name: data-governance-verdict}
+        ports: [8080]
+      - name: api
+        podLabels: {app.kubernetes.io/name: data-governance-ui}
+        ports: [8080]
+
+# -- The LLM the onboarder decides with, from an existing Secret in Sentry's namespace.
+llm:
+  existingSecret: aiac-dam-llm
+  keys:
+    apiKey: LLM_API_KEY
+    baseUrl: LLM_BASE_URL
+    model: LLM_MODEL
+  # Set either to use it instead of the Secret's key.
+  baseUrl: ""
+  model: ""
+
+# -- More organisation policy text for aiac's Rules Builder, after its built-in
+# description policy (AIAC_ORG_POLICY_FILE). Empty: none. This is not DAM's
+# company security policy, which the operator writes in DAM.
+orgPolicy:
+  text: ""
+
+# -- The pod: Deployment `name`, Service `name` on the data check's port.
+name: mcp-policy
+serviceAccount:
+  name: aiac-dam-onboarder
+
+# -- aiac's DAM integration (aiac.integrations.dam).
+onboarder:
+  image:
+    repository: localhost/aiac-agent
+    tag: local
+    pullPolicy: IfNotPresent
+  stateConfigMap: mcp-policy-data
+  pollSeconds: 5
+  retrySeconds: 60
+  healthPort: 8080
+  logLevel: INFO
+  extraEnv: []
+  resources:
+    requests: {cpu: 50m, memory: 256Mi}
+    limits: {memory: 1Gi}
+
+# -- Sentry's data check (demos/dam/policy-service), run from a ConfigMap on a
+# stock Python image. A demo component: s-and-p-team/dam#20 moves it into dg.
+dataCheck:
+  image:
+    repository: mirror.gcr.io/library/python
+    tag: 3.12-slim
+    pullPolicy: IfNotPresent
+  port: 9191
+  extraEnv: []
+  resources:
+    requests: {cpu: 20m, memory: 64Mi}
+    limits: {memory: 256Mi}
+
+imagePullSecrets: []
+podAnnotations: {}
+nodeSelector: {}
+tolerations: []
+affinity: {}

@@ -1,5 +1,5 @@
 # Extra Helm values for a local DAM install (branch dam_integration) with
-# Sentry in k8s/policy-service.yaml. Pass it to DAM's install:
+# Sentry from its chart (deploy/helm/sentry-dam). Pass it to DAM's install:
 #   mise run cluster:install -- --helm-values <path to this file>
 apiServer:
   sentry:
@@ -10,10 +10,10 @@ apiServer:
       Fill in this agent's tool rules from its description, apply the company
       security policy to every call, and check which data each call carries.
     # The Secret (release namespace) whose token Sentry's onboarding presents
-    # to DAM's in-cluster Sentry API; deploy.sh makes it.
+    # to DAM's in-cluster Sentry API; Sentry's chart makes it.
     serviceTokenSecret: sentry-service-token
     # Sentry's data check, which DAM's gate asks about the data of each call of
-    # an agent with Sentry on; deploy.sh makes the token Secret.
+    # an agent with Sentry on; Sentry's chart makes the token Secret.
     dataCheck:
       url: http://mcp-policy.sentry-dam.svc.cluster.local:9191
       tokenSecret: sentry-data-check-token

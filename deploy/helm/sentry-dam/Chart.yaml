@@ -1,0 +1,12 @@
+apiVersion: v2
+name: sentry-dam
+description: >-
+  Sentry beside DAM: aiac's DAM integration (the onboarder) and Sentry's data
+  check, in one pod, with the tokens, the Keycloak client and the RBAC they need.
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+keywords:
+  - sentry
+  - aiac
+  - dam

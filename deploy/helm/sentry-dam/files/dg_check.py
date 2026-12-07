@@ -1,0 +1,1 @@
+../../../../demos/dam/policy-service/dg_check.py
