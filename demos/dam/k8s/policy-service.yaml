@@ -89,14 +89,8 @@ spec:
               value: "http://127.0.0.1:9191"
             - name: DATA_RULES_TOKEN
               valueFrom: {secretKeyRef: {name: sentry-data-rules-token, key: token}}
-            - name: TOOLS_FILE
-              value: /dam/github-mcp-tools.json
             - name: AIAC_POLICY_FILE
               value: /dam/policy.md
-            - name: CONNECTION
-              value: github-mcp
-            - name: MCP_HOST
-              value: api.githubcopilot.com
             - name: LLM_BASE_URL
               valueFrom: {secretKeyRef: {name: aiac-dam-llm, key: LLM_BASE_URL}}
             - name: LLM_MODEL
