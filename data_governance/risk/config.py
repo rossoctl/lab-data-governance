@@ -70,6 +70,8 @@ __all__ = [
     "API_METRICS_TOP_TRACES_MAX_LIMIT",
     "INTERNAL_URL_WHITELIST_PATTERNS",
     "RULES_SOURCE",
+    "WRITTEN_POLICIES",
+    "OPA_POLICY_ID",
     "inherited_labels_mode",
     "cross_conversation",
 ]
@@ -196,6 +198,16 @@ OPA_MAX_RETRIES = _int_env("RISK_OPA_MAX_RETRIES", 2)
 # the image was built with.
 
 RULES_SOURCE = _str_env("RISK_RULES_SOURCE", "")
+
+# Rules written from a policy's text and the destinations other systems
+# write (issue #394, docs/policy-text-rules.md). ``on`` mounts their write
+# endpoints on the API and makes it OPA's policy source: it publishes the
+# stored rules (the shipped catalogue until an organisation policy is
+# written) at start and on each write, under OPA_POLICY_ID. OPA must then
+# load no policy of its own from disk, or the two modules collide. ``off``
+# (the default) changes nothing.
+WRITTEN_POLICIES = _str_env("RISK_WRITTEN_POLICIES", "off") == "on"
+OPA_POLICY_ID = _str_env("RISK_OPA_POLICY_ID", "data_governance")
 
 # --- api.risk_rules.* (issue #113) ------------------------------------------
 

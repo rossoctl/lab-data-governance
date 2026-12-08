@@ -550,5 +550,11 @@ def compile_policy(
     if rule_blocks:
         parts.append(rule_blocks)
         parts.append("")
+    else:
+        # No rule: triggered_rules is still a (empty) set, or every
+        # reference to it below is unsafe and OPA refuses the module — the
+        # policy of an organisation whose sentences made no rule.
+        parts.append("triggered_rules contains id if {\n    some id in set()\n}")
+        parts.append("")
     parts.append(combining)
     return "\n".join(parts).rstrip() + "\n"
