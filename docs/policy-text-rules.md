@@ -7,8 +7,9 @@ than allow or block. The reviewed scenarios that test it are
 [`tests/risk/rules/fixtures/policy_text/scenarios.json`](../tests/risk/rules/fixtures/policy_text/scenarios.json); the
 last section says how to read them.
 
-Nothing here is built yet, and nothing that uses dg today changes until the results are approved: the shipped catalogue,
-the internal whitelist and the gate's defaults stay as they are until then.
+It is built behind one switch, `RISK_WRITTEN_POLICIES=on` (section 6). With it off, the default, every shipped rule
+decides as before: the destination catalogue gives every host the category and trust level the whitelist gave it, and
+adds only its types.
 
 Sentry has two components: aiac, which manages access control, and dg, which governs data. The split sends each
 access-control sentence to aiac and each data sentence to dg. This contract covers the data side only.
@@ -89,9 +90,9 @@ the rule uses the tag or the category, not a list of entity types.
 - **Outside the company.** "Outside the company", "leave the company" or "leave the organisation" mean anywhere not
   internal: `"data_destination_categories": ["external", "public"]`. "Externally" and "an external destination" mean
   `["external"]`.
-- **Masked or raw.** dg fills a flow's `data_lineage.transformations`: `RAW` unless it knows the payload was
-  transformed. A rule for raw data only ("unless it is masked") names `"transformations": ["RAW"]`, and fires on data
-  dg knows nothing about.
+- **Masked or raw.** A flow that states no `data_lineage.transformations` is `RAW`: dg knows of no transformation of
+  a payload it saw on the wire, so its flows state none, and the compiled rule reads the absence as `RAW`. A rule for
+  raw data only ("unless it is masked") names `"transformations": ["RAW"]`, and fires on data dg knows nothing about.
 
 ### `unless`
 
@@ -106,7 +107,9 @@ Both parts are optional, and at least one is given. The rule applies to everyone
 
 - **The rule does not fire on a flow that meets the exception.** It fires when the flow satisfies every field and the
   exception is not met.
-- **People.** `accessing_user_roles` is met when every person the flow names holds at least one of these realm roles.
+- **People.** `accessing_user_roles` is met when every person the flow names holds at least one of these realm roles,
+  which dg reads from the request span's `lineage.principal.roles` (the validated token's realm roles; the sidecar does
+  not emit them yet, and until it does nobody holds a role).
   A flow names one person today (`accessing_user`); when it names several, each of them must hold one. A flow that
   names no person does not meet it.
 - **Agents.** `processing_agents` is met when every processing agent the flow names is in the list. A call between two
@@ -145,14 +148,18 @@ The rules of one policy version, for the organisation or for one agent:
 
 An agent's policy has `"scope": {"kind": "agent", "processing_agents": ["qa-signoff"]}`, one agent per write.
 
-- **Endpoint (proposed):** `PUT /risk/rules/written/organisation` and `PUT /risk/rules/written/agents/{agent_name}`,
-  beside the existing `GET /risk/rules`. The body's scope must agree with the path.
+- **Endpoints:** `PUT /risk/rules/written/organisation` and `PUT /risk/rules/written/agents/{agent_name}`, beside the
+  existing `GET /risk/rules`; `GET` on the same paths returns what is stored. The body's scope must agree with the
+  path. A refusal is 422 with every reason (`errors`); OPA not taking the policy is 502. Either way nothing changes.
 - **A write replaces the scope's rules.** It replaces every rule the scope had, at once. A write with no rules clears
   them. The last write wins; dg records the policy's name and version with the rules.
 - **All or nothing.** dg checks every rule against its schema and the subset above, then compiles the whole policy
   with its existing compiler, before anything changes. If any rule fails, the write is refused (422, with each rule's
   error) and the rules in force stay as they were.
-- **Enforced at once.** On success dg publishes the compiled bundle to OPA, and the next decision uses it.
+- **Enforced at once.** dg publishes the compiled policy to OPA in the write's transaction, and the next decision
+  uses it. A decision already cached for unchanged evidence (the engine's evidence fingerprint) is reused; a new call
+  is decided afresh.
+- **Kept.** The rules are stored (`written_rules`, migration 0034), and published again when the API starts.
 - **An agent's scope.** dg adds `{"agent_name": …}` from the scope to every rule's `processing_agents`; a rule that
   names another agent is refused.
 - **Rule ids.** `rule_id` is the writer's, unique within the write. dg keys a written rule as `org/<rule_id>` or
@@ -264,10 +271,12 @@ dg fills a flow's destination from the entry that matches its host:
 - **A source removes only its own entries.** A write replaces every entry of its source and no other; a delete names
   its source.
 
-Endpoints (proposed): `GET /risk/destinations` lists every entry with its source; `PUT /risk/destinations/{source}`
-replaces that source's entries; `DELETE /risk/destinations/{source}` removes them; `GET /risk/destinations/resolve?host=`
-returns the destination dg would fill for a host, and the entry that decided it. The operator's source is the file and
-is not written through the API.
+Endpoints: `GET /risk/destinations` lists every entry with its source; `PUT /risk/destinations/{source}` with
+`{"entries": [...]}` replaces that source's entries, all or none; `DELETE /risk/destinations/{source}` removes them;
+`GET /risk/destinations/resolve?host=` returns the destination dg would fill for a host, and the entry that decided it.
+The operator's source is the file (`data_governance/risk/rules/_policy_data/destinations.json`, or
+`RISK_DESTINATIONS_SOURCE`) and is not written through the API. Written entries are stored in `destination_entries`;
+the risk engine reads them within `RISK_DESTINATIONS_TTL_SECONDS` (5) of a write.
 
 ## 4. Mask, redact, require approval and escalate
 
@@ -277,7 +286,8 @@ is not written through the API.
 - **The verdict service answers it as it stands:** `verdict` is `mask`, `rules` the rules that fired; it gains the
   sentences of those rules, so the caller can quote them.
 - **The caller refuses in the first version, and names the outcome.** A gate refuses a call whose verdict is in its
-  `deny_on`; for policies written from text, `deny_on` is `[block, mask, redact, require_approval, escalate]`. The
+  `deny_on`; for policies written from text, `deny_on` is `[block, mask, redact, require_approval, escalate]`
+  (`dg.sh namespace <ns> instrument --enforce --written-policy` writes it). The
   refusal says what the policy asked for and quotes the sentence, for example *"the policy asks to mask: 'Phone numbers
   must be masked before they are sent to an external destination.'"*. Doing the masking, asking for an approval or
   escalating is a later version.
@@ -286,12 +296,13 @@ Where it is tested:
 
 - **dg's decision:** every probe of the fixtures through real OPA (`tests/risk/rules/test_policy_text_scenarios.py`,
   marked `opa`), its `expected.dg`: the enforcement type is the policy's outcome.
-- **The caller's verdict:** the same test applies the caller's rule (refuse block and the four outcomes above, name the
-  outcome) to the decision, and checks each probe's `expected.caller`: the verdict, the note and the sentences quoted.
+- **The caller's verdict:** the same test applies the caller's rule (`policy_text.caller_verdict`: refuse block and the
+  four outcomes above, name the outcome) to the decision, and checks each probe's `expected.caller`: the verdict, the
+  note and the sentences quoted.
 - **The verdict service:** `tests/api/test_verdict_route.py`, a record whose enforcement type is `mask` answers
   `verdict: mask` and the sentences.
-- **The gate's configuration:** `tests/deploy/test_dg_sh_enforce.py`, `dg.sh enforce` writes that `deny_on` for a
-  namespace whose policy is written from text, and keeps `[block]` otherwise.
+- **The gate's configuration:** `tests/deploy/test_dg_sh_enforce.py`, `--written-policy` writes that `deny_on`, a
+  re-run keeps it, and without it the gate keeps its `[block]`.
 - The gate's own wording of the refusal is tested where the gate is built.
 
 ## 5. The scenario fixtures
@@ -310,6 +321,11 @@ the people. Each scenario has:
 | `expected_elsewhere` | sentences that go to aiac rather than dg |
 | `match` | how the split's output is compared with the expected rules |
 | `probes` | calls, each an `opa_input` and its expected outcome |
+
+The checker below is `data_governance/risk/rules/policy_text.py` (standard library only):
+`check_output(scenario, output)` returns `MatchResult(ok, problems)` for one scenario, where `output` is the split's
+write body (`rules`, `unclear`, and optionally `elsewhere: [{text, to}]`); `check_all(fixture, outputs)` runs them all;
+`python -m data_governance.risk.rules.policy_text <fixture> <outputs.json>` prints a line per scenario.
 
 ### `match`: the split's rules
 
@@ -372,3 +388,12 @@ send to aiac and must not write to dg.
 - **`decision`:** three probes were settled after the review. Where dg's classifier tags an ICD-10 code PI only,
   the probe uses a medical record number, which it tags PHI (`reviewed_says` keeps the review's words); a medical record
   number to GitHub under scenario 4 is personal data and RESTRICTED, so it is blocked (`decided_outcome`).
+
+## 6. Switching it on
+
+`RISK_WRITTEN_POLICIES=on` on the API (the `ui` Deployment) mounts the endpoints of sections 2 and 3 and makes the API
+OPA's policy source: it publishes the stored rules (the shipped catalogue until an organisation policy is written) at
+start and on each write, under `RISK_OPA_POLICY_ID` (`data_governance`), to `RISK_OPA_BASE_URL`. OPA must then load no
+policy of its own from `/policies` (the `opa-policy` ConfigMap), or the two modules collide; the API must be allowed
+to reach OPA. The engine reads the destination catalogue whether the switch is on or not; with it off no entry can be
+written, and the catalogue is the operator's file and the whitelist.
