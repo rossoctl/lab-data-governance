@@ -22,7 +22,7 @@
 #   dg.sh component  install [--no-build|--reuse-classification]
 #   dg.sh namespaces [list]
 #   dg.sh namespace  <ns> [instrument|status] [<entity>]
-#   dg.sh namespace  <ns> instrument --enforce|--observe [--pass-host <glob>]... [--wait-ms <n>] [--fallback deny|allow] [--allow-open-default]
+#   dg.sh namespace  <ns> instrument --enforce|--observe [--pass-host <glob>]... [--wait-ms <n>] [--fallback deny|allow] [--allow-open-default] [--written-policy]
 #   dg.sh namespace  <ns> fail-mode set <file>|show|validate <file>
 #   dg.sh namespace  <ns> gate-report [--since <time>]
 #
@@ -104,7 +104,7 @@ Usage:
   ${PROG} component  install [--no-build|--reuse-classification]
   ${PROG} namespaces [list]
   ${PROG} namespace  <ns> [instrument|status] [<entity>]
-  ${PROG} namespace  <ns> instrument --enforce|--observe [--pass-host <glob>]... [--wait-ms <n>] [--fallback deny|allow] [--allow-open-default]
+  ${PROG} namespace  <ns> instrument --enforce|--observe [--pass-host <glob>]... [--wait-ms <n>] [--fallback deny|allow] [--allow-open-default] [--written-policy]
   ${PROG} namespace  <ns> fail-mode set <file>|show|validate <file>
   ${PROG} namespace  <ns> gate-report [--since <time>]
 EOF
@@ -1468,6 +1468,10 @@ DG_GATE_PASS_HOSTS=()
 # empty: no fallback key is written and the gate's own default (deny) holds.
 DG_GATE_FALLBACK=""
 DG_GATE_ALLOW_OPEN_DEFAULT=0
+# The verdicts the gate refuses, space-separated, when --written-policy is given or the
+# namespace's gate carries a deny_on; empty: no deny_on key and the gate's default [block].
+DG_GATE_DENY_ON=""
+DG_WRITTEN_POLICY_DENY_ON="block mask redact require_approval escalate"
 # 1..3000 when --wait-ms is given or the namespace's gate carries one; empty: no
 # wait_ms key is written and the gate's own default (2000) holds.
 DG_GATE_WAIT_MS=""
@@ -1501,8 +1505,8 @@ build_gate_spec() {
     # The spec holds the secret: removed however the run ends.
     trap 'rm -f "${DG_GATE_SPEC_FILE:-}"' EXIT
     # The secret goes on stdin, the rendering as a file: a large one is past the argument limit.
-    printf '%s' "${secret}" | python3 -c '
-import json, sys
+    printf '%s' "${secret}" | DG_GATE_DENY_ON="${DG_GATE_DENY_ON}" python3 -c '
+import json, os, sys
 url, path, wait_ms, fallback, revision = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[6]
 rendered = json.loads(open(sys.argv[5]).read() or "{}")
 spec = {"verdict_url": url, "verdict_secret": sys.stdin.read(), "pass_hosts": sys.argv[7:]}
@@ -1510,6 +1514,9 @@ if wait_ms:
     spec["wait_ms"] = int(wait_ms)
 if fallback:
     spec["fallback"] = fallback
+deny_on = os.environ.get("DG_GATE_DENY_ON", "").split()
+if deny_on:
+    spec["deny_on"] = deny_on
 for key in ("fail_mode", "sources"):
     if rendered.get(key):
         spec[key] = rendered[key]
@@ -1545,7 +1552,7 @@ proxy_catalog_has_gate() {
 import json, sys
 gate = next((p for p in json.load(sys.stdin).get("plugins") or [] if p.get("name") == "sentry-gate"), None)
 fields = {f.get("name") for f in (gate or {}).get("fields") or []}
-sys.exit(0 if set(sys.argv[1].split()) <= fields else 1)' "${DG_GATE_KEYS}"
+sys.exit(0 if set(sys.argv[1].split()) <= fields else 1)' "${DG_GATE_KEYS}${DG_GATE_DENY_ON:+ deny_on}"
 }
 
 # read_namespace_gate <runtime-json>: the gate entry of the namespace source as
@@ -1563,6 +1570,11 @@ gate_pass_hosts() {
 # gate_wait_ms <gate-json>: its wait_ms, empty when the entry has none.
 gate_wait_ms() {
     python3 -c 'import json, sys; print(json.loads(sys.argv[1]).get("wait_ms") or "")' "$1"
+}
+
+# gate_deny_on <gate-json>: its deny_on, space-separated, empty when the entry has none.
+gate_deny_on() {
+    python3 -c 'import json, sys; print(" ".join(json.loads(sys.argv[1]).get("deny_on") or []))' "$1"
 }
 
 # gate_fallback <gate-json>: its fallback, empty when the entry has none.
@@ -1664,6 +1676,7 @@ adopt_namespace_gate() {
     mapfile -t DG_GATE_PASS_HOSTS < <(gate_pass_hosts "${gate}")
     DG_GATE_WAIT_MS="$(gate_wait_ms "${gate}")"
     DG_GATE_FALLBACK="$(gate_fallback "${gate}")"
+    DG_GATE_DENY_ON="$(gate_deny_on "${gate}")"
     printf 'namespace %s: sentry-gate mode=%s pass_hosts=%s wait_ms=%s fallback=%s fail_mode_rows=%s sources=%s revision=%s\n' "${ns}" "${mode}" \
         "$(IFS=,; printf '%s' "${DG_GATE_PASS_HOSTS[*]:-(none)}")" "${DG_GATE_WAIT_MS:-2000}" "${DG_GATE_FALLBACK:-deny}" \
         "$(python3 -c 'import json, sys; print(json.loads(sys.argv[1]).get("fail_mode_rows", 0))' "${gate}")" \
@@ -1680,7 +1693,7 @@ adopt_namespace_gate() {
 # --pass-host, --wait-ms or --fallback given replaces it.
 keep_namespace_gate_settings() {
     local ns="$1" runtime gate
-    [[ ${#DG_GATE_PASS_HOSTS[@]} -eq 0 || -z "${DG_GATE_WAIT_MS}" || -z "${DG_GATE_FALLBACK}" ]] || return 0
+    [[ ${#DG_GATE_PASS_HOSTS[@]} -eq 0 || -z "${DG_GATE_WAIT_MS}" || -z "${DG_GATE_FALLBACK}" || -z "${DG_GATE_DENY_ON}" ]] || return 0
     runtime="$(kubectl -n "${ns}" get configmap "${DG_RUNTIME_CONFIGMAP}" -o json 2>/dev/null)" || return 0
     gate="$(read_namespace_gate "${runtime}")"
     [[ "${gate}" != "{}" ]] || return 0
@@ -1692,6 +1705,11 @@ keep_namespace_gate_settings() {
         DG_GATE_WAIT_MS="$(gate_wait_ms "${gate}")"
         [[ -z "${DG_GATE_WAIT_MS}" ]] \
             || err ">> instrument --${DG_GATE_MODE}: wait_ms kept from the namespace's gate: ${DG_GATE_WAIT_MS} (--wait-ms replaces it)"
+    fi
+    if [[ -z "${DG_GATE_DENY_ON}" ]]; then
+        DG_GATE_DENY_ON="$(gate_deny_on "${gate}")"
+        [[ -z "${DG_GATE_DENY_ON}" ]] \
+            || err ">> instrument --${DG_GATE_MODE}: deny_on kept from the namespace's gate: ${DG_GATE_DENY_ON}"
     fi
     if [[ -z "${DG_GATE_FALLBACK}" ]]; then
         DG_GATE_FALLBACK="$(gate_fallback "${gate}")"
@@ -1826,14 +1844,15 @@ cmd_namespace() {
                             || usage_error "instrument: --fallback takes deny or allow"
                         DG_GATE_FALLBACK="$2"; shift ;;
                     --allow-open-default) DG_GATE_ALLOW_OPEN_DEFAULT=1 ;;
+                    --written-policy) DG_GATE_DENY_ON="${DG_WRITTEN_POLICY_DENY_ON}" ;;
                     --*) usage_error "instrument: unknown option '$1'" ;;
                     *) [[ -z "${entity}" ]] || usage_error "instrument: one <entity> at most"; entity="$1" ;;
                 esac
                 shift
             done
             if [[ -z "${DG_GATE_MODE}" && ( ${#DG_GATE_PASS_HOSTS[@]} -gt 0 || -n "${DG_GATE_WAIT_MS}" \
-                    || -n "${DG_GATE_FALLBACK}" || "${DG_GATE_ALLOW_OPEN_DEFAULT}" == "1" ) ]]; then
-                usage_error "instrument: --pass-host, --wait-ms, --fallback and --allow-open-default apply to --enforce and --observe only"
+                    || -n "${DG_GATE_FALLBACK}" || "${DG_GATE_ALLOW_OPEN_DEFAULT}" == "1" || -n "${DG_GATE_DENY_ON}" ) ]]; then
+                usage_error "instrument: --pass-host, --wait-ms, --fallback, --allow-open-default and --written-policy apply to --enforce and --observe only"
             fi
             if [[ "${DG_GATE_FALLBACK}" == "allow" && "${DG_GATE_ALLOW_OPEN_DEFAULT}" != "1" ]]; then
                 die "instrument --${DG_GATE_MODE}: --fallback allow lets every request the pass list does not name leave unjudged while the verdict service is slow or down; pass --allow-open-default to accept that. Mutating nothing."
