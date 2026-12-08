@@ -657,6 +657,8 @@ def test_build_opa_input_destination_matching_whitelist_is_internal(monkeypatch)
             "data_destination_categories": ["internal"],
             "data_destination_url": "https://svc.corp.internal/x",
             "data_destination_trust_level": "UNKNOWN",
+            "data_destination_trust_level_category": "UNTRUSTED",
+            "data_destination_types": ["unknown"],
         }
     ]
     assert _only_flow(payload)["event_type"] == "internal_sharing"
@@ -674,6 +676,8 @@ def test_build_opa_input_destination_not_matching_whitelist_is_external(monkeypa
             "data_destination_name": "evil.example.com",
             "data_destination_categories": ["external"],
             "data_destination_trust_level": "UNTRUSTED_EXTERNAL",
+            "data_destination_trust_level_category": "UNTRUSTED",
+            "data_destination_types": ["unknown"],
         }
     ]
     assert _only_flow(payload)["event_type"] == "external_sharing"
@@ -767,6 +771,7 @@ def test_build_opa_input_response_flow_swaps_source_and_destination():
             "data_destination_name": "agent-a",
             "data_destination_categories": ["internal"],
             "data_destination_trust_level": "UNKNOWN",
+            "data_destination_trust_level_category": "UNTRUSTED",
         }
     ]
     assert response["event_type"] == "data_import"

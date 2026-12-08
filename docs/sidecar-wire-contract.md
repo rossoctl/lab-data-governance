@@ -188,6 +188,7 @@ handles `openinference.span.kind`.
 | `mcp.method`, `mcp.tool` | request, mcp | `tools/call`, `get_weather` | `mcp.tool` only for `tools/call` |
 | `inference.model` | request, inference | `qwen2.5:7b` | from the parsed request body |
 | `lineage.principal.sub`, `lineage.principal.client` | request, inbound, only when a gate plugin validated a JWT | `alice` | raw identity facts, never inferred from a network address |
+| `lineage.principal.roles` | request, inbound, only when a gate plugin validated a JWT | `["tester"]` | the validated token's realm roles, an array (or a comma-separated string); dg reads them into a flow's `accessing_user.user_roles` for rules with `unless` (docs/policy-text-rules.md). Not emitted by the producer yet: until it is, every caller holds no role |
 | `input.value` | request, with `capture_io` | `{"city":"Tokyo"}` | see §5 |
 | `output.value` | response, with `capture_io` | `{...}` | see §5; absent when the protocol's parser yielded nothing, and for `http` when the body was streamed, cut or refused by the listener, changed in length by a rewriter, denied, or not text |
 | `http.status_code` | response, when a status was produced | `200` | |

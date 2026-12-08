@@ -120,6 +120,18 @@ def _str_or_none(value: object) -> str | None:
     return None
 
 
+def _roles_or_none(value: object) -> tuple[str, ...] | None:
+    """``lineage.principal.roles`` — the validated caller's realm roles, an
+    array attribute or a comma-separated string — as a sorted tuple of
+    distinct non-empty names, else ``None``."""
+    if isinstance(value, str):
+        value = value.split(",")
+    if not isinstance(value, list):
+        return None
+    roles = sorted({r.strip() for r in value if isinstance(r, str) and r.strip()})
+    return tuple(roles) or None
+
+
 def _fetch_anchor(tx: db.Transaction, interaction_id: str) -> utils.AnchorFacts | None:
     """The wire facts of the interaction's anchor (request) span, or ``None``
     when the interaction has no anchor span or the anchor carries none of the
@@ -136,6 +148,7 @@ def _fetch_anchor(tx: db.Transaction, interaction_id: str) -> utils.AnchorFacts 
         url_scheme=_str_or_none(attributes.get("url.scheme")),
         url_path=_str_or_none(attributes.get("url.path")),
         principal_sub=_str_or_none(attributes.get("lineage.principal.sub")),
+        principal_roles=_roles_or_none(attributes.get("lineage.principal.roles")),
     )
     if facts == utils.AnchorFacts():
         return None
