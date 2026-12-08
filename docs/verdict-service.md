@@ -20,7 +20,9 @@ GitHub clones only, and `run-all.sh` runs the whole experiment and checks each s
 | `exchange_id`, `waited_ms` | always | the exchange asked about; the time this request waited |
 | `verdict`, `version` | decided, unjudged | the record's enforcement type as the policy wrote it (a gate denies only those in its `deny_on`, by default `block`), and its version |
 | `reason` | unjudged | `body_not_captured` or `body_truncated` |
+| `tier` | decided, unjudged, when the record has a tier row | the tier of evidence that decided the record: `0` classification, `1` the labels known inside the conversation, `2` the crossed labels (below); on a non-block, the highest tier asked; left out for a record with no tier row (below) |
 | `rules` | decided, unjudged | the rule ids that fired on the record; `[]` when none |
+| `sentences` | decided, unjudged, when a rule written from a policy's text fired | the sentences of those rules, verbatim and each once ([policy-text-rules.md](policy-text-rules.md)), so the gate's refusal can quote the policy; the verdict is the policy's outcome, `mask`, `redact`, `require_approval` or `escalate` as well as `block` |
 | `labels` | decided, unjudged | the sorted distinct categories of the request payload's own findings (a finding's entity type when its category is empty); `[]` when none or not classified |
 | `redacted_payload` | a `block`, decided or unjudged, whose payload renders | the classifier's text of the payload, each finding replaced by `[<label>]` |
 
@@ -31,6 +33,56 @@ GitHub clones only, and `run-all.sh` runs the whole experiment and checks each s
   is not text or not whole, a parser that reduced it to nothing); so is neither a value nor a size, from a sidecar older
   than contract v1.8. A value ending `…[truncated]` is `body_truncated`. The answer comes at once, with no wasted wait.
 - **`pending`:** `wait_ms` passed with no record, or before the read of it came back.
+
+**The tier.** Leg-ready asks the policy per tier of evidence on one snapshot (classification; with
+`RISK_INHERITED_LABELS=on` the labels known inside the conversation; with `LABEL_CROSS_CONVERSATION=on` too the
+crossed labels), keeps the strictest decision on the catalog's enforcement order (among equals the highest tier's; an
+enforcement type the order does not rank, or none, ranks with `allow`, so a lower tier's `allow` never replaces the
+full evidence's answer, and a lower tier's `block` or `redact` does), and records the tier that decided it: the first
+tier that blocks, else the highest asked (`interaction_risk_tiers`, one row per record version, `0` with inherited
+labels off). A version's tier is the tier it was decided at when it was written: a later computation that reaches the
+same record at another tier writes nothing, so the stored and served tier stays. When a lower tier cannot be asked, a
+block already answered stands, at the first tier that blocked; if only the full evidence's answer blocks, the record
+says the first tier past the failure that has the full evidence (the highest, unless nothing crossed into the leg),
+and that tier stays when the policy answers again. A version with no tier row has no tier: one written before
+migration 0033 or while the database was below it, one written by a leg-ready pod still on an older image during a
+rollout, and every version written before a downgrade of 0033, which drops the table with its rows for good. Each
+computation of a leg asks the policy for the full evidence when the evidence changed, and for each lower tier whose
+input differs from the full evidence's and from the tier below it every time: with inherited labels off one round
+trip, none for a leg re-delivered with unchanged evidence; with `RISK_INHERITED_LABELS=on` up to two, one on such a
+leg; with the cross switch on too up to three, two on such a leg. A priority decision waits for each of those round
+trips before its record is written; an early block (below) is written after one,
+asked before them. A version stricter than the latest earlier one that evidenced the same legs is a
+late finding (`late` on its row, leg-ready's `late_findings_total`); it does not reach back. Both are stored in
+`interaction_risk_tiers`: this route is the only one that serves `tier`, and no API serves `late` (the `/risk/*` API
+and the UI show neither).
+
+**The early block.** A decision is released when it is a block, or when the evidence is complete. With
+`RISK_INHERITED_LABELS=on` a request leg is ready only once label lineage has derived it, and a request the classifier
+alone would block used to wait for that. Now, when a waited request is classified and label lineage is not ready for
+it (not derived yet, or a correction pending), leg-ready's priority decision arm asks the policy once on the
+classification alone. A block is written at once, at tier 0, and the service answers from it like any record; no later
+tier relaxes a block. Any other answer is not written and the exchange waits for the full computation as before. The
+early record is only ever the first for its legs: it is not written when one exists. The full computation follows when
+label lineage is ready and writes a new version if the labels change the record; until then the latest record of that
+exchange, in the console and in the trace's record too, carries the classification alone. The cost is
+one more round trip for every waited request that label lineage has not made ready, blocked or not: the early answer is not cached and the full computation asks as ever.
+When the policy cannot answer the early question, that request stays waiting and is asked again on the arm's next pass; the ready requests behind it are still reached in the same pass (one that needs the policy and cannot have it stops the pass, as it always did), and no other early question is asked in it.
+`LEG_READY_EARLY_BLOCK=off` on leg-ready restores the wait; leg-ready counts `early_blocks_total`. The service itself is unchanged: it reads
+records and never calls the policy. What is not built: an allow on incomplete evidence at the gate's limit, marked
+with the tier reached; nothing changes in what the gate receives there.
+
+**The tier after an early block.** The version that follows an early block states the tier its own computation
+reached, which can be higher than the early record's when a lower tier cannot be asked. An example, with both switches
+on:
+
+1. The early block writes version 1 at tier 0.
+2. Label lineage becomes ready, the labels change the record, and the full computation asks the policy again.
+3. Its call for tier 0 times out, so tier 1 is not asked; the full evidence blocks.
+4. Version 2 is written at tier 2 (the rule above for a tier that cannot be asked), and this route then serves
+   tier 2 for a block the classification alone gives.
+
+Both versions are a block and the second is not a late finding; the tier of version 1 stays in its row.
 
 **What the gate does with `unjudged`.** It refuses the answer unless its verdict is one it denies anyway, with one
 exception: with `capture_io` off it lets a `body_not_captured` body through, because whoever turned capture off gave up
@@ -89,7 +141,8 @@ Three things keep the answer inside the time the gate holds the request:
   pass, while someone still waits on it.
 - **Priority decision** (`VERDICT_PRIORITY_DECISION` here, `LEG_READY_PRIORITY_DECISION` on leg-ready). The service names
   the waited interaction on `dg_priority_decision`, and leg-ready computes it as soon as its request leg is ready, out
-  of `seq` order, in a turn shared with the cursor arm. A lost notify costs only latency; the cursor arm still reaches
+  of `seq` order, in a turn shared with the cursor arm; a request that is classified while label lineage is not ready
+  is asked the early question first (the early block, above). A lost notify costs only latency; the cursor arm still reaches
   the leg.
 
 The sidecar must export its request span well inside `wait_ms`, which is lineage's `export_delay_ms`: the service can

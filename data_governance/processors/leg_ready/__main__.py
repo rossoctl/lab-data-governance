@@ -86,16 +86,18 @@ def main() -> int:
         return 2
 
     # RISK_INHERITED_LABELS decides this consumer's readiness and its recompute
-    # drain: an unsupported value (`all`, a typo) stops it here with the message,
-    # before any DB work, rather than as a traceback mid-drain.
-    from data_governance.risk.config import inherited_labels_mode
+    # drain, LABEL_CROSS_CONVERSATION whether labels from other conversations reach
+    # its decisions: an unsupported value (`all`, a typo) stops it here with the
+    # message, before any DB work, rather than as a traceback mid-drain.
+    from data_governance.risk.config import cross_conversation, inherited_labels_mode
 
     try:
-        mode = inherited_labels_mode()
+        mode, crossed = inherited_labels_mode(), cross_conversation()
     except ValueError as exc:
         sys.stderr.write(f"{exc}\n")
         return 2
-    log.info("inherited labels %s (RISK_INHERITED_LABELS)", mode)
+    log.info("inherited labels %s (RISK_INHERITED_LABELS), across conversations %s (LABEL_CROSS_CONVERSATION)",
+             mode, ("on" if mode == "on" else "on, no effect while inherited labels are off") if crossed else "off")
 
     db.configure(dsn)
 
@@ -141,12 +143,19 @@ def main() -> int:
     # engine, injected as the two-phase observer. Import here (not at module
     # top) so the bare consumer never pays the risk-engine import cost when
     # switched off.
-    observer = None
+    observer = early = None
     if os.environ.get("RISK_ENGINE_OBSERVER", "on").lower() not in ("off", "0", "false"):
-        from data_governance.risk.engine.observer import make_risk_observer
+        from data_governance.risk.engine.observer import make_early_block_observer, make_risk_observer
         from data_governance.risk.engine.opa import create_opa_client
 
-        observer = make_risk_observer(create_opa_client())
+        opa_client = create_opa_client()
+        observer = make_risk_observer(opa_client)
+        # The early block: a waited request that is classified, with label lineage
+        # not ready, is asked on the classification alone, and a block is released
+        # at once. It can only happen with inherited labels on (off, a classified
+        # leg is a ready leg). LEG_READY_EARLY_BLOCK=off waits for full readiness.
+        if os.environ.get("LEG_READY_EARLY_BLOCK", "on").lower() not in ("off", "0", "false"):
+            early = make_early_block_observer(opa_client)
         log.info("risk engine observer enabled (set RISK_ENGINE_OBSERVER=off to disable)")
     else:
         log.info("risk engine observer DISABLED via RISK_ENGINE_OBSERVER")
@@ -179,8 +188,10 @@ def main() -> int:
                 if observer is not None and os.environ.get("LEG_READY_PRIORITY_DECISION", "on").lower() not in ("off", "0", "false"):
                     from . import priority_decision
 
-                    priority_decision.start(observer, stop_event, dsn, guard=lock.check)
-                    log.info("priority decision enabled (set LEG_READY_PRIORITY_DECISION=off to disable)")
+                    priority_decision.start(observer, stop_event, dsn, guard=lock.check, early=early)
+                    log.info("priority decision enabled (set LEG_READY_PRIORITY_DECISION=off to disable); "
+                             "early block %s (LEG_READY_EARLY_BLOCK)%s", "on" if early is not None else "off",
+                             "" if early is None or mode == "on" else ", no effect while inherited labels are off")
                 driver.run(stop_event, dsn, observer=observer, guard=lock.check)
         except db.LockWaitStopped:
             log.info("stopped while waiting for the sole-consumer lock")

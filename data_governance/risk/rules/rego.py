@@ -81,7 +81,12 @@ _SCALAR_RULE_FIELDS = ("event_type",)
 
 _RULE_METADATA_FIELDS = (
     "rule_id", "rule_name", "rule_categories", "rule_sources", "rule_decision",
+    "source_text",
 )
+
+# What dg's flow says of a payload's state when it knows nothing more
+# (docs/policy-text-rules.md): raw, so a rule for raw data fires on it.
+_DEFAULT_TRANSFORMATIONS = ["RAW"]
 
 
 def _lit(value: Any) -> str:
@@ -138,6 +143,14 @@ def _check_supported_fields(
             )
 
 
+def _list_clause(required: list[Any], have: str, loop_var: str, *, any_of: bool) -> str:
+    """A rule-side list against an input-side list: every value (a shipped
+    rule, "all of") or at least one (a rule written from text, "any of")."""
+    if any_of:
+        return f"count([{loop_var} | some {loop_var} in {_lit(required)}; {loop_var} in {have}]) > 0"
+    return f"every {loop_var} in {_lit(required)} {{ {loop_var} in {have} }}"
+
+
 def _object_field_clauses(
     rule_id: str,
     var: str,
@@ -146,10 +159,12 @@ def _object_field_clauses(
     path: str,
     scalar_fields: tuple[str, ...],
     subset_fields: dict[str, str],
+    any_of: bool = False,
 ) -> list[str]:
     """All sparse scalar/list constraints on one bound input object.
 
-    Scalars compare exactly; primitive lists require every authored value.
+    Scalars compare exactly; primitive lists require every authored value, or
+    with *any_of* (a rule written from text) one of them.
     Every field must have a runtime source and a translation.
     """
     _check_supported_fields(
@@ -161,14 +176,15 @@ def _object_field_clauses(
     ]
     for field, loop_var in subset_fields.items():
         if field in constraints:
-            lines.append(
-                f"every {loop_var} in {_lit(constraints[field])} "
-                f"{{ {loop_var} in {var}.{field} }}"
-            )
+            lines.append(_list_clause(
+                constraints[field], f"{var}.{field}", loop_var, any_of=any_of,
+            ))
     return lines
 
 
-def _data_item_clause(rule_id: str, item: dict[str, Any], index: int) -> str:
+def _data_item_clause(
+    rule_id: str, item: dict[str, Any], index: int, *, any_of: bool = False,
+) -> str:
     """One ``data_items[]`` entry: matched if *some* input data item
     satisfies every field the rule specifies on this entry."""
     var = _rule_var(rule_id, "item", index)
@@ -180,6 +196,7 @@ def _data_item_clause(rule_id: str, item: dict[str, Any], index: int) -> str:
             "regulatory_tags": "t", "list_of_entities": "e",
             "list_of_domains": "d", "identity_bundles": "b",
         },
+        any_of=any_of,
     ))
     for entity_index, entity in enumerate(item.get("entities", [])):
         # Include the parent item index: entities in distinct item predicates
@@ -194,12 +211,13 @@ def _data_item_clause(rule_id: str, item: dict[str, Any], index: int) -> str:
                 "data_type", "classification_level",
             ),
             subset_fields={"regulatory_tags": "t"},
+            any_of=any_of,
         ))
     return "\n    ".join(lines)
 
 
 def _data_destination_clause(
-    rule_id: str, destination: dict[str, Any], index: int
+    rule_id: str, destination: dict[str, Any], index: int, *, any_of: bool = False,
 ) -> str:
     """One ``data_destinations[]`` entry: matched if *some* input
     destination satisfies every field the rule specifies on this entry."""
@@ -210,9 +228,10 @@ def _data_destination_clause(
         path="data_destinations[]",
         scalar_fields=(
             "data_destination_name", "data_destination_url",
-            "data_destination_trust_level",
+            "data_destination_trust_level", "data_destination_trust_level_category",
         ),
-        subset_fields={"data_destination_categories": "c"},
+        subset_fields={"data_destination_categories": "c", "data_destination_types": "y"},
+        any_of=any_of,
     ))
     return "\n    ".join(lines)
 
@@ -241,33 +260,88 @@ def _processing_agent_clause(rule_id: str, agent: dict[str, Any], index: int) ->
     return "\n    ".join(lines)
 
 
-def _accessing_user_clause(rule_id: str, user: dict[str, Any]) -> list[str]:
+def _accessing_user_clause(
+    rule_id: str, user: dict[str, Any], *, any_of: bool = False,
+) -> list[str]:
     _check_supported_fields(rule_id, user, {"username", "user_roles"}, path="accessing_user")
-    # The adapter's required user_roles key is always []: no role facts exist.
-    # An empty constraint is vacuous, but a required role can never match.
-    if user.get("user_roles"):
-        _check_supported_fields(rule_id, {"user_roles": user["user_roles"]}, set(),
-                                path="accessing_user")
+    # user_roles are the accessing user's realm roles, as the gate validated
+    # them (lineage.principal.roles); [] when the call names none.
     clauses = []
     if "username" in user:
         clauses.append(_scalar_clause("accessing_user.username", user["username"]))
     if "user_roles" in user:
-        roles = _lit(user["user_roles"])
-        clauses.append(f"every r in {roles} {{ r in flow.accessing_user.user_roles }}")
+        clauses.append(_list_clause(
+            user["user_roles"], "flow.accessing_user.user_roles", "r",
+            any_of=any_of and bool(user["user_roles"]),
+        ))
     return clauses
 
 
-def _rule_predicate_clauses(rule: dict[str, Any]) -> list[str]:
+def _data_lineage_clause(rule_id: str, lineage: dict[str, Any], *, any_of: bool) -> list[str]:
+    """``data_lineage.transformations``: the payload's states. A flow that
+    states none is raw (:data:`_DEFAULT_TRANSFORMATIONS`)."""
+    _check_supported_fields(rule_id, lineage, {"transformations"}, path="data_lineage")
+    if "transformations" not in lineage:
+        return []
+    have = (
+        f'object.get(flow, ["data_lineage", "transformations"], '
+        f"{_lit(_DEFAULT_TRANSFORMATIONS)})"
+    )
+    return [_list_clause(lineage["transformations"], have, "x", any_of=any_of)]
+
+
+def _unless_name(index: int) -> str:
+    """The helper deciding rule *index*'s exception; by position, so two rule
+    ids that sanitise alike can never share one."""
+    return f"_unless_{index}"
+
+
+def _unless_block(rule_id: str, unless: dict[str, Any], index: int) -> str:
+    """The exception of one rule as a Rego function, true when *flow* meets
+    it: every person the flow names holds one of the roles (a flow names one,
+    ``accessing_user``), or every processing agent it names is listed. A flow
+    naming no person, or no agent, does not meet that part."""
+    _check_supported_fields(
+        rule_id, unless, {"accessing_user_roles", "processing_agents"}, path="unless",
+    )
+    name = _unless_name(index)
+    blocks = []
+    if unless.get("accessing_user_roles"):
+        roles = _lit(unless["accessing_user_roles"])
+        blocks.append(
+            f"{name}(flow) if {{\n"
+            f"    people := [flow.accessing_user]\n"
+            f"    every p in people {{ count([r | some r in p.user_roles; r in {roles}]) > 0 }}\n"
+            f"}}"
+        )
+    if unless.get("processing_agents"):
+        agents = _lit(unless["processing_agents"])
+        blocks.append(
+            f"{name}(flow) if {{\n"
+            f"    count(flow.processing_agents) > 0\n"
+            f"    every a in flow.processing_agents {{ a.agent_name in {agents} }}\n"
+            f"}}"
+        )
+    return "\n\n".join(blocks)
+
+
+def _rule_predicate_clauses(rule: dict[str, Any], index: int = 0) -> list[str]:
     """Every top-level predicate clause for one rule, per the field ->
     predicate mapping in the module docstring. A field absent from *rule*
-    contributes no clause."""
+    contributes no clause.
+
+    A rule written from text (it carries ``source_text``) reads each list as
+    "any of" its values; a shipped rule, as "all of". Every shipped list has
+    one value, so its Rego is the same either way and is kept as it was."""
     _check_supported_fields(
         rule["rule_id"], rule,
         set(_RULE_METADATA_FIELDS) | set(_SCALAR_RULE_FIELDS) | {
             "requested_actions", "accessing_user", "data_items",
             "data_destinations", "data_sources", "processing_agents",
+            "data_lineage", "unless",
         },
     )
+    any_of = "source_text" in rule
 
     clauses: list[str] = []
 
@@ -279,26 +353,34 @@ def _rule_predicate_clauses(rule: dict[str, Any]) -> list[str]:
         clauses.append(_set_subset_clause("requested_actions", rule["requested_actions"]))
 
     if "accessing_user" in rule:
-        clauses.extend(_accessing_user_clause(rule["rule_id"], rule["accessing_user"]))
+        clauses.extend(_accessing_user_clause(
+            rule["rule_id"], rule["accessing_user"], any_of=any_of,
+        ))
 
     rule_id = rule["rule_id"]
 
-    for index, item in enumerate(rule.get("data_items", [])):
-        clauses.append(_data_item_clause(rule_id, item, index))
+    for n, item in enumerate(rule.get("data_items", [])):
+        clauses.append(_data_item_clause(rule_id, item, n, any_of=any_of))
 
-    for index, destination in enumerate(rule.get("data_destinations", [])):
-        clauses.append(_data_destination_clause(rule_id, destination, index))
+    for n, destination in enumerate(rule.get("data_destinations", [])):
+        clauses.append(_data_destination_clause(rule_id, destination, n, any_of=any_of))
 
-    for index, source in enumerate(rule.get("data_sources", [])):
-        clauses.append(_data_source_clause(rule_id, source, index))
+    for n, source in enumerate(rule.get("data_sources", [])):
+        clauses.append(_data_source_clause(rule_id, source, n))
 
-    for index, agent in enumerate(rule.get("processing_agents", [])):
-        clauses.append(_processing_agent_clause(rule_id, agent, index))
+    if "data_lineage" in rule:
+        clauses.extend(_data_lineage_clause(rule_id, rule["data_lineage"], any_of=any_of))
+
+    for n, agent in enumerate(rule.get("processing_agents", [])):
+        clauses.append(_processing_agent_clause(rule_id, agent, n))
+
+    if rule.get("unless"):
+        clauses.append(f"not {_unless_name(index)}(flow)")
 
     return clauses
 
 
-def _rule_block(rule: dict[str, Any]) -> str:
+def _rule_block(rule: dict[str, Any], index: int = 0) -> str:
     """One ``triggered_rules contains "<id>" if { ... }`` block. Every clause
     reads the same ``flow``, bound once by ``some flow in input.flows`` (which
     walks the flows of both legs, whatever their keys): the rule fires when
@@ -307,12 +389,15 @@ def _rule_block(rule: dict[str, Any]) -> str:
     clauses at all (every match field absent) always fires — that is what the
     schema's all-optional match fields mean structurally, though no shipped
     rule is actually shapeless like this."""
-    clauses = _rule_predicate_clauses(rule)
+    clauses = _rule_predicate_clauses(rule, index)
     rule_id_literal = _lit(rule["rule_id"])
     if not clauses:
         return f"triggered_rules contains {rule_id_literal} if {{\n    true\n}}"
     body = "\n    ".join(["some flow in input.flows", *clauses])
-    return f"triggered_rules contains {rule_id_literal} if {{\n    {body}\n}}"
+    block = f"triggered_rules contains {rule_id_literal} if {{\n    {body}\n}}"
+    if rule.get("unless"):
+        block += "\n\n" + _unless_block(rule["rule_id"], rule["unless"], index)
+    return block
 
 
 def _rank_object(order: tuple[str, ...]) -> str:
@@ -456,12 +541,20 @@ def compile_policy(
             schema = json.load(f)
         jsonschema.validate(instance=policy, schema=schema)
 
-    rule_blocks = "\n\n".join(_rule_block(rule) for rule in policy["rules"])
+    rule_blocks = "\n\n".join(
+        _rule_block(rule, index) for index, rule in enumerate(policy["rules"])
+    )
     combining = _combining_block(policy)
 
     parts = [f"package {_PACKAGE}", ""]
     if rule_blocks:
         parts.append(rule_blocks)
+        parts.append("")
+    else:
+        # No rule: triggered_rules is still a (empty) set, or every
+        # reference to it below is unsafe and OPA refuses the module — the
+        # policy of an organisation whose sentences made no rule.
+        parts.append("triggered_rules contains id if {\n    some id in set()\n}")
         parts.append("")
     parts.append(combining)
     return "\n".join(parts).rstrip() + "\n"

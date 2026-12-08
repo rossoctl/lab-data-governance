@@ -39,9 +39,20 @@ This reads what the sidecar reports, no further. For a2a, mcp and inference the 
 is the parser's reduction (contract §5): what a parser leaves out of it no record
 judges, and no span fact says it was left out, so such an exchange answers ``decided``.
 
+**The tier.** An answer with a record carries ``tier``, the tier of evidence that
+decided it (0 classification, 1 the labels known inside the conversation, 2 the
+crossed labels; ``interaction_risk_tiers``), left out for a version written before
+migration 0033. A record is written once its leg is ready with all the evidence
+leg-ready waits for, with one exception: a block on the classification alone is
+written, at tier 0, as soon as a waited request is classified (leg-ready's early
+block), so that answer comes before label lineage. No other answer is given early.
+
 **What was caught.** An answer with a record carries ``rules``, the record's
 ``triggered_rule_ids``, and ``labels``, the sorted distinct categories of the request
-payload's own findings (a finding's entity type when its category is empty). A
+payload's own findings (a finding's entity type when its category is empty). When rules
+written from a policy's text fired (issue #394), ``sentences`` quotes them: the
+sentences of those rules as stored now, each once, so the caller's refusal can name
+the policy's words; left out when none did. A
 ``block`` also carries ``redacted_payload``: the classifier's own projection of the
 payload (:func:`~data_governance.processors.classification.projection.project`, whose
 text the findings' offsets index), each finding replaced by ``[<label>]``; overlapping
@@ -90,7 +101,7 @@ order (:mod:`data_governance.processors.leg_ready.priority_decision`). ``VERDICT
 does neither: the wait is the cursor path's alone.
 
 One structured log line per request (``verdict {...}``): trace, exchange,
-interaction id, status, state, verdict, waited_ms, whether this process
+interaction id, status, state, verdict, tier, reason, waited_ms, error, whether this process
 classified the request payload, and the classification ms.
 """
 
@@ -113,6 +124,7 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import BaseRoute, Route
 
 from data_governance import db, retrieval
+from data_governance.risk.rules import written
 from data_governance.processors.classification.projection import project
 from data_governance.processors.interactions.procedure import _interaction_id
 
@@ -304,6 +316,11 @@ def _read_states(keys: list[_Key], notify_undecided: bool = False) -> dict[str, 
             r = risk[iid]
             record = {"state": "decided", "verdict": r.enforcement_type, "exchange_id": exchange_of[iid],
                       "version": r.version, "rules": r.triggered_rule_ids, "labels": []}
+            if r.tier is not None:
+                record["tier"] = r.tier
+            said = written.sentences(list(r.triggered_rule_ids or []))
+            if said:
+                record["sentences"] = said
             if request.unread_body is not None:
                 record.update(state="unjudged", reason=request.unread_body)
         states[iid] = _State(record, request.payload_hash, request.payload_stored, request.classified)
@@ -559,7 +576,7 @@ class VerdictService:
 
 def _answer(status: int, body: dict[str, Any], fields: dict[str, Any]) -> Response:
     log.info("verdict %s", json.dumps({**fields, "status": status, **{
-        k: body.get(k) for k in ("state", "verdict", "reason", "waited_ms", "error") if k in body
+        k: body.get(k) for k in ("state", "verdict", "tier", "reason", "waited_ms", "error") if k in body
     }}, separators=(",", ":")))
     return JSONResponse(body, status_code=status)
 

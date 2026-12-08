@@ -7,7 +7,8 @@ triggers reaching the change hub:
 - decided: a record that evidences the request leg answers at once; one written
   during the wait answers promptly; a record that does not evidence an existing
   request leg is no answer; when the interaction has no request leg at all, its
-  latest record is the answer; ``require_approval`` is returned as decided;
+  latest record is the answer; ``require_approval`` is returned as decided; the tier that
+  decided the record is answered when it has one;
 - unjudged: a record whose request body was not captured or was cut says so, at once,
   with the record's verdict; a body-size fact of 0 or a payload is what makes it decided;
 - what was caught: rules, labels and, on a block, the payload with each finding replaced;
@@ -142,16 +143,16 @@ def _seed(dsn: str, iid: str = _IID, trace: str = _TRACE, *, payload_hash: str |
 
 
 def _write_record(dsn: str, iid: str = _IID, trace: str = _TRACE, *, enforcement: str | None = "block",
-                  legs: str = "{request}") -> None:
+                  legs: str = "{request}", rules: str = "{DG-001}") -> None:
     with psycopg.connect(dsn) as conn:
         conn.execute(
             "INSERT INTO interaction_risk_records (interaction_id, trace_id, caller_entity_id, "
             "callee_entity_id, version, computed_at, risk_level, enforcement_type, "
             "policy_event_count, triggered_rule_ids, legs_evidenced) "
             "SELECT %s, %s, 'ent-caller', 'ent-callee', COALESCE(MAX(version), 0) + 1, now(), "
-            "'critical', %s, 1, '{DG-001}', %s::text[] "
+            "'critical', %s, 1, %s::text[], %s::text[] "
             "FROM interaction_risk_records WHERE interaction_id = %s",
-            (iid, trace, enforcement, legs, iid),
+            (iid, trace, enforcement, rules, legs, iid),
         )
         conn.commit()
 
@@ -181,6 +182,25 @@ def test_existing_record_answers_at_once(serve, configured_db) -> None:
     assert body["version"] == 1
     assert body["rules"] == ["DG-001"]
     assert sorted(body) == ["exchange_id", "labels", "rules", "state", "verdict", "version", "waited_ms"]
+
+
+def test_the_answer_names_the_tier_that_decided_the_record(serve, configured_db, caplog) -> None:
+    """Additive: a record with its interaction_risk_tiers row answers ``tier`` beside the fields above, and the
+    log line says it; a record without one (written before migration 0033) answers as before."""
+    _seed(configured_db)
+    _write_record(configured_db)
+    with psycopg.connect(configured_db) as conn:
+        conn.execute("INSERT INTO interaction_risk_tiers (interaction_id, version, tier, late) VALUES (%s, 1, 2, true)",
+                     (_IID,))
+        conn.commit()
+    caplog.set_level(logging.INFO, logger=verdict_routes.log.name)
+    with serve() as (base, _app):
+        body = _get(base, 0).json()
+    assert body["tier"] == 2 and body["verdict"] == "block" and body["version"] == 1
+    assert sorted(body) == ["exchange_id", "labels", "rules", "state", "tier", "verdict", "version", "waited_ms"]
+    (line,) = [json.loads(r.getMessage()[len("verdict "):]) for r in caplog.records
+               if r.name == verdict_routes.log.name and r.getMessage().startswith("verdict {")]
+    assert line["tier"] == 2
 
 
 def test_no_record_waits_then_pending(serve) -> None:
@@ -263,6 +283,26 @@ def test_require_approval_is_decided(serve, configured_db) -> None:
         body = _get(base, 100).json()
     assert body["state"] == "decided"
     assert body["verdict"] == "require_approval"
+
+
+def test_a_written_policys_outcome_is_answered_with_its_sentences(serve, configured_db) -> None:
+    """Issue #394: the verdict is the policy's own outcome (mask), and the sentences of the written rules
+    that fired are quoted, each once, so the gate's refusal can name them; a shipped rule has none."""
+    _seed(configured_db)
+    sentence = "Phone numbers must be masked before they are sent to an external destination."
+    rule = {"rule_id": "R1", "source_text": sentence, "rule_decision": {"enforcement_type": "mask"}}
+    with psycopg.connect(configured_db) as conn:
+        conn.execute(
+            "INSERT INTO written_rules (scope_kind, agent_name, policy_name, policy_version, writer, rules, unclear) "
+            "VALUES ('organisation', '', 'Security policy', 'v1', 'sentry', %s::jsonb, '[]'::jsonb)",
+            (json.dumps([rule]),),
+        )
+        conn.commit()
+    _write_record(configured_db, enforcement="mask", rules="{org/R1,DG-001}")
+    with serve() as (base, _app):
+        body = _get(base, 0).json()
+    assert body["verdict"] == "mask" and body["rules"] == ["org/R1", "DG-001"]
+    assert body["sentences"] == [sentence]
 
 
 def test_a_decided_record_with_no_verdict_is_returned_as_is(serve, configured_db) -> None:
@@ -947,3 +987,34 @@ def test_the_full_api_does_not_serve_the_verdict(api_server, configured_db) -> N
     r = httpx.get(f"http://{api_server.host}:{api_server.port}/enforce/v1/verdicts/{_TRACE}/{_EXCHANGE}",
                   timeout=5)
     assert r.status_code == 404
+
+
+# --- the early block ---------------------------------------------------------------
+
+
+@pytest.mark.parametrize("policy, state, verdict", [("block", "decided", "block"), ("allow", "pending", None)])
+def test_a_classifier_block_answers_before_label_lineage_and_an_allow_does_not(
+        serve, configured_db, monkeypatch, policy, state, verdict) -> None:
+    """What the service answers after leg-ready's priority decision arm has served the exchange (the arm is
+    driven here by hand; the notify that names the exchange has its own tests): with inherited labels on, the
+    request is classified and label lineage has not derived it. A block on the classification alone is a record like any other and the
+    service answers it, ``decided``, tier 0; anything else is not written, so the service has nothing to answer."""
+    from data_governance.processors.leg_ready import driver, priority_decision
+    from data_governance.risk.engine.observer import make_early_block_observer, make_risk_observer
+    from data_governance.risk.engine.opa import OpaDecision
+
+    class _Opa:
+        def evaluate(self, **_kwargs) -> OpaDecision:
+            return OpaDecision(risk_level="high", enforcement_type=policy, allowed_actions=[], explanation=None,
+                               triggered_rules=["DG-001"], confidence=0.5, policy_version="1")
+
+    monkeypatch.setattr(driver.risk_config, "inherited_labels_mode", lambda: "on")
+    _seed(configured_db, payload_hash="h-early", payload={"ssn": "123-45-6789"})
+    _classify(configured_db, "h-early", [])
+    arm = priority_decision.PriorityDecisionArm(make_risk_observer(_Opa()), early=make_early_block_observer(_Opa()))
+    arm.want(_IID)
+    arm.serve()
+    with serve() as (base, _app):
+        body = _get(base, 0).json()
+    assert body["state"] == state and body.get("verdict") == verdict
+    assert body.get("tier") == (0 if verdict else None)

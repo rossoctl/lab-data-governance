@@ -11,7 +11,7 @@ dg.sh component  [install|uninstall|status]
 dg.sh component  install [--no-build|--reuse-classification]
 dg.sh namespaces [list]
 dg.sh namespace  <ns> [instrument|status] [<entity>]
-dg.sh namespace  <ns> instrument --enforce|--observe [--pass-host <glob>]... [--wait-ms <n>] [--fallback deny|allow] [--allow-open-default]
+dg.sh namespace  <ns> instrument --enforce|--observe [--pass-host <glob>]... [--wait-ms <n>] [--fallback deny|allow] [--allow-open-default] [--written-policy]
 dg.sh namespace  <ns> fail-mode set <file>|show|validate <file>
 dg.sh namespace  <ns> gate-report [--since <time>]
 ```
@@ -126,8 +126,8 @@ accepted by `instrument`.
 ## The Sentry gate
 
 ```sh
-./deploy/dg.sh namespace <ns> instrument --enforce [--pass-host <glob>]... [--wait-ms <n>] [--fallback deny|allow] [--allow-open-default]
-./deploy/dg.sh namespace <ns> instrument --observe [--pass-host <glob>]... [--wait-ms <n>] [--fallback deny|allow] [--allow-open-default]
+./deploy/dg.sh namespace <ns> instrument --enforce [--pass-host <glob>]... [--wait-ms <n>] [--fallback deny|allow] [--allow-open-default] [--written-policy]
+./deploy/dg.sh namespace <ns> instrument --observe [--pass-host <glob>]... [--wait-ms <n>] [--fallback deny|allow] [--allow-open-default] [--written-policy]
 ```
 
 `instrument --enforce` does what `instrument` does and adds the Sentry gate to the namespace's
@@ -146,9 +146,10 @@ with these keys:
 | `fallback` | `--fallback deny` or `allow`: what a request gets when a slow or dead verdict service gives no verdict (`deny` refuses it with a 503, `allow` delivers it unjudged); left out without `--fallback`, which is the gate's default, `deny` |
 | `fail_mode` | the destination rows of the namespace's fail-mode document ([below](#the-fail-mode-document)), each with only the keys it has; left out when there is no document or it has none |
 | `sources` | one slice per source workload the document names: its defaults and its rows ([below](#the-fail-mode-document)); left out when no row names a source |
+| `deny_on` | with `--written-policy`: `block`, `mask`, `redact`, `require_approval`, `escalate`, the verdicts the gate refuses. A policy written from text may ask for the four after `block`, which the first version refuses, naming them ([policy-text-rules.md](policy-text-rules.md)); left out without the flag, which is the gate's default, `[block]`. A re-run without it keeps the namespace's `deny_on` |
 | `fail_mode_revision` | the [revision](#the-revision) of the namespace's fail-mode document, which the gate writes into the record of every request that got no verdict; left out when there is no document |
 
-Every other gate key keeps the gate's default (`deny_on` `[block]`, `pass_single_label`
+Every other gate key keeps the gate's default (`pass_single_label`
 true, so a cluster short name always passes). An existing `sentry-gate` entry anywhere in the source is
 replaced by this one. `--pass-host` replaces the pass list; without it a re-run keeps the list the
 namespace's gate carries, so emptying it means removing `pass_hosts` from the gate's entry in

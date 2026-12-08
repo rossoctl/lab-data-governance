@@ -1,0 +1,84 @@
+id: K19
+title: three earlier conversations
+cell: across/many/three
+line: U>A[s1 -], A>T2[s1 -], T2>V2[s1 -], V2>T2[-], T2>A[-], A>U[-] ~2min> U>A[s1 -], A>T2[s1 -], T2>V2[s1 -], V2>T2[-], T2>A[-],
+  A>U[-] ~2min> U>A[s1 -], A>T2[s1 -], T2>V2[s1 -], V2>T2[-], T2>A[-], A>U[-] ~2min> U>A[-], A>T2[-], T2>V2[-], V2>T2[s1@subject
+  -], T2>A[s1@subject -], A>T3[s1@subject -], T3>V3[s1@subject -]⚑, V3>T3[-], T3>A[-], A>U[-]
+units:
+  s1: SSN
+expect:
+  verdict:
+    'off': allow
+    conv: allow
+    cross: block
+  edges:
+  - s1 1>2
+  - s1 2>3
+  - s1 7>8
+  - s1 8>9
+  - s1 13>14
+  - s1 14>15
+  cross:
+  - s1 3>22 vo
+  - s1 9>22 vo
+  - s1 15>22 vo
+  - s1 22>23
+  - s1 23>24
+  - s1 24>25
+  evidence:
+    '3':
+      s1:
+      - classified SSN
+      - inherited
+    '9':
+      s1:
+      - classified SSN
+      - inherited
+    '15':
+      s1:
+      - classified SSN
+      - inherited
+    '22':
+      s1:
+      - crossed vo ambiguous
+    '23':
+      s1:
+      - crossed vo ambiguous
+    '24':
+      s1:
+      - crossed vo ambiguous
+    '25':
+      s1:
+      - crossed vo ambiguous
+classifier:
+  must_see:
+    '1':
+    - s1
+    '2':
+    - s1
+    '3':
+    - s1
+    '7':
+    - s1
+    '8':
+    - s1
+    '9':
+    - s1
+    '13':
+    - s1
+    '14':
+    - s1
+    '15':
+    - s1
+  must_miss:
+    '22':
+    - s1
+    '23':
+    - s1
+    '24':
+    - s1
+    '25':
+    - s1
+  authored: true
+notes: 'Three earlier conversations each send V2 the user''s SSN; the fourth gets it back: three edges, one per conversation
+  it is held from, value-only, ambiguous (three origins, R3); it blocks.'

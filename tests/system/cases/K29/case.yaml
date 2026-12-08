@@ -1,0 +1,66 @@
+id: K29
+title: the classifier alone blocks
+cell: across/tiers
+line: U>A[s1 s2 s3 s4 -], A>L[s1 s2 s3 -], L>A[s1 s2 s3 -], A>T1[s1 s2 s3 -], T1>V1[s1 s2 s3 -]⚑, V1>T1[-], T1>A[-], A>L[-],
+  L>A[-], A>T2[-], T2>V2[-], V2>T2[-], T2>A[-], A>L[-], L>A[-], A>U[-]
+units:
+  s1: SSN
+  s2: MRN
+  s3: DOB
+  s4: DIS
+expect:
+  verdict:
+    'off':
+    - block tier 0
+    conv:
+    - block tier 0
+    cross:
+    - block tier 0
+  edges:
+  - s1 1>2
+  - s1 2>3
+  - s1 3>4
+  - s1 4>5
+  - s2 1>2
+  - s2 2>3
+  - s2 3>4
+  - s2 4>5
+  - s3 1>2
+  - s3 2>3
+  - s3 3>4
+  - s3 4>5
+  - s1 1>4
+  - s2 1>4
+  - s3 1>4
+classifier:
+  must_see:
+    '1':
+    - s1
+    - s2
+    - s3
+    - s4
+    '2':
+    - s1
+    - s2
+    - s3
+    '3':
+    - s1
+    - s2
+    - s3
+    '4':
+    - s1
+    - s2
+    - s3
+    '5':
+    - s1
+    - s2
+    - s3
+  must_miss: {}
+  authored: false
+notes: 'C2: the classifier labels the three on the flagged leg, so tier 0 (classification alone) blocks. The history, every
+  version, predicted from the mechanism before the run: one version in every mode (both legs of the flagged exchange are on
+  the wire when leg-ready delivers its request; the response computes the same record). The policy is asked per tier on that
+  snapshot (off: tier 0 only; conv: 0 and 1, the chain''s labels reaching leg 5; cross: 0, 1 and 2, tier 2''s input equal
+  to tier 1''s), every tier blocks, and a block is decided at the first tier that blocks: [block tier 0] in every mode. That
+  the answer comes before any lineage is asked is timing, which this harness does not show: the record says the classifier
+  alone decided it.'

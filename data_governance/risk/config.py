@@ -70,7 +70,10 @@ __all__ = [
     "API_METRICS_TOP_TRACES_MAX_LIMIT",
     "INTERNAL_URL_WHITELIST_PATTERNS",
     "RULES_SOURCE",
+    "WRITTEN_POLICIES",
+    "OPA_POLICY_ID",
     "inherited_labels_mode",
+    "cross_conversation",
 ]
 
 
@@ -196,6 +199,16 @@ OPA_MAX_RETRIES = _int_env("RISK_OPA_MAX_RETRIES", 2)
 
 RULES_SOURCE = _str_env("RISK_RULES_SOURCE", "")
 
+# Rules written from a policy's text and the destinations other systems
+# write (issue #394, docs/policy-text-rules.md). ``on`` mounts their write
+# endpoints on the API and makes it OPA's policy source: it publishes the
+# stored rules (the shipped catalogue until an organisation policy is
+# written) at start and on each write, under OPA_POLICY_ID. OPA must then
+# load no policy of its own from disk, or the two modules collide. ``off``
+# (the default) changes nothing.
+WRITTEN_POLICIES = _str_env("RISK_WRITTEN_POLICIES", "off") == "on"
+OPA_POLICY_ID = _str_env("RISK_OPA_POLICY_ID", "data_governance")
+
 # --- api.risk_rules.* (issue #113) ------------------------------------------
 
 API_RISK_RULES_DEFAULT_LIMIT = _int_env("RISK_API_RISK_RULES_DEFAULT_LIMIT", 50)
@@ -276,8 +289,9 @@ INTERNAL_URL_WHITELIST_PATTERNS = _list_env("RISK_INTERNAL_URL_WHITELIST_PATTERN
 # OPA input, fingerprint and record are byte-identical to the engine without
 # label lineage. `on`: labels whose origin is in the same trace are forwarded,
 # leg readiness waits for the leg's label row, and the recompute requests label
-# lineage writes are drained. `all` would also forward origins found in other
-# conversations; it is rejected until cross-conversation label lineage exists.
+# lineage writes are drained. `all` is rejected: labels from other conversations
+# have their own switch, LABEL_CROSS_CONVERSATION (label lineage's, read here by
+# its parser, :func:`cross_conversation`), which the engine reads only while this is on.
 #
 # Read lazily (only leg-ready and the engine path consult it), so a typo stops
 # those, with this message, and nothing else that imports this module.
@@ -291,8 +305,8 @@ def parse_inherited_labels(raw: str | None) -> str:
     mode = (raw or "off").strip().lower()
     if mode == "all":
         raise ValueError(
-            "RISK_INHERITED_LABELS=all forwards labels from other conversations; it "
-            "arrives with cross-conversation label lineage (#273) — use off or on"
+            "RISK_INHERITED_LABELS=all is not a mode: cross-conversation labels are "
+            "switched by LABEL_CROSS_CONVERSATION=on beside RISK_INHERITED_LABELS=on — use off or on"
         )
     if mode not in INHERITED_LABELS_MODES:
         raise ValueError(f"RISK_INHERITED_LABELS must be off or on; got {raw!r}")
@@ -303,3 +317,13 @@ def parse_inherited_labels(raw: str | None) -> str:
 def inherited_labels_mode() -> str:
     """The configured mode, parsed once per process on first use."""
     return parse_inherited_labels(os.environ.get("RISK_INHERITED_LABELS"))
+
+
+@functools.cache
+def cross_conversation() -> bool:
+    """Whether ``LABEL_CROSS_CONVERSATION`` is on, parsed once per process by label
+    lineage's own parser (anything but on/off raises ``ValueError``). The engine reads
+    it only with inherited labels on."""
+    from data_governance.label_lineage.cross import switch_on
+
+    return switch_on(os.environ)

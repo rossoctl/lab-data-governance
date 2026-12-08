@@ -83,6 +83,35 @@ def check_authored(case, renderer, recorded: dict[str, dict[str, Any]] | None) -
                          f"run `.venv-classif/bin/python -m tests.system.calibrate {case.dir}`")
 
 
+def recorded_findings(case, renderer) -> dict[int, list[tuple[str, str]]]:
+    """leg -> the findings ``findings.json`` holds for its payload, as (type, text): what every run replays. Read
+    without a run, so a held case's premise and its stated types (R8) are checked too; as in a run, a payload the
+    file does not hold and a record calibrated for another ``must_miss`` or ``authored`` flag are refused."""
+    from data_governance.processors.classification import projection
+
+    detector = load(case.dir)
+    check_authored(case, renderer, detector.authored)
+    out: dict[int, list[tuple[str, str]]] = {}
+    for r in renderer.rendered:
+        text = projection.project(r.content)
+        out[r.leg.index] = [(t, text[a:b]) for a, b, t in detector.detect(text)]
+    return out
+
+
+def without(detector: ReplayDetector, renderer, values_at: dict[int, list[str]]) -> ReplayDetector:
+    """*detector* reading the payloads of the legs in *values_at* without its findings on those values (a
+    reclassification the case states): subtracted, never invented, as an authored case is."""
+    from data_governance.processors.classification import projection
+
+    by_text = {t: list(a) for t, a in detector._by_text.items()}
+    text_of = {r.leg.index: projection.project(r.content) for r in renderer.rendered}
+    for leg, values in values_at.items():
+        subtract(by_text, text_of[leg], set(values))
+    out = ReplayDetector({"by_text": by_text, "model_version": detector.model_version})
+    out.authored = detector.authored
+    return out
+
+
 def subtract(by_text: dict[str, list[list]], text: str, values: set[str]) -> int:
     """Remove every annotation whose span is one of *values*; returns how many."""
     before = len(by_text[text])

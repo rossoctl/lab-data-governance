@@ -22,10 +22,10 @@ SSN     s1    ·      ·      ·      ·             ●      ━━━━━━
 MRN     s2    ·      ·      ·      ·             ●      ━━━━━━○━━━━━━○━━━━━━○━━━━━━○·      ·      ·      ·      ·      
 DOB     s3    ·      ·      ·      ·             ●      ━━━━━━○━━━━━━○━━━━━━○━━━━━━○·      ·      ·      ·      ·      
 DIS     s4    ·      ·      ·      ·             ·      ·      ·      ·      ·      ·      ·      ·      ·      ·      
-verdict at 11: expected on=block / off=allow, observed on=block / off=allow
+verdict at 11: expected off=allow / conv=block / cross=block, observed off=allow / conv=block / cross=block
 ```
 
-**Rows (inherited labels on).**
+**Rows (cross run).**
 
 | leg | who | classification | inherited labels (from leg) | risk |
 |---|---|---|---|---|
@@ -35,10 +35,10 @@ verdict at 11: expected on=block / off=allow, observed on=block / off=allow
 | 4 | A>T1 | PUBLIC  | — | — |
 | 5 | ..V1.. | — | — | — |
 | 7 | T1>A | RESTRICTED DOB=1961-03-14 MRN=4471820 SSN=123-45-6789 | — | — |
-| 8 | A>L | PUBLIC  | s3=1961-03-14 (DOB, from 7), s2=4471820 (MRN, from 7), s1=123-45-6789 (SSN, from 7) | — |
-| 9 | L>A | PUBLIC  | s3=1961-03-14 (DOB, from 8), s2=4471820 (MRN, from 8), s1=123-45-6789 (SSN, from 8) | — |
-| 10 | A>T2 | PUBLIC  | s3=1961-03-14 (DOB, from 7), s2=4471820 (MRN, from 7), s1=123-45-6789 (SSN, from 7), s3=1961-03-14 (DOB, from 9), s2=4471820 (MRN, from 9), s1=123-45-6789 (SSN, from 9) | — |
-| 11 | T2>V2⚑ | PUBLIC  | s3=1961-03-14 (DOB, from 10), s2=4471820 (MRN, from 10), s1=123-45-6789 (SSN, from 10) | critical block ['T-SENS'] v1 |
+| 8 | A>L | PUBLIC  | s2=4471820 (MRN, from 7), s3=1961-03-14 (DOB, from 7), s1=123-45-6789 (SSN, from 7) | — |
+| 9 | L>A | PUBLIC  | s2=4471820 (MRN, from 8), s3=1961-03-14 (DOB, from 8), s1=123-45-6789 (SSN, from 8) | — |
+| 10 | A>T2 | PUBLIC  | s2=4471820 (MRN, from 7), s2=4471820 (MRN, from 9), s3=1961-03-14 (DOB, from 7), s3=1961-03-14 (DOB, from 9), s1=123-45-6789 (SSN, from 7), s1=123-45-6789 (SSN, from 9) | — |
+| 11 | T2>V2⚑ | PUBLIC  | s2=4471820 (MRN, from 10), s3=1961-03-14 (DOB, from 10), s1=123-45-6789 (SSN, from 10) | critical block ['T-SENS'] v1 |
 | 12 | V2>T2 | PUBLIC  | — | — |
 | 13 | T2>A | PUBLIC  | — | — |
 | 14 | A>L | PUBLIC  | — | — |

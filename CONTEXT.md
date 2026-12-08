@@ -893,6 +893,78 @@ value and is never persisted, so this says nothing either way about schema
 churn: `lineage_metadata` records the resulting sources, transformations and
 entities, not the memory nodes they were pooled through.
 
+**Memory scope**:
+What an **Entity** remembers, for label lineage only: `call` (inside one
+invocation), `conversation` (across its invocations under one root) or
+`persistent` (across conversations). The default
+is by kind (`llm`, `tool`, `user`, `client` call; `agent` conversation; `service`
+persistent), a declaration per entity natural key (`LABEL_MEMORY_SCOPES`, a
+JSON object) overrides it. An LLM is recognised by its kind, never by a hostname. Inside one
+trace the label fold pools an entity's calls as the **Accumulating entity**
+predicate says, unless the entity is declared `call` or `conversation`; an
+entity declared `persistent` keeps what its kind does there; with
+`LABEL_CROSS_CONVERSATION=on` the **Crossing** reads `persistent`: what such an
+entity received, in another conversation or an earlier call of the same one, is
+linked to what it sends again. A declared key that matches no entity changes nothing and is
+not reported. A changed declaration re-derives nothing by itself: until the
+replay, history is a mix of the old and the new declaration, conversation by
+conversation. Lives beside that predicate in `processors/data_lineage/memory.py`;
+data lineage reads none of it.
+_Avoid_: reading "persistent" as "accumulating" — a `service` is persistent and
+still keeps one memory per call inside a trace.
+
+**Crossing**:
+A label lineage edge drawn because a **persistent** entity sends a value it
+received earlier, in another conversation or an earlier call of this one: from
+the **Holding** where it received the value to the leg that sends it, carrying
+that holding's origin unit, at a level (`value_only` for an anchoring
+identifier alone, `corroborated` for an identifier with another value of the same
+record). A `payload_label_edges` row; its level is a `label_crossings` row.
+Behind `LABEL_CROSS_CONVERSATION` alone in label lineage; the risk engine hands a
+crossed label to the policy only while `RISK_INHERITED_LABELS` is on too. No value is
+dropped for being held from many conversations; one value draws at most a fixed
+number of crossings at one payload (`LABEL_CROSS_EDGES_PER_VALUE`, default 30), those
+of the surest and then the newest holdings, and a value cut this way has a `label_crossings` row that
+says so.
+
+**Crossed label**:
+A label that reached a leg resting on a **Crossing**, there or on its way: the
+crossing edge itself and every edge that carries it on, in its conversation and
+after a further crossing. It keeps *crossed* and a level: the weakest step along
+its path, the strongest of its crossed origins on one span, *ambiguous* when those
+are more than one origin unit (R3). An origin known inside the conversation is
+*certain* and wins over a crossed path of the same origin. A
+`label_crossed_edges` row per edge; the policy reads it as the flow's last data
+item and its `crossed` field, the classifier's verdict and the in-conversation
+labels coming first.
+_Avoid_: reading the level of a crossing edge (`label_crossings`, the rule
+table's word at that crossing) as the label's level at the leg.
+
+**Holding** (label lineage):
+One labelled value a **persistent** entity (`holder_entity_id`) received at one leg:
+the record that held it, its label and how the leg knew it (`label_basis`:
+classified, inherited, crossed), and the interval in event time it is valid for. A `label_occurrences` row
+(`label_lineage.cross.Holding`), written with the derivation of its conversation
+and replaced, or deleted, only when that is derived again (no expiry job).
+_Avoid_: reading it as a node of the lineage — it is an index of what an entity
+can send again; and confusing it with `units.Occurrence`, any unit at any
+payload (every edge end).
+
+**Correction** (label lineage):
+A conversation queued to be derived again because another conversation's
+derivation added, removed or changed a **Holding** whose interval holds a leg it
+sent: queued at the end of that derivation's transaction, sorted
+(`label_lineage_dirty_traces`, read through `label_sends`), so the rows do not
+depend on which conversation was derived first. A derivation that changes no
+holding queues nothing. One worker at a time (a session lock), so no correction is
+missed by two deriving at once.
+
+**Cut** (label lineage):
+A leaving leg whose match a limit cut (holdings per entity, payload bytes,
+candidates per payload): a `label_crossings` row naming the limit. Over the
+holdings or candidates limit nothing is asserted there; it is marked, never
+silently partial, and a decision does not read it yet.
+
 **P-data-lineage**:
 The processor that derives **Data lineage**. A Layer-2 processor, sibling of
 `P-interactions` and **P-classification**; drains the `interaction_legs` stream
@@ -988,6 +1060,49 @@ _Avoid_: filtering a list of risk records by `risk_level` (or any other
 per-record field) *before* reducing to the current version — a superseded,
 more-severe old version would then leak into a result the current version
 would not have matched.
+
+**Tier** (of evidence):
+One of the three kinds of evidence the risk engine asks the policy about, in
+order: classification (0), the labels known inside the conversation (1, with
+`RISK_INHERITED_LABELS=on`), the **Crossed label**s (2, with
+`LABEL_CROSS_CONVERSATION=on` too; a crossing between two calls of one
+conversation is tier 2). Each computation asks the policy per tier on one
+snapshot of the evidence and keeps the strictest decision (`utils.strictest`,
+on `ENFORCEMENT_ORDER`): a later tier never relaxes an earlier one, and a block is
+decided at the first tier that blocks. Every **Interaction risk record** version
+has one `interaction_risk_tiers` row naming the tier that decided it (on a
+non-block, the highest tier asked, even when a lower tier's equally strict or
+stricter decision is the one kept), and the verdict service answers it as `tier`;
+`tier` is absent for a version with no row (one written before migration 0033, or
+by a leg-ready pod still on an older image during a rollout).
+_Avoid_: reading strictest-so-far across versions — a new snapshot asks every
+tier again, so a correction of the evidence (a label taken away) may relax the
+decision; and reading `tier` as how far the evidence had arrived — a record is
+written once its leg is ready, with all the evidence leg-ready waits for, except an
+**Early block**.
+
+**Early block**:
+A block released to a waiting gate before label lineage is ready. A decision is
+released when it is a block, or when the evidence is complete: leg-ready's priority
+decision arm asks the policy once on the classification alone when a waited request
+is classified and label lineage is not ready for it, and writes the record, at tier
+0, only when the answer is a block and no record evidences those legs yet. It is
+only ever the first answer for its legs; the full computation follows as ever
+and writes a new version when the labels change the record. Behind
+`LEG_READY_EARLY_BLOCK` (on by default), reachable only with
+`RISK_INHERITED_LABELS=on`; counted by leg-ready's `early_blocks_total`.
+_Avoid_: an early allow — any decision but a block waits for the last tier; and
+reading the early version as the whole record — until the full computation lands
+it carries the classification alone.
+
+**Late finding**:
+An **Interaction risk record** version stricter than the latest earlier version
+that evidenced the same legs: a decision the same evidence could have been answered
+with before it. A version that adds a leg (the response after the request) decides
+new evidence and is not one. An interaction with no request leg (a response-only
+exchange) is judged on its own legs the same way. `interaction_risk_tiers.late`,
+counted by leg-ready's `late_findings_total`. It does not reach back: the earlier
+version stands.
 
 **Forest** (trace risk detail):
 The per-**Trace** read that nests every **Interaction** in the trace, each

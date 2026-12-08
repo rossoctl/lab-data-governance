@@ -81,7 +81,9 @@ from data_governance.risk.api import (
     metrics_routes,
     risk_routes,
     rules_routes,
+    written_routes,
 )
+from data_governance.risk import config as risk_config
 from data_governance.risk.rules import catalog
 from data_governance.api.live import ChangeHub, trace_events_handler
 
@@ -497,8 +499,12 @@ async def _interaction_labels_handler(request: Request) -> Response:
     Thin adapter over :func:`retrieval.get_leg_labels` — per payload-bearing leg,
     the labels the classifier found on the payload beside those label lineage
     carried into it, with each carried label's origin and, on the origin, the
-    ``chains`` the value travelled from there to this leg (every route, hops in
-    seq order, each hop with its trace id; see the retrieval module). Same
+    ``chains`` the value travelled from there to this leg (one shortest route per
+    edge into the leg, hops in seq order, each hop with its trace id) and the
+    ``route_count`` of all routes, at most 2**53 - 1 (see the retrieval module);
+    a hop adds ``crossed`` when the edge into it rests on a crossing and
+    ``crossing`` when that edge is the crossing itself, each left out otherwise
+    (``retrieval.labels.wire_dict``). Same
     empty-on-unknown convention as :func:`_interaction_spans_handler`;
     ``lineage_status`` is ``null`` when the trace's label lineage is not derived
     (never defaulted).
@@ -517,7 +523,7 @@ async def _interaction_labels_handler(request: Request) -> Response:
         return JSONResponse({"error": str(exc)}, status_code=500)
     return _json_ok(
         {
-            "legs": [dataclasses.asdict(leg) for leg in result.legs],
+            "legs": [dataclasses.asdict(leg, dict_factory=retrieval.labels.wire_dict) for leg in result.legs],
             "lineage_status": result.lineage_status,
         }
     )
@@ -732,6 +738,10 @@ async def _lifespan(app: Starlette) -> AsyncIterator[None]:
     """Run the change hub for the server's lifetime (ADR-0034)."""
     hub: ChangeHub = app.state.change_hub
     hub.start(asyncio.get_running_loop())
+    if risk_config.WRITTEN_POLICIES and app.state.publish_written_rules:
+        from data_governance.risk.rules import written  # noqa: PLC0415
+
+        written.publish_stored_in_background()
     try:
         yield
     finally:
@@ -742,6 +752,7 @@ def build_app(
     *,
     hide_connect_only_traces: bool = DEFAULT_HIDE_CONNECT_ONLY_TRACES,
     listen_dsn: str | None = None,
+    publish_written_rules: bool = True,
 ) -> Starlette:
     """Build the Starlette application with process-wide listing policy.
 
@@ -874,6 +885,10 @@ def build_app(
         # {param}), so there is no route order to keep here.
         *metrics_routes.routes(),
     ]
+    # Rules written from a policy's text and written destinations (#394):
+    # mounted only when this API is OPA's policy source.
+    if risk_config.WRITTEN_POLICIES:
+        routes[:0] = written_routes.routes()
     # The rule catalog is read from the opa-policy ConfigMap on a cluster
     # (deploy/k8s/40-ui.yaml); until deploy/create-opa-configmap.sh has
     # created it, every route that consults the catalog (/risk/rules*, the
@@ -885,6 +900,7 @@ def build_app(
         exception_handlers={catalog.CatalogUnavailable: _catalog_unavailable_handler},
     )
     app.state.hide_connect_only_traces = hide_connect_only_traces
+    app.state.publish_written_rules = publish_written_rules
     app.state.change_hub = ChangeHub(listen_dsn)
     return app
 

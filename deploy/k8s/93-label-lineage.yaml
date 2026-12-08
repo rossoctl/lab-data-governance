@@ -9,21 +9,37 @@
 # `dg_interaction_leg_ready` with the poll as the correctness backstop. Each
 # delivered run re-derives each of its traces, once, and writes migration 0024's tables
 # (`payload_label_edges`, `leg_inherited_labels`, `label_lineage_trace_status`,
-# `risk_recompute_requests`) in the transaction that advances its own
-# `label_lineage` cursor in `processor_state`.
+# `risk_recompute_requests`), and with LABEL_CROSS_CONVERSATION=on migrations
+# 0031's and 0032's (label lineage across conversations, docs/label-lineage.md), in the
+# transaction that advances its own `label_lineage` cursor in `processor_state`.
 # It reads no risk configuration: a changed inherited summary is always
 # written to `risk_recompute_requests`; leg-ready alone decides
 # (RISK_INHERITED_LABELS on 85-leg-ready.yaml) whether to act on it.
 #
 # Same slim image as the receiver (deployments differ only by `command:`), the
-# migrate init container like every sibling (ADR-0002), single replica with no
-# surge for the same single-cursor reason as 90-data-lineage.yaml: a brief
-# involuntary overlap is wasted work, not corruption, because a derivation is a
-# deterministic function of committed state written in one transaction.
+# migrate init container like every sibling (ADR-0002; with LABEL_CROSS_CONVERSATION
+# on, an upgrade across migration 0032 scales this Deployment to zero first, see
+# deploy/k8s/README.md), single replica with no
+# surge for the same single-cursor reason as 90-data-lineage.yaml. maxSurge: 0
+# does not stop an evicted pod overlapping its replacement, so the processor holds
+# a session lock (consumer:label_lineage, a session-level advisory lock on its own
+# connection: DATABASE_URL reaches Postgres directly, as below, or through a pooler
+# in session mode, never one in transaction mode) and a second pod waits for it
+# rather than deriving beside it (exit 5 if the lock's session is lost, or if anything else
+# wrote the processor's cursor row meanwhile; any other error, a derivation that
+# raises among them, rolls its transaction back and exits 1). With
+# LABEL_CROSS_CONVERSATION on that is what keeps a correction from being missed: a
+# derivation reads what other conversations registered and queues the ones a change
+# bears on, which assumes no other worker derives meanwhile.
 #
 # Recovery (also after re-classifying payloads, ADR-0024's runbook, which this
-# processor's stale arm does not see): truncate the four tables, reset the
-# `label_lineage` cursor row to 0, restart. The replay writes a recompute request for every interaction with
+# processor's stale arm does not see): scale this Deployment to zero, truncate the
+# four tables and those of migrations 0031 and 0032, reset the `label_lineage`
+# cursor row to 0, scale it back to one. In that order no derivation commits
+# between the truncate and the reset. A processor left running commits
+# derivations on the truncated tables until the reset, then exits 5 at its next
+# derivation (its cursor row was written by hand) and its restart replays from 0.
+# The replay writes a recompute request for every interaction with
 # an edge again, and with leg-ready's RISK_INHERITED_LABELS=on it holds risk at
 # every leg the replay has not reached yet: run it with the flag off, or expect
 # a re-score of history when it catches up.
@@ -39,9 +55,9 @@ spec:
   replicas: 1
   strategy:
     # Single-cursor drainer: don't create a second pod during a rollout (see the
-    # header note — involuntary eviction can still briefly overlap; that window
-    # is made safe by the derivation being deterministic and wholly contained in
-    # one transaction, not by this strategy). maxSurge:0 + maxUnavailable:1 tears
+    # header note — involuntary eviction can still briefly overlap; in that
+    # window the replacement waits on the session lock, which this strategy does
+    # not replace). maxSurge:0 + maxUnavailable:1 tears
     # down the old pod before the replacement starts, the opposite of the
     # receiver's surge-first rollout.
     type: RollingUpdate
@@ -138,6 +154,46 @@ spec:
             # unregistered name exits 2 before any DB work.
             - name: LABEL_MATCHER
               value: "exact"
+            # LABEL_MEMORY_SCOPES (unset: nothing declared) declares an entity's
+            # memory scope by its natural key, overriding the default by kind
+            # (processors/data_lineage/memory.py): a JSON object,
+            # {"<natural_key>": "<scope>"}, scope one of call, conversation,
+            # persistent. Inside one conversation an entity declared persistent
+            # keeps what its kind does; with LABEL_CROSS_CONVERSATION=on (below)
+            # what it received, in another conversation or an earlier call, is
+            # linked to what it sends again. Not JSON this parser can read
+            # (nested too deeply or an integer too long included), not an
+            # object, an empty key, an unknown scope or a key given twice exits
+            # 2; a key that matches no
+            # entity changes nothing and is not reported. A change re-derives
+            # nothing by itself: it reaches a trace when that trace is derived
+            # again, so until the replay above history is a mix of the old and
+            # the new declaration, trace by trace.
+            # Label lineage across conversations (data_governance/label_lineage/
+            # cross.py): LABEL_CROSS_CONVERSATION=on registers what persistent
+            # entities receive and draws crossings when they send it again. Off
+            # by default; it must equal LABEL_CROSS_CONVERSATION on
+            # 85-leg-ready.yaml, which hands crossed labels to the policy only
+            # while its RISK_INHERITED_LABELS is on. LABEL_CROSS_EDGES_PER_VALUE (default 30:
+            # the edges one value draws at one payload, plus the best edge of each place
+            # and label those leave out, so no label and no place is dropped),
+            # LABEL_CROSS_RETENTION_SECONDS (default 900) and LABEL_CROSS_ANCHORS
+            # (a comma list of the classifier's label types, the TAG column of
+            # its tag table; default the person identifiers) tune it. Anything
+            # invalid, an unknown label type or a retention past the last date
+            # (counted from the latest time a leg can carry, 2554-07-21)
+            # included, exits 2, whether the switch is on or off; so does a
+            # leftover LABEL_CROSS_COMMON_LIMIT (the common-value rule is gone:
+            # remove the setting). Three limits,
+            # each unset = no limit (no number can be reasoned to without
+            # traffic): LABEL_CROSS_HOLDINGS_PER_ENTITY, LABEL_CROSS_PAYLOAD_BYTES,
+            # LABEL_CROSS_CANDIDATES_PER_PAYLOAD; a leg a limit cuts is marked
+            # (label_crossings.cut). Switching on does not look back. A changed
+            # occurrence queues the conversations it bears on (the correction); a
+            # second worker waits on the processor's session lock
+            # (consumer:label_lineage).
+            - name: LABEL_CROSS_CONVERSATION
+              value: "off"
           # No ports, no Service, no probes, no metrics surface — the
           # data-lineage processor's shape (90-data-lineage.yaml): k8s restarts
           # on process exit; the startup checks surface a wrong image or a

@@ -77,7 +77,9 @@ to parents, endpoints, trace membership and legs. Label-only requests remain
 pending for a later run with the flag on; fulfilling a structural request keeps
 any pending label obligation. With the flag on, risk waits for classifications,
 label rows matching the current trace and payload, and completion of that trace's
-label correction replay. Label-lineage runs and retains its own progress in both
+label correction replay; the one answer given before that is a block on the
+classification alone for a request a gate waits on (the early block,
+`docs/verdict-service.md`). Label-lineage runs and retains its own progress in both
 modes.
 
 The correction queues are `data_lineage_dirty_traces`,

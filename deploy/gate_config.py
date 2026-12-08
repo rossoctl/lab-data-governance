@@ -25,7 +25,11 @@ lineage values above, the gate's URL, pass list, wait, fallback, ``fail_mode`` r
 by destination), ``sources`` slices (by source, each slice's rows as a set by destination),
 ``fail_mode_revision`` and mode, and a secret present (the endpoint masks its value).
 
-``read`` gives the gate entry of a runtime ConfigMap: its mode, pass list, wait, fallback, the
+``deny_on``, when the spec names it (``--written-policy``: block and the four outcomes a
+policy written from text may ask for, which the first version refuses), lists the verdicts
+the gate refuses; absent is the gate's ``[block]``.
+
+``read`` gives the gate entry of a runtime ConfigMap: its mode, pass list, wait, fallback, deny_on, the
 number of its ``fail_mode`` rows, the number of its ``sources`` slices and its
 ``fail_mode_revision``.
 
@@ -48,6 +52,10 @@ from fail_mode import ROW_KEYS, SETTING_KEYS, fold_host
 GATE_PLUGIN = "sentry-gate"
 DEFAULT_WAIT_MS = 2000  # the gate's own default when its entry has no wait_ms
 DEFAULT_FALLBACK = "deny"  # the gate's own default when its entry has no fallback
+DEFAULT_DENY_ON = ["block"]  # the gate's own default when its entry has no deny_on
+# A policy written from text (issue #394): the gate refuses the four outcomes
+# the first version does not carry out, as well as a block, and names them.
+WRITTEN_POLICY_DENY_ON = ["block", "mask", "redact", "require_approval", "escalate"]
 EXPORT_DELAY_MS = 10
 MODES = ("enforce", "observe")
 
@@ -101,6 +109,9 @@ def gate_block(indent: int, spec: dict, mode: str) -> list[str]:
         lines.append(f"{key}wait_ms: {scalar(spec['wait_ms'])}\n")
     if spec.get("fallback"):
         lines.append(f"{key}fallback: {scalar(spec['fallback'])}\n")
+    if spec.get("deny_on"):
+        lines.append(f"{key}deny_on:\n")
+        lines += [f"{key}- {scalar(verdict)}\n" for verdict in spec["deny_on"]]
     if spec.get("fail_mode"):
         lines += row_lines(key, spec["fail_mode"])
     if spec.get("sources"):
@@ -198,6 +209,8 @@ def pipeline_problems(document: dict, expected: dict, otel_endpoint: str, namesp
         problems.append("gate wait_ms differs")
     if (config.get("fallback") or DEFAULT_FALLBACK) != (spec.get("fallback") or DEFAULT_FALLBACK):
         problems.append("gate fallback differs")
+    if sorted(config.get("deny_on") or DEFAULT_DENY_ON) != sorted(spec.get("deny_on") or DEFAULT_DENY_ON):
+        problems.append("gate deny_on differs")
     if rows_by_destination(config.get("fail_mode")) != rows_by_destination(spec.get("fail_mode")):
         problems.append("gate fail_mode rows differ")
     live_sources, want_sources = config.get("sources") or {}, spec.get("sources") or {}
@@ -244,6 +257,7 @@ def read_command(args: argparse.Namespace) -> int:
         hosts = re.search(rf"^{k}pass_hosts:\n((?:{k}- .*\n)*)", text, re.M)
         wait_ms = re.search(rf"^{k}wait_ms:\s*(\d+)\s*$", text, re.M)
         fallback = re.search(rf"^{k}fallback:\s*(\S+)\s*$", text, re.M)
+        deny_on = re.search(rf"^{k}deny_on:\n((?:{k}- .*\n)*)", text, re.M)
         rows = re.search(rf"^{k}fail_mode:\n((?:{k}(?:- |  ).*\n)*)", text, re.M)
         sources = re.search(rf"^{k}sources:\n((?:{k}  .*\n)*)", text, re.M)
         revision = re.search(rf"^{k}fail_mode_revision:\s*(\S+)\s*$", text, re.M)
@@ -251,6 +265,8 @@ def read_command(args: argparse.Namespace) -> int:
                    "pass_hosts": [h.split("- ", 1)[1].strip().strip("'") for h in hosts.group(1).splitlines()] if hosts else [],
                    "wait_ms": int(wait_ms.group(1)) if wait_ms else None,
                    "fallback": fallback.group(1).strip("'\"") if fallback else None,
+                   "deny_on": [v.split("- ", 1)[1].strip().strip("'\"") for v in deny_on.group(1).splitlines()]
+                   if deny_on else None,
                    "fail_mode_rows": len(re.findall(rf"^{k}- ", rows.group(1), re.M)) if rows else 0,
                    "sources": len(re.findall(rf"^{k}  \S", sources.group(1), re.M)) if sources else 0,
                    "fail_mode_revision": revision.group(1).strip("'\"") if revision else None},
