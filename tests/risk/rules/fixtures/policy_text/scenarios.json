@@ -5640,7 +5640,8 @@
           "data_destinations": [
             {
               "data_destination_categories": [
-                "external"
+                "external",
+                "public"
               ]
             }
           ],
@@ -5673,7 +5674,8 @@
           "data_destinations": [
             {
               "data_destination_categories": [
-                "external"
+                "external",
+                "public"
               ]
             }
           ],
@@ -5704,7 +5706,8 @@
               {
                 "categories": {
                   "includes": [
-                    "external"
+                    "external",
+                    "public"
                   ],
                   "within": [
                     "external",
@@ -5748,7 +5751,8 @@
               {
                 "categories": {
                   "includes": [
-                    "external"
+                    "external",
+                    "public"
                   ],
                   "within": [
                     "external",
