@@ -49,7 +49,10 @@ block), so that answer comes before label lineage. No other answer is given earl
 
 **What was caught.** An answer with a record carries ``rules``, the record's
 ``triggered_rule_ids``, and ``labels``, the sorted distinct categories of the request
-payload's own findings (a finding's entity type when its category is empty). A
+payload's own findings (a finding's entity type when its category is empty). When rules
+written from a policy's text fired (issue #394), ``sentences`` quotes them: the
+sentences of those rules as stored now, each once, so the caller's refusal can name
+the policy's words; left out when none did. A
 ``block`` also carries ``redacted_payload``: the classifier's own projection of the
 payload (:func:`~data_governance.processors.classification.projection.project`, whose
 text the findings' offsets index), each finding replaced by ``[<label>]``; overlapping
@@ -121,6 +124,7 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import BaseRoute, Route
 
 from data_governance import db, retrieval
+from data_governance.risk.rules import written
 from data_governance.processors.classification.projection import project
 from data_governance.processors.interactions.procedure import _interaction_id
 
@@ -314,6 +318,9 @@ def _read_states(keys: list[_Key], notify_undecided: bool = False) -> dict[str, 
                       "version": r.version, "rules": r.triggered_rule_ids, "labels": []}
             if r.tier is not None:
                 record["tier"] = r.tier
+            said = written.sentences(list(r.triggered_rule_ids or []))
+            if said:
+                record["sentences"] = said
             if request.unread_body is not None:
                 record.update(state="unjudged", reason=request.unread_body)
         states[iid] = _State(record, request.payload_hash, request.payload_stored, request.classified)

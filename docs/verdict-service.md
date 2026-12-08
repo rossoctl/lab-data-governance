@@ -22,6 +22,7 @@ GitHub clones only, and `run-all.sh` runs the whole experiment and checks each s
 | `reason` | unjudged | `body_not_captured` or `body_truncated` |
 | `tier` | decided, unjudged, when the record has a tier row | the tier of evidence that decided the record: `0` classification, `1` the labels known inside the conversation, `2` the crossed labels (below); on a non-block, the highest tier asked; left out for a record with no tier row (below) |
 | `rules` | decided, unjudged | the rule ids that fired on the record; `[]` when none |
+| `sentences` | decided, unjudged, when a rule written from a policy's text fired | the sentences of those rules, verbatim and each once ([policy-text-rules.md](policy-text-rules.md)), so the gate's refusal can quote the policy; the verdict is the policy's outcome, `mask`, `redact`, `require_approval` or `escalate` as well as `block` |
 | `labels` | decided, unjudged | the sorted distinct categories of the request payload's own findings (a finding's entity type when its category is empty); `[]` when none or not classified |
 | `redacted_payload` | a `block`, decided or unjudged, whose payload renders | the classifier's text of the payload, each finding replaced by `[<label>]` |
 

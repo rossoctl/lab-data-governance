@@ -143,16 +143,16 @@ def _seed(dsn: str, iid: str = _IID, trace: str = _TRACE, *, payload_hash: str |
 
 
 def _write_record(dsn: str, iid: str = _IID, trace: str = _TRACE, *, enforcement: str | None = "block",
-                  legs: str = "{request}") -> None:
+                  legs: str = "{request}", rules: str = "{DG-001}") -> None:
     with psycopg.connect(dsn) as conn:
         conn.execute(
             "INSERT INTO interaction_risk_records (interaction_id, trace_id, caller_entity_id, "
             "callee_entity_id, version, computed_at, risk_level, enforcement_type, "
             "policy_event_count, triggered_rule_ids, legs_evidenced) "
             "SELECT %s, %s, 'ent-caller', 'ent-callee', COALESCE(MAX(version), 0) + 1, now(), "
-            "'critical', %s, 1, '{DG-001}', %s::text[] "
+            "'critical', %s, 1, %s::text[], %s::text[] "
             "FROM interaction_risk_records WHERE interaction_id = %s",
-            (iid, trace, enforcement, legs, iid),
+            (iid, trace, enforcement, rules, legs, iid),
         )
         conn.commit()
 
@@ -283,6 +283,26 @@ def test_require_approval_is_decided(serve, configured_db) -> None:
         body = _get(base, 100).json()
     assert body["state"] == "decided"
     assert body["verdict"] == "require_approval"
+
+
+def test_a_written_policys_outcome_is_answered_with_its_sentences(serve, configured_db) -> None:
+    """Issue #394: the verdict is the policy's own outcome (mask), and the sentences of the written rules
+    that fired are quoted, each once, so the gate's refusal can name them; a shipped rule has none."""
+    _seed(configured_db)
+    sentence = "Phone numbers must be masked before they are sent to an external destination."
+    rule = {"rule_id": "R1", "source_text": sentence, "rule_decision": {"enforcement_type": "mask"}}
+    with psycopg.connect(configured_db) as conn:
+        conn.execute(
+            "INSERT INTO written_rules (scope_kind, agent_name, policy_name, policy_version, writer, rules, unclear) "
+            "VALUES ('organisation', '', 'Security policy', 'v1', 'sentry', %s::jsonb, '[]'::jsonb)",
+            (json.dumps([rule]),),
+        )
+        conn.commit()
+    _write_record(configured_db, enforcement="mask", rules="{org/R1,DG-001}")
+    with serve() as (base, _app):
+        body = _get(base, 0).json()
+    assert body["verdict"] == "mask" and body["rules"] == ["org/R1", "DG-001"]
+    assert body["sentences"] == [sentence]
 
 
 def test_a_decided_record_with_no_verdict_is_returned_as_is(serve, configured_db) -> None:
