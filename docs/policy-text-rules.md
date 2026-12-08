@@ -69,7 +69,10 @@ refuses the write.
 | `rule_decision.enforcement_type` | `block`, `mask`, `redact`, `require_approval`, `escalate` | what the policy asks for |
 
 The split takes entity types from `EntityTypesForTokenClassification_with_tags.csv` (its `TAG` column), and tags and
-categories from `policy.schema.json`. Where a sentence names a tag or a category ("personal data", "contact details"),
+categories from `policy.schema.json`. dg serves both, read-only, beside `GET /risk/rules`: `GET /risk/rules/schema` is
+`policy.schema.json` as dg enforces it, and `GET /risk/rules/entity-types` is the entity table as JSON,
+`{"entity_types": [{"tag", "entity_type", "category", "domain", "data_type", "regulatory_tags", "description",
+"detail"}]}`. Every `tag`, `category` and regulatory tag in it is a value of the schema's enums. Where a sentence names a tag or a category ("personal data", "contact details"),
 the rule uses the tag or the category, not a list of entity types.
 
 ### What a rule means
