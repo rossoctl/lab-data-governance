@@ -204,12 +204,12 @@ def _labels_in_words(labels: list[str]) -> str:
 
 
 def judge(agent: str, connection: str, host: str, tool: str, arguments: Any,
-          policy: dict[str, str]) -> dict[str, Any]:
+          policy: dict[str, list[str]]) -> dict[str, Any]:
     """dg's verdict on one tools/call, as the data check answers it:
     ``{"verdict": "allow" | "deny" | "undecided", ...}``, with ``dg`` for the log.
 
-    ``policy`` is the company security policy's data rules: each dg catalogue rule it maps onto,
-    with the policy sentence it comes from. Only those rules decide: a verdict that blocks on
+    ``policy`` is the data rules the call is held to (the company security policy's, plus its
+    Agent's own): each dg catalogue rule they map onto, with the policy sentences it comes from. Only those rules decide: a verdict that blocks on
     other rules alone allows. A deny carries the policy's sentences and, in plain words, what data
     the arguments carry.
 
@@ -234,7 +234,7 @@ def judge(agent: str, connection: str, host: str, tool: str, arguments: Any,
         return {"verdict": "allow", "dg": info}
 
     if state == "decided":
-        out = {"verdict": "deny", "dg": info, "policy": list(dict.fromkeys(policy[r] for r in fired)),
+        out = {"verdict": "deny", "dg": info, "policy": list(dict.fromkeys(t for r in fired for t in policy[r])),
                "carries": _labels_in_words(answer.get("labels") or [])}
     elif state == "unjudged":
         out = {"verdict": "undecided", "dg": info, "reason": f"the request could not be read whole ({answer.get('reason')})"}

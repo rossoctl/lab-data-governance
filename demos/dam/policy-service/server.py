@@ -3,8 +3,9 @@
 DAM decides who may make which tool call itself, in its own policy. For an agent with Sentry on,
 once DAM's policy allows a call, or before it asks someone to approve it, DAM's gate asks this
 service about the data the call carries. The service applies the company security policy's data
-rules: it emits the lineage request span to dg's receiver and waits for dg's verdict
-(``dg_check.py``), and only the dg rules the company policy maps onto can refuse.
+rules, plus those of the call's Agent's own policy: it emits the lineage request span to dg's
+receiver and waits for dg's verdict (``dg_check.py``), and only the dg rules those policies map
+onto can refuse.
 
 Endpoints, all JSON:
 
@@ -17,11 +18,16 @@ Endpoints, all JSON:
   held in memory. An older version than the one held is refused (409).
 - ``GET /v1/data-rules`` (the same bearer): the rules held, or 404 before the first write, so the
   onboarding writes them again after a restart.
+- ``PUT /v1/data-rules/agents/{agentId}`` and ``GET /v1/data-rules/agents/{agentId}`` (the same
+  bearer, the same body and answers): one Agent's data rules, from that Agent's policy, held apart
+  from the company's and from every other Agent's, with the same version rule. They apply to that
+  Agent's calls only (the question's ``agent.id``), on top of the company's.
 - ``GET /healthz``: the service is up.
 
 Fails closed: before the data rules are known, every check is undecided, as is a check whose
 exchange with dg fails or gets no verdict in time. A company policy with no data rule refuses
-nothing, and the check then does not ask dg.
+nothing, and the check then does not ask dg. An Agent with no data rules of its own is checked
+against the company's only: that is not undecided.
 
 Standard library only, so it runs from a ConfigMap on a stock python image.
 """
@@ -34,6 +40,7 @@ import logging
 import os
 import sys
 import threading
+import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
@@ -47,11 +54,14 @@ DATA_CHECK_TOKEN = os.environ.get("DATA_CHECK_TOKEN", "")
 DATA_RULES_TOKEN = os.environ.get("DATA_RULES_TOKEN", "")
 MAX_QUESTION_BYTES = 4 * 1024 * 1024
 MAX_RULES = 200
+MAX_AGENTS = 10_000
+AGENT_RULES_PREFIX = "/v1/data-rules/agents/"
+MAX_AGENT_ID = 200
 
 
 class DataRules:
-    """The company security policy's data rules, as the onboarding last wrote them: None until the
-    first write, then {version, rules}."""
+    """One policy's data rules (the company's, or one Agent's), as the onboarding last wrote them:
+    None until the first write, then {version, rules}."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -68,19 +78,61 @@ class DataRules:
             self._held = {"version": version, "rules": rules}
             return True
 
-    def by_dg_rule(self) -> dict[str, str] | None:
-        """Each dg rule id the policy maps onto, with the sentence it comes from; None when unknown."""
+    def by_dg_rule(self, into: dict[str, list[str]] | None = None) -> dict[str, list[str]] | None:
+        """Each dg rule id the policy maps onto, with the sentences it comes from, added to ``into``;
+        None when unknown."""
         held = self.get()
         if held is None:
             return None
-        out: dict[str, str] = {}
+        out = {} if into is None else into
         for rule in held["rules"]:
             for dg_rule in rule["dg_rules"]:
-                out.setdefault(dg_rule, rule["text"])
+                sentences = out.setdefault(dg_rule, [])
+                if rule["text"] not in sentences:
+                    sentences.append(rule["text"])
         return out
 
 
+class AgentDataRules:
+    """Each Agent's own data rules, from its agent policy, by Agent id."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._agents: dict[str, DataRules] = {}
+
+    def of(self, agent_id: str, create: bool = False) -> DataRules | None:
+        """The Agent's rules; with ``create``, a new empty holder (None when too many Agents)."""
+        with self._lock:
+            found = self._agents.get(agent_id)
+            if found is None and create and len(self._agents) < MAX_AGENTS:
+                found = self._agents[agent_id] = DataRules()
+            return found
+
+
 RULES = DataRules()
+AGENT_RULES = AgentDataRules()
+
+
+def policy_for(agent_id: str) -> dict[str, list[str]] | None:
+    """The dg rules the call's policies map onto, with their sentences: the company's, then the
+    Agent's own. None until the company's are known; an Agent with none of its own adds nothing."""
+    policy = RULES.by_dg_rule()
+    if policy is None:
+        return None
+    agent = AGENT_RULES.of(agent_id)
+    if agent is not None:
+        agent.by_dg_rule(policy)
+    return policy
+
+
+def agent_id_of(path: str) -> str | None:
+    """The Agent id in ``/v1/data-rules/agents/{agentId}``, or None when the path is not that."""
+    if not path.startswith(AGENT_RULES_PREFIX):
+        return None
+    agent_id = urllib.parse.unquote(path[len(AGENT_RULES_PREFIX):])
+    if not agent_id or len(agent_id) > MAX_AGENT_ID or "/" in agent_id or not agent_id.isprintable():
+        return None
+    return agent_id
 
 
 def valid_rules(doc: Any) -> tuple[int, list[dict[str, Any]]] | None:
@@ -121,8 +173,9 @@ def valid_question(doc: Any) -> dict[str, Any] | None:
 
 
 def check(question: dict[str, Any]) -> dict[str, Any]:
-    """The verdict for one tool call: the data rules held, then dg's verdict on its arguments."""
-    policy = RULES.by_dg_rule()
+    """The verdict for one tool call: the data rules held for it (the company's plus its Agent's),
+    then dg's verdict on its arguments."""
+    policy = policy_for(question["agent"]["id"])
     if policy is None:
         return {"verdict": "undecided", "reason": "the company security policy's data rules are not known yet"}
     if not policy:
@@ -155,17 +208,20 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:  # noqa: N802 - stdlib signature
         if self.path == "/healthz":
             self._answer(200, {"ok": True})
-        elif self.path == "/v1/data-rules":
+        elif self.path == "/v1/data-rules" or agent_id_of(self.path) is not None:
             if not _bearer_is(self.headers.get("authorization"), DATA_RULES_TOKEN):
                 self._answer(401, {"error": "unauthorized"})
                 return
-            held = RULES.get()
+            agent_id = agent_id_of(self.path)
+            holder = RULES if agent_id is None else AGENT_RULES.of(agent_id)
+            held = holder.get() if holder is not None else None
             self._answer(200, held) if held is not None else self._answer(404, {"error": "no data rules yet"})
         else:
             self._answer(404, {"error": "not found"})
 
     def do_PUT(self) -> None:  # noqa: N802 - stdlib signature
-        if self.path != "/v1/data-rules":
+        agent_id = agent_id_of(self.path)
+        if self.path != "/v1/data-rules" and agent_id is None:
             self._answer(404, {"error": "not found"})
             return
         if not _bearer_is(self.headers.get("authorization"), DATA_RULES_TOKEN):
@@ -179,10 +235,14 @@ class Handler(BaseHTTPRequestHandler):
             self._answer(400, {"error": "expected {version, rules: [{text, dg_rules}]}"})
             return
         version, rules = found
-        if not RULES.put(version, rules):
-            self._answer(409, {"error": "stale-version", "held": RULES.get()["version"]})
+        holder = RULES if agent_id is None else AGENT_RULES.of(agent_id, create=True)
+        if holder is None:
+            self._answer(507, {"error": "too many agents"})
             return
-        LOG.info(json.dumps({"event": "data-rules", "version": version, "rules": len(rules),
+        if not holder.put(version, rules):
+            self._answer(409, {"error": "stale-version", "held": holder.get()["version"]})
+            return
+        LOG.info(json.dumps({"event": "data-rules", "agent": agent_id, "version": version, "rules": len(rules),
                              "dg_rules": sorted({d for r in rules for d in r["dg_rules"]})}))
         self._answer(200, {"version": version, "rules": len(rules)})
 

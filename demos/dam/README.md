@@ -44,6 +44,7 @@ One pod in namespace `sentry-dam`, from Sentry's chart (`deploy/helm/sentry-dam`
   - It emits the lineage request span with the call's arguments to dg's receiver and waits for dg's verdict (`dg_check.py`); only the dg rules the company policy maps onto can deny.
   - `PUT /v1/data-rules` and `GET /v1/data-rules`, with the data rules token only the onboarder holds: the company policy's data rules (`{version, rules: [{text, dg_rules}]}`), held in memory.
     Before they are written every check is undecided, and a company policy with no data rule refuses nothing.
+  - `PUT /v1/data-rules/agents/{agentId}` and `GET /v1/data-rules/agents/{agentId}`, with the same token and body: one Agent's data rules from its agent policy, applied to that Agent's calls only on top of the company's (an Agent with none is checked against the company's only).
 - **`onboarder`** is aiac's DAM integration, `aiac.integrations.dam` in the aiac repository (`python -u -m aiac.integrations.dam` on the aiac image).
   - For every agent with Sentry on, it decides each tool and operation from the agent's description and writes them to DAM as tool rules.
   - It splits each new version of the company policy once, with one LLM pass (aiac's `aiac.agent.company_policy`, in the onboarder's image), each rule quoting its own clause of the policy, into role rules, which it writes to DAM, and data rules mapped onto dg's catalogue (DG-001, ...), which it writes to the data check, again whenever the data check does not hold them.
