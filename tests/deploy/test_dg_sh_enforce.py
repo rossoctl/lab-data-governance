@@ -300,6 +300,35 @@ def test_a_re_run_without_fallback_keeps_the_namespace_fallback(gated) -> None:
     assert plugin(written(gated), "outbound", "sentry-gate")["config"]["fallback"] == "deny"
 
 
+# --- deny_on for a policy written from text (issue #394) ---------------------------------
+
+_WRITTEN_DENY_ON = ["block", "mask", "redact", "require_approval", "escalate"]
+
+
+def test_written_policy_makes_the_gate_refuse_the_outcomes_the_first_version_does_not_carry_out(gated) -> None:
+    """--written-policy writes deny_on: block and mask, redact, require_approval, escalate, which the
+    gate refuses, naming them, until dg carries them out (docs/policy-text-rules.md section 4)."""
+    result = gated.run("namespace", "travel-advisor", "instrument", "--enforce", "--written-policy")
+    assert result.returncode == 0, result.stderr
+    assert plugin(written(gated), "outbound", "sentry-gate")["config"]["deny_on"] == _WRITTEN_DENY_ON
+
+
+def test_without_written_policy_the_gate_keeps_its_default_deny_on(gated) -> None:
+    result = gated.run("namespace", "travel-advisor", "instrument", "--enforce")
+    assert result.returncode == 0, result.stderr
+    assert "deny_on" not in plugin(written(gated), "outbound", "sentry-gate")["config"]
+
+
+def test_a_re_run_keeps_the_namespace_deny_on(gated) -> None:
+    gated.set_namespace({"travel-advisor": RUNNING})
+    assert gated.run("namespace", "travel-advisor", "instrument", "--enforce", "--written-policy").returncode == 0
+    _adopt_written(gated)
+    result = gated.run("namespace", "travel-advisor", "instrument", "--observe")
+    assert result.returncode == 0, result.stderr
+    assert "deny_on kept from the namespace's gate: block mask redact require_approval escalate" in result.stderr
+    assert plugin(written(gated), "outbound", "sentry-gate")["config"]["deny_on"] == _WRITTEN_DENY_ON
+
+
 def test_a_workload_on_another_fallback_is_rolled(gated) -> None:
     """With the source at fallback: deny, a pod still running fallback: allow is not on the gated pipeline: it is rolled."""
     gated.set_namespace({"travel-advisor": RUNNING})
@@ -443,6 +472,7 @@ def test_the_gate_is_a_namespace_setting(gated) -> None:
     (("--enforce", "--wait-ms"), "--wait-ms takes a whole number of milliseconds, 1..3000"),
     (("--wait-ms", "500"), "apply to --enforce and --observe only"),
     (("--allow-open-default",), "apply to --enforce and --observe only"),
+    (("--written-policy",), "apply to --enforce and --observe only"),
 ])
 def test_gate_flags_are_checked(gated, args, message) -> None:
     """--pass-host needs a mode and a non-empty glob; --enforce and --observe exclude each other;
@@ -1011,8 +1041,8 @@ def test_read_takes_the_gate_keys_not_a_row_s(tmp_path) -> None:
                              str(REPO_ROOT / "deploy" / "lineage-attach")], input=json.dumps({"data": {"config.yaml": config}}),
                             capture_output=True, text=True, timeout=30)
     assert result.returncode == 0, result.stderr
-    assert json.loads(result.stdout) == {"mode": "enforce", "pass_hosts": ["h.example"], "wait_ms": None, "fallback": None, "fail_mode_rows": 2,
-                                         "sources": 2, "fail_mode_revision": "0e" + "1" * 62}
+    assert json.loads(result.stdout) == {"mode": "enforce", "pass_hosts": ["h.example"], "wait_ms": None, "fallback": None, "deny_on": None,
+                                         "fail_mode_rows": 2, "sources": 2, "fail_mode_revision": "0e" + "1" * 62}
 
 
 def test_the_live_check_wants_the_gate_after_lineage() -> None:
