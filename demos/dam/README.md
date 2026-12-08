@@ -41,13 +41,14 @@ One pod in namespace `sentry-dam`, from Sentry's chart (`deploy/helm/sentry-dam`
 - **`server`** (`policy-service/`) is Sentry's data check.
   - `POST /v1/data-check`, with the data check token DAM's gate presents: `{agent: {id, name}, connection: {id, name}, host, tool, operations, people, arguments}`.
     It answers `{"verdict": "allow"}`, `{"verdict": "deny", "policy": [sentence, ...], "carries": "<what data, in plain words>"}` or `{"verdict": "undecided"}`.
-  - It emits the lineage request span with the call's arguments to dg's receiver and waits for dg's verdict (`dg_check.py`); only the dg rules the company policy maps onto can deny.
-  - `PUT /v1/data-rules` and `GET /v1/data-rules`, with the data rules token only the onboarder holds: the company policy's data rules (`{version, rules: [{text, dg_rules}]}`), held in memory.
-    Before they are written every check is undecided, and a company policy with no data rule refuses nothing.
-  - `PUT /v1/data-rules/agents/{agentId}` and `GET /v1/data-rules/agents/{agentId}`, with the same token and body: one Agent's data rules from its agent policy, applied to that Agent's calls only on top of the company's (an Agent with none is checked against the company's only).
+  - It emits the lineage request span with the call's arguments to dg's receiver and waits for dg's verdict (`dg_check.py`).
+    The span names the processing agent by the Agent's DAM id (`lineage.self.id`) and the people the call is made for (`lineage.principal.sub`, and `lineage.principal.roles`, the realm roles each of them holds).
+  - dg holds the data rules; the check holds none. It refuses a verdict in `DG_DENY_ON` (block, mask, redact, require_approval, escalate), quoting the verdict's `sentences`; for the four outcomes other than a block it says what the policy asked for.
+    A refusal that quotes no sentence (dg's shipped rules, before the onboarder's first write) is undecided, so the call is refused but never with a reason the policy does not give.
 - **`onboarder`** is aiac's DAM integration, `aiac.integrations.dam` in the aiac repository (`python -u -m aiac.integrations.dam` on the aiac image).
   - For every agent with Sentry on, it decides each tool and operation from the agent's description and writes them to DAM as tool rules.
-  - It splits each new version of the company policy once, with one LLM pass (aiac's `aiac.agent.company_policy`, in the onboarder's image), each rule quoting its own clause of the policy, into role rules, which it writes to DAM, and data rules mapped onto dg's catalogue (DG-001, ...), which it writes to the data check, again whenever the data check does not hold them.
+  - It splits each new version of the company policy, and of each agent's policy, once, with one LLM pass (aiac's `aiac.agent.company_policy`, in the onboarder's image), each rule quoting its own clause of the policy, into role rules, which it writes to DAM, and data rules in dg's rule format, which it writes to dg's API (`PUT /risk/rules/written/organisation`, `PUT /risk/rules/written/agents/{agentId}`) with the sentences it could not write, again whenever dg does not hold them.
+  - It fills dg's destination catalogue with one entry for each host the agents' Connections call (`PUT /risk/destinations/dam`): external, untrusted, typed by the chart's `dg.destinationTypes` (the github-mcp Connection's host is GitHub's).
 
 Every reason names the agent's description or the company policy, never a mechanism:
 
@@ -145,6 +146,15 @@ kubectl -n sentry-dam logs deploy/mcp-policy -c onboarder -f   # descriptions an
 kubectl -n sentry-dam logs deploy/mcp-policy -c server -f      # each data check
 ```
 
+## The live check of written policies
+
+After the deploy, `live-check-written-policy.mjs` saves the company policy with one more sentence, "Email addresses must never be posted to GitHub.", checks that dg holds it as a rule and knows `api.githubcopilot.com` as GitHub from Sentry's own entry, then has Bob ask `qa-signoff` to post a comment with Alice's email (refused, quoting the sentence) and one without (it goes through).
+It saves the story's policy again at the end (`--keep` keeps the new one).
+
+```sh
+PW_FROM=~/development/dam/packages/e2e/playwright node demos/dam/live-check-written-policy.mjs
+```
+
 ## Tests
 
 ```sh
@@ -156,10 +166,11 @@ kubectl -n sentry-dam logs deploy/mcp-policy -c server -f      # each data check
 
 | file | what |
 |---|---|
-| `policy-service/server.py` | the data check: its endpoints, the data rules held, the verdict |
+| `policy-service/server.py` | the data check: its endpoint and the verdict |
 | `policy-service/dg_check.py` | data governance: lineage request span (protobuf), verdict poll, what the data is in words |
 | `tests/` | the data check through its HTTP interface |
 | `../../deploy/helm/sentry-dam/` | Sentry's chart: the pod, its Service, tokens, Keycloak client, RBAC and NetworkPolicies to dg |
 | `sentry-values.yaml` | the chart's values for this demo |
-| `deploy-dg.sh` | deploy dg |
+| `deploy-dg.sh` | deploy dg, with written policies on (`dg-written-policies.yaml`: dg's API may reach OPA) |
+| `live-check-written-policy.mjs` | the live check of a policy's written data rules and of the catalogue entries from DAM's Connections |
 | `dam-values.yaml` | DAM Helm values: Sentry's switch, its tokens, the data check's address, the roles and the people |
