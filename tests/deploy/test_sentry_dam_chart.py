@@ -5,10 +5,12 @@ Renders the chart with ``helm template``, with its default values and the demo's
 
 - the onboarder runs ``python -u -m aiac.integrations.dam`` with ``/readyz`` and ``/healthz`` on
   its health port, every setting by its env name, and the token files mounted where those name;
-- the data check runs ``server.py`` on 9191 with its tokens and dg's settings, behind Service
-  ``mcp-policy`` (DAM's ``dataCheck.url``);
-- the tokens DAM reads exist in both namespaces with one value each, the data rules token in
-  Sentry's namespace only;
+- the onboarder writes to dg's API and reads dg's rule vocabulary there, with the destination
+  types of DAM's Connections; it talks to the data check no more;
+- the data check runs ``server.py`` on 9191 with its token, dg's settings and the written
+  policies' ``deny_on``, behind Service ``mcp-policy`` (DAM's ``dataCheck.url``);
+- the tokens DAM reads exist in both namespaces with one value each, and the retired data rules
+  token is gone;
 - the Keycloak client is made by a post-install/upgrade hook Job, whose RBAC reads one Secret;
 - the NetworkPolicies in dg's namespace admit this pod to dg's receiver, verdict service and API;
 - the chart's copies of the data check's files are the demo's own.
@@ -20,6 +22,7 @@ token is new.
 from __future__ import annotations
 
 import base64
+import json
 import shutil
 import subprocess
 from pathlib import Path
@@ -35,15 +38,16 @@ NS = "sentry-dam"
 pytestmark = pytest.mark.skipif(shutil.which("helm") is None, reason="helm is not on PATH")
 
 ONBOARDER_ENV = {
-    "AIAC_DAM_API_URL", "AIAC_DAM_TOKEN_FILE", "AIAC_DAM_DATA_CHECK_URL",
-    "AIAC_DAM_DATA_CHECK_TOKEN_FILE", "DG_API_URL", "AIAC_DAM_AGENT_NAMESPACE",
+    "AIAC_DAM_API_URL", "AIAC_DAM_TOKEN_FILE", "DG_API_URL", "DG_RULE_SCHEMA", "DG_ENTITY_TYPES",
+    "AIAC_DAM_DESTINATION_TYPES", "AIAC_DAM_AGENT_NAMESPACE",
     "AIAC_DAM_STATE_NAMESPACE", "AIAC_DAM_STATE_CONFIGMAP", "AIAC_DAM_POLL_SECONDS",
     "AIAC_DAM_RETRY_SECONDS", "AIAC_DAM_HEALTH_PORT", "KEYCLOAK_URL", "KEYCLOAK_REALM",
     "KEYCLOAK_CLIENT_ID", "KEYCLOAK_CLIENT_SECRET_FILE", "LLM_BASE_URL", "LLM_MODEL", "LLM_API_KEY",
 }
 # Settings the integration no longer reads; none may come back.
 RETIRED_ENV = {"AIAC_POLICY_FILE", "DG_RULES_FILE", "SENTRY_SERVICE_TOKEN", "DAM_API_URL",
-               "DATA_NAMESPACE", "DATA_CONFIGMAP", "AGENT_NAMESPACE", "KEYCLOAK_CLIENT_SECRET"}
+               "DATA_NAMESPACE", "DATA_CONFIGMAP", "AGENT_NAMESPACE", "KEYCLOAK_CLIENT_SECRET",
+               "AIAC_DAM_DATA_CHECK_URL", "AIAC_DAM_DATA_CHECK_TOKEN_FILE", "AIAC_DAM_DATA_CHECK_TOKEN"}
 
 
 def render(*args: str) -> list[dict]:
@@ -90,8 +94,11 @@ def test_onboarder_has_every_setting_and_no_retired_one(docs):
     assert ONBOARDER_ENV <= env.keys()
     assert not RETIRED_ENV & env.keys()
     assert env["AIAC_DAM_API_URL"]["value"] == "http://platform-apiserver.default.svc.cluster.local:4003"
-    assert env["AIAC_DAM_DATA_CHECK_URL"]["value"] == "http://127.0.0.1:9191"
     assert env["DG_API_URL"]["value"] == "http://data-governance-ui.data-governance:8080"
+    assert env["DG_RULE_SCHEMA"]["value"] == "http://data-governance-ui.data-governance:8080/risk/rules/schema"
+    assert env["DG_ENTITY_TYPES"]["value"] == "http://data-governance-ui.data-governance:8080/risk/rules/entity-types"
+    types = json.loads(env["AIAC_DAM_DESTINATION_TYPES"]["value"])
+    assert types["hosts"]["githubcopilot.com"] == "github" and types["templates"]["github-app"] == "github"
     assert env["AIAC_DAM_AGENT_NAMESPACE"]["value"] == "platform-agents"
     assert env["AIAC_DAM_STATE_NAMESPACE"]["value"] == NS
     assert env["AIAC_DAM_STATE_CONFIGMAP"]["value"] == "mcp-policy-data"
@@ -106,7 +113,6 @@ def test_onboarder_has_every_setting_and_no_retired_one(docs):
     volumes = {v["name"]: v for v in find(docs, "Deployment", "mcp-policy", NS)["spec"]["template"]["spec"]["volumes"]}
     expected = {
         "AIAC_DAM_TOKEN_FILE": ("sentry-service-token", "token"),
-        "AIAC_DAM_DATA_CHECK_TOKEN_FILE": ("sentry-data-rules-token", "token"),
         "KEYCLOAK_CLIENT_SECRET_FILE": ("sentry-policy-keycloak", "secret"),
     }
     for var, (secret, key) in expected.items():
@@ -131,7 +137,8 @@ def test_data_check_serves_on_9191_with_its_tokens(docs):
     env = env_of(c)
     assert env["PORT"]["value"] == "9191"
     assert env["DATA_CHECK_TOKEN"]["valueFrom"]["secretKeyRef"] == {"name": "sentry-data-check-token", "key": "token"}
-    assert env["DATA_RULES_TOKEN"]["valueFrom"]["secretKeyRef"] == {"name": "sentry-data-rules-token", "key": "token"}
+    assert "DATA_RULES_TOKEN" not in env
+    assert env["DG_DENY_ON"]["value"] == "block,mask,redact,require_approval,escalate"
     assert env["DG_VERDICT_SECRET"]["valueFrom"]["secretKeyRef"] == {"name": "dg-verdict-secret", "key": "secret"}
     assert env["DG_RECEIVER_URL"]["value"].startswith("http://data-governance-receiver.data-governance.svc:4318")
     assert env["DG_VERDICT_URL"]["value"].startswith("http://data-governance-verdict.data-governance.svc:8080")
@@ -154,13 +161,10 @@ def test_tokens_in_both_namespaces_with_one_value(docs):
         dams = find(docs, "Secret", name, "default")["data"]["token"]
         assert ours == dams
         assert len(base64.b64decode(ours)) >= 32
-    find(docs, "Secret", "sentry-data-rules-token", NS)
-    assert not [d for d in docs if d["kind"] == "Secret" and d["metadata"]["name"] == "sentry-data-rules-token"
-                and d["metadata"]["namespace"] != NS]
+    assert not [d for d in docs if d["kind"] == "Secret" and d["metadata"]["name"] == "sentry-data-rules-token"]
     find(docs, "Secret", "sentry-policy-keycloak", NS)
-    tokens = {find(docs, "Secret", n, NS)["data"]["token"]
-              for n in ("sentry-service-token", "sentry-data-check-token", "sentry-data-rules-token")}
-    assert len(tokens) == 3
+    tokens = {find(docs, "Secret", n, NS)["data"]["token"] for n in ("sentry-service-token", "sentry-data-check-token")}
+    assert len(tokens) == 2
 
 
 def test_no_dam_copies_without_create_secrets():

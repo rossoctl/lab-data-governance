@@ -2,8 +2,9 @@
 One pod, two containers:
 - onboarder: aiac's DAM integration (python -u -m aiac.integrations.dam). It
   decides each Sentry agent's tool rules and writes them to DAM, splits the
-  company security policy into role rules (to DAM) and data rules (to the data
-  check, over the pod's loopback), and keeps its state in a ConfigMap.
+  company security policy and each agent's policy into role rules (to DAM) and
+  data rules (to dg's API), fills dg's destination catalogue from DAM's
+  Connections, and keeps its state in a ConfigMap.
 - server: Sentry's data check, which DAM's gate asks about the data of a call.
 */ -}}
 {{- if not .Values.llm.existingSecret }}{{ fail "llm.existingSecret: name the Secret holding the LLM settings" }}{{ end }}
@@ -71,10 +72,8 @@ spec:
             - name: DATA_CHECK_TOKEN
               valueFrom:
                 secretKeyRef: {name: {{ .Values.tokens.dataCheckToken }}, key: token}
-            # The bearer the onboarder presents to write the data rules.
-            - name: DATA_RULES_TOKEN
-              valueFrom:
-                secretKeyRef: {name: {{ .Values.tokens.dataRulesToken }}, key: token}
+            - name: DG_DENY_ON
+              value: {{ join "," .Values.dataCheck.denyOn | quote }}
             {{- with .Values.dataCheck.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -108,12 +107,14 @@ spec:
               value: {{ include "sentry-dam.damApiUrl" . | quote }}
             - name: AIAC_DAM_TOKEN_FILE
               value: {{ $tokens }}/service/token
-            - name: AIAC_DAM_DATA_CHECK_URL
-              value: {{ printf "http://127.0.0.1:%v" .Values.dataCheck.port | quote }}
-            - name: AIAC_DAM_DATA_CHECK_TOKEN_FILE
-              value: {{ $tokens }}/data-rules/token
             - name: DG_API_URL
               value: {{ include "sentry-dam.dgApiUrl" . | quote }}
+            - name: DG_RULE_SCHEMA
+              value: {{ printf "%s/risk/rules/schema" (include "sentry-dam.dgApiUrl" .) | quote }}
+            - name: DG_ENTITY_TYPES
+              value: {{ printf "%s/risk/rules/entity-types" (include "sentry-dam.dgApiUrl" .) | quote }}
+            - name: AIAC_DAM_DESTINATION_TYPES
+              value: {{ .Values.dg.destinationTypes | toJson | quote }}
             {{- if .Values.dg.apiTokenSecret.name }}
             - name: DG_API_TOKEN_FILE
               value: {{ $tokens }}/dg-api/{{ .Values.dg.apiTokenSecret.key }}
@@ -188,7 +189,6 @@ spec:
             {{- toYaml .Values.onboarder.resources | nindent 12 }}
           volumeMounts:
             - {name: service-token, mountPath: {{ $tokens }}/service, readOnly: true}
-            - {name: data-rules-token, mountPath: {{ $tokens }}/data-rules, readOnly: true}
             - {name: keycloak-client, mountPath: {{ $tokens }}/keycloak, readOnly: true}
             {{- if .Values.dg.apiTokenSecret.name }}
             - {name: dg-api-token, mountPath: {{ $tokens }}/dg-api, readOnly: true}
@@ -202,8 +202,6 @@ spec:
             name: {{ .Values.name }}-server
         - name: service-token
           secret: {secretName: {{ .Values.tokens.serviceToken }}}
-        - name: data-rules-token
-          secret: {secretName: {{ .Values.tokens.dataRulesToken }}}
         - name: keycloak-client
           secret: {secretName: {{ include "sentry-dam.kcSecretName" . }}}
         {{- if .Values.dg.apiTokenSecret.name }}

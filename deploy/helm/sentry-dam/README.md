@@ -8,7 +8,8 @@ It installs one pod, `mcp-policy`, in Sentry's own namespace (for example `sentr
 
 - **`onboarder`** runs aiac's DAM integration (`python -u -m aiac.integrations.dam`, aiac-agent image), with `/healthz` and `/readyz` on port 8080.
   - It decides each Sentry agent's tool rules from the agent's description and writes them to DAM.
-  - It splits DAM's company security policy into role rules, which go to DAM, and data rules, which go to the data check.
+  - It splits DAM's company security policy, and each agent's policy, into role rules, which go to DAM, and data rules, which go to dg's API (`/risk/rules/written/...`).
+  - It fills dg's destination catalogue with the hosts of the agents' Connections (`/risk/destinations/dam`), each typed by `dg.destinationTypes`.
   - It keeps its state in the ConfigMap `mcp-policy-data`.
   - See aiac's `docs/specs/components/dam-integration.md`.
 - **`server`** is Sentry's data check, which DAM's gate asks about the data of a call. It listens on 9191, behind the Service `mcp-policy`.
@@ -20,7 +21,6 @@ The chart also makes:
 | what | where | notes |
 |---|---|---|
 | Secrets `sentry-service-token`, `sentry-data-check-token` (key `token`) | Sentry's namespace, and DAM's when `dam.createSecrets` | generated once, kept on upgrade (`lookup`), never printed; the two copies hold one value |
-| Secret `sentry-data-rules-token` | Sentry's namespace only | DAM never holds it |
 | Secret `sentry-policy-keycloak` (key `secret`) | Sentry's namespace | the Keycloak client's secret, generated once; none with `keycloak.client.existingSecret` |
 | Keycloak client `sentry-policy` | Keycloak realm `platform` | made by a post-install/upgrade hook Job, idempotently |
 | ServiceAccount `aiac-dam-onboarder`; Roles and RoleBindings `aiac-dam-agent-reader` and `aiac-dam-decisions` | the agent namespace and Sentry's | `aiac-dam-agent-reader` reads DAM's Agent resources (`get`, `list`, `watch`); `aiac-dam-decisions` grants `get` and `patch` on `mcp-policy-data` only |
@@ -35,7 +35,7 @@ These must exist already:
 
 - **DAM**, with `apiServer.sentry` set as NOTES.txt prints (see `demos/dam/dam-values.yaml`).
   The chart needs DAM's Agent CRD, its api-server Service (`dam.apiServer.service`, port `sentry`) and its Keycloak.
-- **dg**, in `dg.namespace`, including its API (`data-governance-ui`).
+- **dg**, in `dg.namespace`, including its API (`data-governance-ui`) with `RISK_WRITTEN_POLICIES=on`, as `demos/dam/deploy-dg.sh` deploys it.
 - **In Sentry's namespace:**
   - **The LLM Secret**, named by `llm.existingSecret`, with keys `LLM_API_KEY`, `LLM_BASE_URL` and `LLM_MODEL` (key names in `llm.keys`).
   - **dg's verdict secret**: a copy of `dg-verdict-secret` from dg's namespace, key `secret` (`dg.verdictSecret`).
@@ -104,6 +104,8 @@ See `values.yaml`, where each value is commented. The ones you are most likely t
 | `keycloak.admin.username`, `keycloak.admin.existingSecret.*` | `admin`, `platform-keycloak-secrets` / `KEYCLOAK_ADMIN_PASSWORD` in `dam.namespace` |
 | `dg.namespace`, `dg.apiUrl` | `data-governance`, `http://data-governance-ui.data-governance:8080` |
 | `dg.verdictSecret.name`, `dg.networkPolicy.enabled` | `dg-verdict-secret`, `true` |
+| `dg.destinationTypes` | GitHub's Templates and domains give `github` |
+| `dataCheck.denyOn` | `[block, mask, redact, require_approval, escalate]` |
 | `llm.existingSecret` | `aiac-dam-llm` |
 | `orgPolicy.text` | empty: more organisation policy for aiac's Rules Builder (not DAM's company policy) |
 | `onboarder.image`, `dataCheck.image` | `localhost/aiac-agent:local`, `mirror.gcr.io/library/python:3.12-slim` |
@@ -128,7 +130,7 @@ adopt() { # namespace, kind/name...
   kubectl -n "$ns" label "$@" --overwrite app.kubernetes.io/managed-by=Helm
 }
 adopt default secret/sentry-service-token secret/sentry-data-check-token
-adopt $NS secret/sentry-service-token secret/sentry-data-check-token secret/sentry-data-rules-token \
+adopt $NS secret/sentry-service-token secret/sentry-data-check-token \
   secret/sentry-policy-keycloak configmap/mcp-policy-data configmap/mcp-policy-server service/mcp-policy \
   serviceaccount/aiac-dam-onboarder role/aiac-dam-decisions rolebinding/aiac-dam-decisions
 adopt platform-agents role/aiac-dam-agent-reader rolebinding/aiac-dam-agent-reader

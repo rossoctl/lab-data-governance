@@ -29,9 +29,6 @@ tokens:
   serviceToken: sentry-service-token
   # DAM's gate presents it to the data check (DAM: apiServer.sentry.dataCheck.tokenSecret).
   dataCheckToken: sentry-data-check-token
-  # The onboarder presents it to the data check to write the data rules.
-  # Sentry's namespace only: DAM never holds it.
-  dataRulesToken: sentry-data-rules-token
 
 # -- Keycloak, whose realm roles the company policy names.
 keycloak:
@@ -76,11 +73,28 @@ keycloak:
       requests: {cpu: 10m, memory: 64Mi}
       limits: {memory: 128Mi}
 
-# -- dg, Sentry's data governance component, deployed on its own (demos/dam/deploy-dg.sh).
+# -- dg, Sentry's data governance component, deployed on its own (demos/dam/deploy-dg.sh,
+# which turns on RISK_WRITTEN_POLICIES on dg's API: the endpoints below need it).
 dg:
   namespace: data-governance
-  # dg's API, for its rule catalogue. Empty: http://data-governance-ui.<namespace>:8080.
+  # dg's API: the onboarder writes each policy's data rules to it
+  # (/risk/rules/written/...) and the destination catalogue's entries of DAM's
+  # Connections (/risk/destinations/dam), and reads its rule catalogue and its
+  # rule vocabulary (/risk/rules/schema, /risk/rules/entity-types).
+  # Empty: http://data-governance-ui.<namespace>:8080.
   apiUrl: ""
+  # What type of destination each Connection's host is, for dg's destination
+  # catalogue (aiac's AIAC_DAM_DESTINATION_TYPES): by the Connection's Template
+  # id, else by the domain its host is under. A host neither names has no type.
+  # DAM's GitHub MCP server is a custom MCP server Connection, so its type comes
+  # from its domain.
+  destinationTypes:
+    templates:
+      github-pat: github
+      github-app: github
+    hosts:
+      githubcopilot.com: github
+      github.com: github
   # An optional bearer for dg's API: a Secret in Sentry's namespace.
   apiTokenSecret:
     name: ""
@@ -156,6 +170,11 @@ dataCheck:
     tag: 3.12-slim
     pullPolicy: IfNotPresent
   port: 9191
+  # The verdicts the data check refuses (its DG_DENY_ON): a block, and the four
+  # outcomes a policy written from text may ask for, which this version does not
+  # carry out, so it refuses them and names them (as `dg.sh instrument
+  # --written-policy` writes a gate's deny_on).
+  denyOn: [block, mask, redact, require_approval, escalate]
   extraEnv: []
   resources:
     requests: {cpu: 20m, memory: 64Mi}
