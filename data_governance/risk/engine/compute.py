@@ -223,6 +223,7 @@ def _opa_input(evidence, inherited: labels.Inherited | None, catalogue=None) -> 
         anchor=evidence.anchor,
         inherited=inherited,
         catalogue=catalogue,
+        processing_agent_names=evidence.processing_agent_names,
     )
 
 
@@ -309,6 +310,7 @@ def _get_or_refresh_decision(
         caller_entity_id=evidence.caller_entity_id,
         callee_entity_id=evidence.callee_entity_id,
         catalogue=catalogue,
+        processing_agent_names=evidence.processing_agent_names,
     )
 
     with db.transaction() as tx:

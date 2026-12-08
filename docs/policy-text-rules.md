@@ -115,7 +115,10 @@ Both parts are optional, and at least one is given. The rule applies to everyone
   not emit them yet, and until it does nobody holds a role).
   A flow names one person today (`accessing_user`); when it names several, each of them must hold one. A flow that
   names no person does not meet it.
-- **Agents.** `processing_agents` is met when every processing agent the flow names is in the list. A call between two
+- **Agents.** A flow's processing agents are the agents among the call's caller and callee, each named by the name
+  its pod reports (`lineage.self.id`); a tool host, a user or an LLM endpoint is not one. An agent's scope and
+  `unless.processing_agents` name agents the same way. `processing_agents` is met when every processing agent the flow
+  names is in the list. A call between two
   agents meets it only when both are listed. A flow that names no agent does not meet it.
 - **Both parts.** The exception is met when either part is met: "everyone except testers, or the support agent".
 
