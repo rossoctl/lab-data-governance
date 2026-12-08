@@ -186,6 +186,8 @@ def test_outbound_external_destination_maps_fully() -> None:
         "data_destination_categories": ["external"],
         "data_destination_url": "https://partner.example.com:443/ingest",
         "data_destination_trust_level": "UNTRUSTED_EXTERNAL",
+        "data_destination_trust_level_category": "UNTRUSTED",
+        "data_destination_types": ["unknown"],
     }
     assert payload["event_type"] == "external_sharing"
     assert "accessing_user" not in payload

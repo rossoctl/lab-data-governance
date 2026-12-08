@@ -1,0 +1,170 @@
+{
+  "description": "The operator's destination catalogue (docs/policy-text-rules.md section 3): host patterns with the types, category and trust level dg gives a call's destination. The operator edits this file (or points RISK_DESTINATIONS_SOURCE at a copy); other systems write their own entries through /risk/destinations, and an entry here wins over any of theirs. A host no entry names is external and untrusted.",
+  "entries": [
+    {
+      "host_pattern": "github.com",
+      "data_destination_types": [
+        "github"
+      ],
+      "data_destination_category": "external",
+      "data_destination_trust_level": "UNTRUSTED_EXTERNAL"
+    },
+    {
+      "host_pattern": "*.github.com",
+      "data_destination_types": [
+        "github"
+      ],
+      "data_destination_category": "external",
+      "data_destination_trust_level": "UNTRUSTED_EXTERNAL"
+    },
+    {
+      "host_pattern": "*.githubusercontent.com",
+      "data_destination_types": [
+        "github"
+      ],
+      "data_destination_category": "external",
+      "data_destination_trust_level": "UNTRUSTED_EXTERNAL"
+    },
+    {
+      "host_pattern": "gitlab.com",
+      "data_destination_types": [
+        "gitlab"
+      ],
+      "data_destination_category": "external",
+      "data_destination_trust_level": "UNTRUSTED_EXTERNAL"
+    },
+    {
+      "host_pattern": "*.gitlab.com",
+      "data_destination_types": [
+        "gitlab"
+      ],
+      "data_destination_category": "external",
+      "data_destination_trust_level": "UNTRUSTED_EXTERNAL"
+    },
+    {
+      "host_pattern": "slack.com",
+      "data_destination_types": [
+        "slack"
+      ],
+      "data_destination_category": "external",
+      "data_destination_trust_level": "UNTRUSTED_EXTERNAL"
+    },
+    {
+      "host_pattern": "*.slack.com",
+      "data_destination_types": [
+        "slack"
+      ],
+      "data_destination_category": "external",
+      "data_destination_trust_level": "UNTRUSTED_EXTERNAL"
+    },
+    {
+      "host_pattern": "teams.microsoft.com",
+      "data_destination_types": [
+        "teams"
+      ],
+      "data_destination_category": "external",
+      "data_destination_trust_level": "UNTRUSTED_EXTERNAL"
+    },
+    {
+      "host_pattern": "*.teams.microsoft.com",
+      "data_destination_types": [
+        "teams"
+      ],
+      "data_destination_category": "external",
+      "data_destination_trust_level": "UNTRUSTED_EXTERNAL"
+    },
+    {
+      "host_pattern": "*.webhook.office.com",
+      "data_destination_types": [
+        "teams"
+      ],
+      "data_destination_category": "external",
+      "data_destination_trust_level": "UNTRUSTED_EXTERNAL"
+    },
+    {
+      "host_pattern": "api.openai.com",
+      "data_destination_types": [
+        "openai_api",
+        "external_llm"
+      ],
+      "data_destination_category": "external",
+      "data_destination_trust_level": "UNTRUSTED_EXTERNAL"
+    },
+    {
+      "host_pattern": "api.anthropic.com",
+      "data_destination_types": [
+        "anthropic_api",
+        "external_llm"
+      ],
+      "data_destination_category": "external",
+      "data_destination_trust_level": "UNTRUSTED_EXTERNAL"
+    },
+    {
+      "host_pattern": "generativelanguage.googleapis.com",
+      "data_destination_types": [
+        "google_ai_api",
+        "external_llm"
+      ],
+      "data_destination_category": "external",
+      "data_destination_trust_level": "UNTRUSTED_EXTERNAL"
+    },
+    {
+      "host_pattern": "*.openai.azure.com",
+      "data_destination_types": [
+        "azure_openai",
+        "external_llm"
+      ],
+      "data_destination_category": "external",
+      "data_destination_trust_level": "UNTRUSTED_EXTERNAL"
+    },
+    {
+      "host_pattern": "bedrock-runtime.*.amazonaws.com",
+      "data_destination_types": [
+        "bedrock_api",
+        "external_llm"
+      ],
+      "data_destination_category": "external",
+      "data_destination_trust_level": "UNTRUSTED_EXTERNAL"
+    },
+    {
+      "host_pattern": "api.mistral.ai",
+      "data_destination_types": [
+        "external_llm"
+      ],
+      "data_destination_category": "external",
+      "data_destination_trust_level": "UNTRUSTED_EXTERNAL"
+    },
+    {
+      "host_pattern": "api.cohere.com",
+      "data_destination_types": [
+        "external_llm"
+      ],
+      "data_destination_category": "external",
+      "data_destination_trust_level": "UNTRUSTED_EXTERNAL"
+    },
+    {
+      "host_pattern": "api.cohere.ai",
+      "data_destination_types": [
+        "external_llm"
+      ],
+      "data_destination_category": "external",
+      "data_destination_trust_level": "UNTRUSTED_EXTERNAL"
+    },
+    {
+      "host_pattern": "api.groq.com",
+      "data_destination_types": [
+        "external_llm"
+      ],
+      "data_destination_category": "external",
+      "data_destination_trust_level": "UNTRUSTED_EXTERNAL"
+    },
+    {
+      "host_pattern": "api.together.xyz",
+      "data_destination_types": [
+        "external_llm"
+      ],
+      "data_destination_category": "external",
+      "data_destination_trust_level": "UNTRUSTED_EXTERNAL"
+    }
+  ]
+}

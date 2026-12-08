@@ -58,6 +58,7 @@ from collections.abc import Callable
 
 from data_governance import db
 from data_governance.processors.leg_ready import metrics as leg_ready_metrics
+from data_governance.risk import destinations
 from data_governance.risk.engine import labels, utils
 from data_governance.risk.engine.evidence import gather_evidence
 from data_governance.risk.engine.opa import OpaClient, OpaError
@@ -212,7 +213,7 @@ def _cached_decision(
     return stored.decision if stored.evidence_fingerprint == fingerprint else None
 
 
-def _opa_input(evidence, inherited: labels.Inherited | None) -> dict:
+def _opa_input(evidence, inherited: labels.Inherited | None, catalogue=None) -> dict:
     return utils.build_opa_input(
         legs=evidence.legs,
         span_ids=evidence.span_ids,
@@ -221,6 +222,7 @@ def _opa_input(evidence, inherited: labels.Inherited | None) -> dict:
         callee_entity_id=evidence.callee_entity_id,
         anchor=evidence.anchor,
         inherited=inherited,
+        catalogue=catalogue,
     )
 
 
@@ -252,8 +254,9 @@ def _decide(*, interaction_id: str, opa_client: OpaClient, evidence) -> tuple[ut
     (the highest, unless nothing crossed into the leg). Otherwise it is deferred with
     the error, as before: the missing tier could still be stricter."""
     views = labels.tiers(evidence.inherited)
+    catalogue = destinations.current()
     top = _get_or_refresh_decision(interaction_id=interaction_id, opa_client=opa_client, evidence=evidence)
-    inputs = [_opa_input(evidence, view) for view in views]
+    inputs = [_opa_input(evidence, view, catalogue) for view in views]
     decisions: list[utils.PolicyDecision] = []
     try:
         for k, opa_input in enumerate(inputs[:-1]):
@@ -277,6 +280,7 @@ def _get_or_refresh_decision(
     interaction_id: str,
     opa_client: OpaClient,
     evidence,
+    catalogue=None,
 ) -> utils.PolicyDecision:
     """Reuse the cached decision when the evidence fingerprint is unchanged;
     otherwise call OPA and persist a new decision version.
@@ -295,6 +299,8 @@ def _get_or_refresh_decision(
     ADR-0007), the committed decision is simply reused on the retry with no
     second OPA call.
     """
+    if catalogue is None:
+        catalogue = destinations.current()
     fingerprint = utils.fingerprint(
         evidence.legs,
         evidence.classifications,
@@ -302,6 +308,7 @@ def _get_or_refresh_decision(
         evidence.inherited,
         caller_entity_id=evidence.caller_entity_id,
         callee_entity_id=evidence.callee_entity_id,
+        catalogue=catalogue,
     )
 
     with db.transaction() as tx:
@@ -309,7 +316,7 @@ def _get_or_refresh_decision(
     if cached is not None:
         return cached
 
-    decision = _ask(opa_client, interaction_id, _opa_input(evidence, evidence.inherited))
+    decision = _ask(opa_client, interaction_id, _opa_input(evidence, evidence.inherited, catalogue))
     with db.transaction() as tx:
         tx.execute(_LOCK_SQL, (_lock_key(interaction_id),))
         cached = _cached_decision(tx, interaction_id, fingerprint)
@@ -516,7 +523,7 @@ def prepare_early_block(interaction_id: str, *, opa_client: OpaClient) -> Record
     write. The write returns whether it inserted. Raises what
     :func:`prepare_interaction_risk` raises."""
     evidence = gather_evidence(interaction_id)
-    decision = _ask(opa_client, interaction_id, _opa_input(evidence, None))
+    decision = _ask(opa_client, interaction_id, _opa_input(evidence, None, destinations.current()))
     if decision.enforcement_type != "block":
         return None
     params, _ = _record_params(
