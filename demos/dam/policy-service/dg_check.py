@@ -28,8 +28,18 @@ RECEIVER_URL = os.environ.get("DG_RECEIVER_URL", "http://data-governance-receive
 VERDICT_URL = os.environ.get("DG_VERDICT_URL", "http://data-governance-verdict.data-governance.svc:8080/enforce/v1")
 VERDICT_SECRET = os.environ.get("DG_VERDICT_SECRET", "")
 WAIT_MS = min(int(os.environ.get("DG_WAIT_MS", "3000")), 3000)
-# Verdicts dg refuses (a dg gate's ``deny_on``).
-DENY_ON = {v.strip() for v in os.environ.get("DG_DENY_ON", "block").split(",") if v.strip()}
+# Verdicts dg refuses (a dg gate's ``deny_on``): by default, as ``dg.sh instrument --written-policy``
+# writes it for policies written from text, a block and the four outcomes this first version does
+# not carry out, which it refuses and names.
+WRITTEN_POLICY_DENY_ON = "block,mask,redact,require_approval,escalate"
+DENY_ON = {v.strip() for v in os.environ.get("DG_DENY_ON", WRITTEN_POLICY_DENY_ON).split(",") if v.strip()}
+# How a refusal names what the policy asked for, for an outcome other than a block.
+ASKED_FOR = {
+    "mask": "the policy asks to mask it",
+    "redact": "the policy asks to redact it",
+    "require_approval": "the policy asks for an approval first",
+    "escalate": "the policy asks to escalate it",
+}
 # The agent's namespace as the lineage record names it (a DNS label).
 SELF_NAMESPACE = os.environ.get("DG_SELF_NAMESPACE", "dam")
 # How much longer than its own wait the verdict service may take to answer.
@@ -90,14 +100,18 @@ def _uint(field: int, value: int) -> bytes:
     return _varint(field << 3 | 0) + _varint(value)
 
 
-def _attr(key: str, value: Any) -> bytes:
+def _any_value(value: Any) -> bytes:
+    if isinstance(value, (list, tuple)):  # ArrayValue {repeated AnyValue values = 1}
+        return _len(5, b"".join(_len(1, _any_value(v)) for v in value))
     if isinstance(value, bool):
-        any_value = _uint(2, int(value))
-    elif isinstance(value, int):
-        any_value = _uint(3, value & 0xFFFFFFFFFFFFFFFF)
-    else:
-        any_value = _str(1, str(value))
-    return _str(1, key) + _len(2, any_value)
+        return _uint(2, int(value))
+    if isinstance(value, int):
+        return _uint(3, value & 0xFFFFFFFFFFFFFFFF)
+    return _str(1, str(value))
+
+
+def _attr(key: str, value: Any) -> bytes:
+    return _str(1, key) + _len(2, _any_value(value))
 
 
 def _span(trace_id: bytes, span_id: bytes, name: str, kind: int, start: int, end: int, attrs: dict[str, Any],
@@ -130,7 +144,22 @@ SPAN_KIND_CLIENT = 3
 MCP_PATH = "/mcp"
 
 
-def request_span(trace_id: bytes, span_id: bytes, agent: str, host: str, tool: str, arguments: Any) -> bytes:
+def principal(people: list[dict[str, Any]]) -> dict[str, Any]:
+    """The span's principal facts for the people a call is made for: ``lineage.principal.sub``
+    names them, and ``lineage.principal.roles`` holds the realm roles every one of them holds, so
+    a rule's exception for a role is met only when each person holds it. None for a call nobody is
+    behind."""
+    if not people:
+        return {}
+    roles = set(people[0]["roles"])
+    for person in people[1:]:
+        roles &= set(person["roles"])
+    return {"lineage.principal.sub": ",".join(sorted({p["username"] for p in people})),
+            "lineage.principal.roles": sorted(roles)}
+
+
+def request_span(trace_id: bytes, span_id: bytes, agent: str, host: str, tool: str, arguments: Any,
+                 people: list[dict[str, Any]] | None = None) -> bytes:
     now = time.time_ns()
     value = json.dumps(arguments if arguments is not None else {}, separators=(",", ":"), ensure_ascii=False)
     size = len(value.encode())
@@ -153,6 +182,7 @@ def request_span(trace_id: bytes, span_id: bytes, agent: str, host: str, tool: s
         "mcp.method": "tools/call",
         "mcp.tool": tool,
         "input.value": value,
+        **principal(people or []),
     }
     return _span(trace_id, span_id, f"{agent} mcp {tool}", SPAN_KIND_CLIENT, now, now + 1000, attrs)
 
@@ -204,22 +234,24 @@ def _labels_in_words(labels: list[str]) -> str:
 
 
 def judge(agent: str, connection: str, host: str, tool: str, arguments: Any,
-          policy: dict[str, list[str]]) -> dict[str, Any]:
+          people: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     """dg's verdict on one tools/call, as the data check answers it:
     ``{"verdict": "allow" | "deny" | "undecided", ...}``, with ``dg`` for the log.
 
-    ``policy`` is the data rules the call is held to (the company security policy's, plus its
-    Agent's own): each dg catalogue rule they map onto, with the policy sentences it comes from. Only those rules decide: a verdict that blocks on
-    other rules alone allows. A deny carries the policy's sentences and, in plain words, what data
-    the arguments carry.
+    ``agent`` is the processing agent as dg's rules name it, and ``people`` the people the call is
+    made for, each ``{username, roles}``. dg decides from the data rules it holds: the company
+    security policy's and the Agent's own. A verdict in ``DENY_ON`` refuses the call, quoting the
+    policy's sentences dg gives (``sentences``) and saying, in plain words, what data the
+    arguments carry and, for an outcome other than a block, what the policy asked for.
 
-    Fails closed: a span that cannot be sent, a verdict that does not come, or one that is not
-    decided, is undecided. The reason is for the log only.
+    Fails closed: a span that cannot be sent, a verdict that does not come, one that is not
+    decided, or a refusal that quotes no sentence (dg's shipped rules, before any policy was
+    written), is undecided. The reason is for the log only.
     """
     trace_id, span_id = secrets.token_bytes(16), secrets.token_bytes(8)
     key = {"trace_id": trace_id.hex(), "exchange_id": span_id.hex(), "connection": connection}
     try:
-        _post_spans([request_span(trace_id, span_id, agent, host, tool, arguments)])
+        _post_spans([request_span(trace_id, span_id, agent, host, tool, arguments, people)])
         answer = _verdict(key["trace_id"], key["exchange_id"])
     except (OSError, ValueError) as err:
         return {"verdict": "undecided", "dg": key, "reason": f"no exchange with the verdict ({type(err).__name__})"}
@@ -227,15 +259,20 @@ def judge(agent: str, connection: str, host: str, tool: str, arguments: Any,
         return {"verdict": "undecided", "dg": key, "reason": "the verdict is not readable"}
 
     state, verdict = answer.get("state"), answer.get("verdict")
-    fired = [r for r in (answer.get("rules") or []) if r in policy]
+    sentences = [t for t in answer.get("sentences") or [] if isinstance(t, str) and t.strip()]
     info = {**key, "state": state, "verdict": verdict, "rules": answer.get("rules"), "labels": answer.get("labels"),
-            "enforced": fired}
-    if state == "decided" and (verdict not in DENY_ON or not fired):
+            "sentences": sentences}
+    if state == "decided" and verdict not in DENY_ON:
         return {"verdict": "allow", "dg": info}
 
-    if state == "decided":
-        out = {"verdict": "deny", "dg": info, "policy": list(dict.fromkeys(t for r in fired for t in policy[r])),
-               "carries": _labels_in_words(answer.get("labels") or [])}
+    if state == "decided" and sentences:
+        carries = _labels_in_words(answer.get("labels") or [])
+        if verdict in ASKED_FOR:
+            carries = f"{carries}, and {ASKED_FOR[verdict]}, which is not done yet"
+        out = {"verdict": "deny", "dg": info, "policy": list(dict.fromkeys(sentences)), "carries": carries}
+    elif state == "decided":
+        out = {"verdict": "undecided", "dg": info,
+               "reason": "refused by rules no policy sentence states: the policy's data rules are not in force yet"}
     elif state == "unjudged":
         out = {"verdict": "undecided", "dg": info, "reason": f"the request could not be read whole ({answer.get('reason')})"}
     else:
