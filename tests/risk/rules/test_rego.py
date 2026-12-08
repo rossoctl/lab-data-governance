@@ -220,10 +220,16 @@ def test_absent_match_fields_emit_no_clause_for_them():
 # --- unsupported fields --------------------------------------------------
 
 
-@pytest.mark.parametrize("field", ["data_lineage", "scope"])
-def test_data_lineage_and_scope_raise_not_implemented(field: str):
-    policy = _policy([_rule("R-1", **{field: {} if field == "data_lineage" else []})])
-    with pytest.raises(NotImplementedError, match=field):
+@pytest.mark.parametrize("field,value,match", [
+    ("data_lineage", {"transformations": ["RAW"], "processing_steps": [{"processing_entity": "x"}]},
+     "data_lineage.processing_steps"),
+    ("data_lineage", {"source": {"source_url": "u", "source_type": "t"}}, "data_lineage.source"),
+    ("scope", [], "scope"),
+])
+def test_unsupplied_lineage_parts_and_scope_raise_not_implemented(field: str, value, match: str):
+    """Of data_lineage, only transformations is supplied (docs/policy-text-rules.md)."""
+    policy = _policy([_rule("R-1", **{field: value})])
+    with pytest.raises(NotImplementedError, match=match):
         _compile(policy)
 
 
