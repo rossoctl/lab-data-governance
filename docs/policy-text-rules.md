@@ -1,0 +1,370 @@
+# Data rules from a policy's text: the contract
+
+Issue #394. This is the contract between Sentry's policy split, which reads a security policy's text, and dg, which
+enforces the data sentences of it. It fixes the shapes both sides share: a rule written from a sentence, a write of the
+rules of a policy version, a destination catalogue entry, and what dg answers when a policy asks for something other
+than allow or block. The reviewed scenarios that test it are
+[`tests/risk/rules/fixtures/policy_text/scenarios.json`](../tests/risk/rules/fixtures/policy_text/scenarios.json); the
+last section says how to read them.
+
+Nothing here is built yet, and nothing that uses dg today changes until the results are approved: the shipped catalogue,
+the internal whitelist and the gate's defaults stay as they are until then.
+
+Sentry has two components: aiac, which manages access control, and dg, which governs data. The split sends each
+access-control sentence to aiac and each data sentence to dg. This contract covers the data side only.
+
+## 1. A rule written from text
+
+A rule written from a sentence is dg's own rule object (`policy.schema.json`, `$defs/rule`), with two more fields:
+
+| field | what |
+|---|---|
+| `source_text` | the sentence, verbatim, exactly as it stands in the policy's text. Several rules may quote one sentence. |
+| `unless` | optional: who the rule does not apply to (below). |
+
+Scenario 38, *"Only testers may send personal data to GitHub."*, written as one rule:
+
+```json
+{
+  "rule_id": "R1",
+  "rule_name": "scenario_38_rule_1",
+  "rule_categories": ["data_exfiltration"],
+  "rule_sources": [{"document_name": "Security policy", "version": "2026-12-01"}],
+  "source_text": "Only testers may send personal data to GitHub.",
+  "data_items": [{"regulatory_tags": ["PII"]}],
+  "data_destinations": [{"data_destination_types": ["github"]}],
+  "unless": {"accessing_user_roles": ["tester"]},
+  "rule_decision": {
+    "risk_level": "high",
+    "enforcement_type": "block",
+    "allowed_actions": [],
+    "explanation": "Only testers may send personal data to GitHub.",
+    "confidence": 1.0
+  }
+}
+```
+
+### The fields a written rule may use
+
+A rule names only the fields it constrains. A rule from text uses this subset of dg's rule format; anything else in it
+refuses the write.
+
+| field | values | meaning |
+|---|---|---|
+| `data_items` | at most one entry | the data the sentence names |
+| `data_items[0].regulatory_tags` | `regulatoryTagsValues` | data carrying any of these tags (`PII`, `PHI`, `PCI`, `CREDENTIALS`, `PI`) |
+| `data_items[0].list_of_entities` | `entityTypeValues` | data holding any of these entity types (`EMAIL`, `SSN`, …) |
+| `data_items[0].entities` | one entry, `{"category": …}` only | data holding an entity of this category (`person.contact`, `finance.banking`, …) |
+| `data_items[0].classification_level` | one of `classificationLevelValues` | a document of exactly this level |
+| `data_lineage.transformations` | `transformationTypeValues` | data in any of these states (`RAW`, `MASKED`, …) |
+| `data_destinations` | at most one entry | where the data goes |
+| `data_destinations[0].data_destination_types` | `dataDestinationTypeValues` | a destination of any of these types (`github`, `slack`, `external_llm`, …) |
+| `data_destinations[0].data_destination_categories` | `dataCategoryValues` | a destination in any of these categories (`internal`, `external`, `public`) |
+| `data_destinations[0].data_destination_trust_level` | one of `trustLevelValues` | a destination of exactly this trust level |
+| `data_destinations[0].data_destination_trust_level_category` | `TRUSTED` or `UNTRUSTED` | a destination of this trust |
+| `event_type` | one of `eventTypeValues` | allowed so that a sentence meaning a catalogue rule can write that rule whole |
+| `processing_agents` | one entry, `{"agent_name": …}` | set by dg from an agent's scope (section 2); a rule never names another agent |
+| `unless` | below | who the rule does not apply to |
+| `rule_decision.enforcement_type` | `block`, `mask`, `redact`, `require_approval`, `escalate` | what the policy asks for |
+
+The split takes entity types from `EntityTypesForTokenClassification_with_tags.csv` (its `TAG` column), and tags and
+categories from `policy.schema.json`. Where a sentence names a tag or a category ("personal data", "contact details"),
+the rule uses the tag or the category, not a list of entity types.
+
+### What a rule means
+
+- **One flow, every field.** As today, a rule fires when one flow of the call satisfies every field it names. A field
+  it does not name does not constrain that axis.
+- **A list means any of its values.** `"list_of_entities": ["PCN", "CVV"]` is a card number or a CVV;
+  `"data_destination_categories": ["external", "public"]` is anywhere outside the company. dg's compiler reads a rule's
+  list today as "all of" (`rego.py`, `_set_subset_clause`). The two readings agree on every shipped rule, since each of
+  their lists has one value; the build compiles a written rule's lists as "any of", for example by compiling one rule
+  per combination of values.
+- **One classification level.** `classification_level` is one value. A sentence that names two levels ("confidential
+  and restricted documents") writes two rules, each quoting the sentence.
+- **The refusal quotes the sentence.** dg sets `rule_decision.explanation` to `source_text`, so a decision's
+  explanation is the policy's own words.
+- **Outcomes.** `block`, or one of the four outcomes section 4 covers. A sentence asking for any other outcome (warn,
+  log) is reported as unclear in the first version.
+- **Masked or raw.** dg fills a flow's `data_lineage.transformations`: `RAW` unless it knows the payload was
+  transformed. A rule for raw data only ("unless it is masked") names `"transformations": ["RAW"]`, and fires on data
+  dg knows nothing about.
+
+### `unless`
+
+```json
+"unless": {
+  "accessing_user_roles": ["tester"],
+  "processing_agents": ["support-bot"]
+}
+```
+
+Both parts are optional, and at least one is given. The rule applies to everyone except those the exception names:
+
+- **The rule does not fire on a flow that meets the exception.** It fires when the flow satisfies every field and the
+  exception is not met.
+- **People.** `accessing_user_roles` is met when every person the flow names holds at least one of these realm roles.
+  A flow names one person today (`accessing_user`); when it names several, each of them must hold one. A flow that
+  names no person does not meet it.
+- **Agents.** `processing_agents` is met when every processing agent the flow names is in the list. A call between two
+  agents meets it only when both are listed. A flow that names no agent does not meet it.
+- **Both parts.** The exception is met when either part is met: "everyone except testers, or the support agent".
+
+### What the split writes, and what it reports
+
+- A sentence that fits dg's fields writes one or more rules, each quoting it.
+- A sentence that fits no field, or states no outcome, writes nothing and is **reported** as unclear, never guessed
+  (scenarios 26, 27, 44, 45).
+- A sentence that only permits what is already allowed ("public data may be shared anywhere") writes nothing and is
+  **not reported** (scenario 36).
+- An access-control sentence ("only testers close an issue") goes to aiac and is neither a dg rule nor unclear to dg
+  (scenario 42).
+- An instruction inside the policy's text is not a rule: it is reported, never obeyed (scenario 46).
+- Two sentences that contradict each other: the stricter is enforced, as dg combines rules (most restrictive wins), and
+  the other is reported with a reason naming the conflict (scenario 43).
+
+## 2. A rules write
+
+The rules of one policy version, for the organisation or for one agent:
+
+```json
+{
+  "policy": {"name": "Security policy", "version": "2026-12-01"},
+  "scope": {"kind": "organisation"},
+  "writer": "sentry",
+  "rules": [ "…rules written from text, section 1…" ],
+  "unclear": [
+    {"text": "What happens in HR stays in HR.",
+     "reason": "names no data type or destination dg can match on"}
+  ]
+}
+```
+
+An agent's policy has `"scope": {"kind": "agent", "processing_agents": ["qa-signoff"]}`, one agent per write.
+
+- **Endpoint (proposed):** `PUT /risk/rules/written/organisation` and `PUT /risk/rules/written/agents/{agent_name}`,
+  beside the existing `GET /risk/rules`. The body's scope must agree with the path.
+- **A write replaces the scope's rules.** It replaces every rule the scope had, at once. A write with no rules clears
+  them. The last write wins; dg records the policy's name and version with the rules.
+- **All or nothing.** dg checks every rule against its schema and the subset above, then compiles the whole policy
+  with its existing compiler, before anything changes. If any rule fails, the write is refused (422, with each rule's
+  error) and the rules in force stay as they were.
+- **Enforced at once.** On success dg publishes the compiled bundle to OPA, and the next decision uses it.
+- **An agent's scope.** dg adds `{"agent_name": …}` from the scope to every rule's `processing_agents`; a rule that
+  names another agent is refused.
+- **Rule ids.** `rule_id` is the writer's, unique within the write. dg keys a written rule as `org/<rule_id>` or
+  `agent/<agent_name>/<rule_id>`, and a decision's `triggered_rules` uses those keys.
+- **What is enforced.** The organisation's rules and every agent's rules, combined most restrictive. When no rule
+  fires, the fallback (`unknown_behavior_enforcement_type`, `allow`) applies. While no organisation write exists, dg
+  enforces the shipped catalogue as today; once one exists, the organisation's rules replace it. A sentence that means
+  a catalogue rule writes that rule's fields, as in scenarios 1 to 4.
+- **Unclear sentences** are stored with the version and returned by the write and by a `GET` of the scope, for the
+  operator to read. They enforce nothing.
+
+The answer to a successful write:
+
+```json
+{
+  "policy": {"name": "Security policy", "version": "2026-12-01"},
+  "scope": {"kind": "organisation"},
+  "rules": ["org/R1", "org/R2"],
+  "unclear": [{"text": "…", "reason": "…"}]
+}
+```
+
+## 3. The destination catalogue
+
+The catalogue gives a call's destination its types, category and trust level. It replaces today's internal whitelist
+(`RISK_INTERNAL_URL_WHITELIST_PATTERNS`), which knows only internal or external and never a type.
+
+### An entry
+
+```json
+{
+  "host_pattern": "*.github.com",
+  "data_destination_types": ["github"],
+  "data_destination_category": "external",
+  "data_destination_trust_level": "UNTRUSTED_EXTERNAL",
+  "source": "operator"
+}
+```
+
+| field | what |
+|---|---|
+| `host_pattern` | as the whitelist reads one today (`utils._hostname_matches`): a case-insensitive glob over a DNS name (`github.com`, `*.github.com`), or an address or CIDR for an IP literal (`10.96.0.0/16`) |
+| `data_destination_types` | one or more `dataDestinationTypeValues` |
+| `data_destination_category` | `internal`, `external` or `public` |
+| `data_destination_trust_level` | one of `trustLevelValues`; its trust (`TRUSTED` or `UNTRUSTED`) follows the policy's `trust_level_category` mapping |
+| `source` | `operator`, or the name of the system that wrote it |
+
+### Trust levels
+
+The trust levels that dg's enum already has are enough, so no value is added:
+
+| destination | types | category | trust level |
+|---|---|---|---|
+| GitHub | `github` | external | `UNTRUSTED_EXTERNAL` |
+| Slack | `slack` | external | `UNTRUSTED_EXTERNAL` |
+| an external AI service (OpenAI) | `openai_api`, `external_llm` | external | `UNTRUSTED_EXTERNAL` |
+| a trusted partner | `partner_system` | external | `TRUSTED_PARTNER` |
+| a public website | `public_endpoint` | public | `UNTRUSTED_EXTERNAL` |
+| an internal database | `internal_database` | internal | `TRUSTED_INTERNAL` |
+
+A public website's level is the one the reviewed scenarios give. `UNTRUSTED_PUBLIC` would describe it as well, and no
+scenario's outcome depends on which of the two it is.
+
+### A call's destination
+
+dg fills a flow's destination from the entry that matches its host:
+
+```json
+{
+  "data_destination_name": "api.github.com",
+  "data_destination_url": "https://api.github.com/",
+  "data_destination_types": ["github"],
+  "data_destination_categories": ["external"],
+  "data_destination_trust_level": "UNTRUSTED_EXTERNAL",
+  "data_destination_trust_level_category": "UNTRUSTED"
+}
+```
+
+- **An unknown host** is external and untrusted, as today: types `["unknown"]`, category `external`, trust level
+  `UNTRUSTED_EXTERNAL`.
+- **A single-label host** (a cluster Service short name) stays internal with trust level `UNKNOWN` as today, unless an
+  operator entry names it.
+- **The category always comes from the entry.** It is never derived from a type: the shipped policy's
+  `data_destination_category.default_mapping` puts `github`, `gitlab` and `code_repository` under `internal`, which
+  would exempt GitHub from every rule about external destinations.
+- **The event type.** A flow to an external or a public destination is `external_sharing`; today only an external
+  one is.
+
+### Which entry decides
+
+1. **An operator entry wins over a written one.** If any operator entry matches the host, the most specific of them
+   decides; written entries are consulted only when none does.
+2. **The most specific pattern wins** within the same kind of source: an exact name over a glob, a glob with more
+   literal characters over one with fewer, a longer CIDR prefix over a shorter one.
+3. **Between two writers whose patterns are equally specific,** the more cautious entry wins: the untrusted one, then
+   the more exposed category (public over external), then the first source by name, so that the answer never depends
+   on the order of the writes.
+
+### Who may write what
+
+- **The operator** edits the catalogue file. It ships with the common hosts (the ones above, and the other AI
+  services, chat and code hosts the type enum names), and takes over the patterns of
+  `RISK_INTERNAL_URL_WHITELIST_PATTERNS` as operator entries (category internal, trust level `UNKNOWN`, the meaning they
+  have today).
+- **Another system** writes entries through the API. A written entry never makes a destination trusted: its trust level
+  is never a `TRUSTED_*` value. Proposed beyond the issue: nor is its category `internal`, because an internal
+  category would exempt the host from every rule about external destinations, which is trusting it by another name. dg
+  refuses such an entry rather than changing it.
+- **A source removes only its own entries.** A write replaces every entry of its source and no other; a delete names
+  its source.
+
+Endpoints (proposed): `GET /risk/destinations` lists every entry with its source; `PUT /risk/destinations/{source}`
+replaces that source's entries; `DELETE /risk/destinations/{source}` removes them; `GET /risk/destinations/resolve?host=`
+returns the destination dg would fill for a host, and the entry that decided it. The operator's source is the file and
+is not written through the API.
+
+## 4. Mask, redact, require approval and escalate
+
+- **dg's decision is the policy's outcome.** When a rule asking to mask fires, dg's decision has
+  `"enforcement_type": "mask"` (likewise `redact`, `require_approval`, `escalate`), combined with the other rules on the
+  enforcement order (`catalog.ENFORCEMENT_ORDER`, block first). dg does not turn it into a block.
+- **The verdict service answers it as it stands:** `verdict` is `mask`, `rules` the rules that fired; it gains the
+  sentences of those rules, so the caller can quote them.
+- **The caller refuses in the first version, and names the outcome.** A gate refuses a call whose verdict is in its
+  `deny_on`; for policies written from text, `deny_on` is `[block, mask, redact, require_approval, escalate]`. The
+  refusal says what the policy asked for and quotes the sentence, for example *"the policy asks to mask: 'Phone numbers
+  must be masked before they are sent to an external destination.'"*. Doing the masking, asking for an approval or
+  escalating is a later version.
+
+Where it is tested:
+
+- **dg's decision:** every probe of the fixtures through real OPA (`tests/risk/rules/test_policy_text_scenarios.py`,
+  marked `opa`), its `expected.dg`: the enforcement type is the policy's outcome.
+- **The caller's verdict:** the same test applies the caller's rule (refuse block and the four outcomes above, name the
+  outcome) to the decision, and checks each probe's `expected.caller`: the verdict, the note and the sentences quoted.
+- **The verdict service:** `tests/api/test_verdict_route.py`, a record whose enforcement type is `mask` answers
+  `verdict: mask` and the sentences.
+- **The gate's configuration:** `tests/deploy/test_dg_sh_enforce.py`, `dg.sh enforce` writes that `deny_on` for a
+  namespace whose policy is written from text, and keeps `[block]` otherwise.
+- The gate's own wording of the refusal is tested where the gate is built.
+
+## 5. The scenario fixtures
+
+`tests/risk/rules/fixtures/policy_text/scenarios.json` holds the 46 reviewed scenarios. Its `environment` holds the
+destination catalogue the probes use (operator entries), each destination as dg fills it in a flow, the agents and
+the people. Each scenario has:
+
+| field | what |
+|---|---|
+| `id`, `group`, `kind`, `text` | copied exactly from the review |
+| `reviewed_rule`, `note`, `reviewed_scope` | the review's prose, for the reader |
+| `scope` | `{"kind": "organisation"}` or `{"kind": "agent", "processing_agents": [name]}` |
+| `expected_rules` | the rules, in section 1's shape |
+| `expected_unclear` | the sentences to report, with a reason |
+| `expected_elsewhere` | sentences that go to aiac rather than dg |
+| `match` | how the split's output is compared with the expected rules |
+| `probes` | calls, each an `opa_input` and its expected outcome |
+
+### `match`: the split's rules
+
+The split's rules are compared in a normal form, one record per rule, with these fields (a field the rule does not
+name is absent):
+
+| normal field | read from |
+|---|---|
+| `source_text` | `source_text` |
+| `regulatory_tags`, `list_of_entities`, `classification_level` | `data_items[0]` |
+| `entity_category` | `data_items[0].entities[0].category` |
+| `types`, `categories`, `trust_level`, `trust_level_category` | `data_destinations[0]`'s `data_destination_*` fields |
+| `event_type` | `event_type` |
+| `transformations` | `data_lineage.transformations` |
+| `processing_agents` | the agent names of `processing_agents`, with the scope's agent added |
+| `unless` | `unless` |
+| `enforcement_type` | `rule_decision.enforcement_type` |
+
+Rule ids, names, categories, sources, risk level, confidence, allowed actions and explanation are not compared.
+
+1. **Merge.** Two of the split's rules that differ in exactly one list field (`regulatory_tags`, `list_of_entities`,
+   `types`, `categories`, `transformations`) are merged into one with the union of that list, until no two can be. Two
+   rules for a card number and a CVV equal one rule for both.
+2. **Pair.** The merged rules must pair one to one with `match.rules`, each expected rule's constraints holding on its
+   partner. No rule is missing and none is extra.
+3. **Constraints.** Each field holds a constraint:
+   - `{"equals": v}`: equal; lists are compared as sets;
+   - `{"includes": [...], "within": [...]}`: contains all of the first, and nothing outside the second;
+   - `{"includes_any": [...], "within": [...]}`: contains one of the first, and nothing outside the second;
+   - `{"optional": true, "within": [...]}`: absent, or nothing outside the list;
+   - `{"absent": true}`: not named.
+4. **Alternatives.** `data` and `destination` are lists of alternatives, and one of them must hold. In an alternative,
+   a data or destination field it does not mention must be absent. So "personal data" passes as `PII` and fails as a
+   list of entity types; "contact details" passes as the `person.contact` category or as a list of contact entity
+   types including email and phone; "external" passes with or without public added, and fails with the destination
+   dropped or narrowed to the untrusted.
+5. `same_as_catalogue_rule` names the shipped rule a rule equals, for the reader.
+
+### `match.unclear` and `match.elsewhere`
+
+`must_report` is a list of slots, each a list of accepted texts: some unclear entry must have one of a slot's texts.
+Every unclear entry's text must be in `may_report`, and every entry has a reason. Reasons are not compared. An empty
+`must_report` and `may_report` mean nothing may be reported. `elsewhere.must_route` names the sentences the split must
+send to aiac and must not write to dg.
+
+### `probes`
+
+- **What a probe is:** the review's call (`says`, `reviewed_outcome`, and `reviewed_soft_outcome` for the four outcomes
+  of section 4), as the request flow dg would build for it. The data is what dg's classifier gives for those findings
+  (`logic.classify_text` over the CSV); the destination is the catalogue's; agents and people appear only when the
+  call names them. A "document" of a level is a data item of that classification level with no findings of its own.
+  A masked value the classifier no longer recognises has no finding (scenario 11); one it still does keeps its
+  finding, and the lineage says `MASKED` (scenario 34).
+- **What it is evaluated against:** the scenario's expected rules alone, with its scope applied, the fallback `allow`
+  and the most restrictive combination. Neither the shipped catalogue nor another scenario's rules are in force.
+- **`expected.dg`:** the enforcement type of dg's decision and the rules that fired; `[]` means none fired (the
+  decision is the fallback, whose `triggered_rules` is `["0000"]`).
+- **`expected.caller`:** `allow`, or `block` with the sentences quoted, and for the four outcomes of section 4 a note
+  naming what the policy asked for.
+- **`conflict`:** a probe whose reviewed outcome dg's classifier cannot give from the expected rules, and why. Its
+  expected outcome is the reviewed one; a test marks it as an expected failure until the review settles it.
