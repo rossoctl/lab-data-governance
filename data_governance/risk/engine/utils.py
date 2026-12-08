@@ -528,6 +528,7 @@ def build_opa_input(
     internal_patterns: list[str] | None = None,
     inherited: labels.Inherited | None = None,
     catalogue: destinations.Catalogue | None = None,
+    processing_agent_names: tuple[str, ...] | None = None,
 ) -> dict[str, Any]:
     """Build the OPA runtime evaluation input for one interaction, conforming
     to ``opa_input.schema.json`` (which shares ``policy.schema.json``'s
@@ -553,6 +554,13 @@ def build_opa_input(
     reads as "no roles known"). ``accessing_user`` and
     ``processing_agents`` describe the interaction, so every flow carries
     them.
+
+    ``processing_agents`` names each agent by its name, the ``lineage.self.id``
+    its pod reports, which is what a rule's ``processing_agents`` and
+    ``unless.processing_agents`` name (docs/policy-text-rules.md):
+    *processing_agent_names*, the agents among the caller and the callee,
+    when the caller gives them (:mod:`.evidence` does), else the two entity
+    ids as given.
 
     A destination's types, category and trust level come from the
     destination catalogue (:mod:`data_governance.risk.destinations`,
@@ -593,9 +601,13 @@ def build_opa_input(
 
     interaction: dict[str, Any] = {}
     processing_agents = [
-        {"agent_name": entity_id}
-        for entity_id in (caller_entity_id, callee_entity_id)
-        if entity_id is not None
+        {"agent_name": name}
+        for name in (
+            processing_agent_names
+            if processing_agent_names is not None
+            else (caller_entity_id, callee_entity_id)
+        )
+        if name is not None
     ]
     if processing_agents:
         interaction["processing_agents"] = processing_agents
@@ -668,6 +680,7 @@ def fingerprint(
     caller_entity_id: str | None = None,
     callee_entity_id: str | None = None,
     catalogue: destinations.Catalogue | None = None,
+    processing_agent_names: tuple[str, ...] | None = None,
 ) -> str:
     """A SHA-256 digest of the canonical evidence that feeds one
     interaction risk computation: payload identity, classification metadata,
@@ -699,6 +712,7 @@ def fingerprint(
         anchor=anchor,
         inherited=inherited,
         catalogue=catalogue,
+        processing_agent_names=processing_agent_names,
     )
     if caller_entity_id is not None or callee_entity_id is not None:
         normalized["processing_agents"] = {
