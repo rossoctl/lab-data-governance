@@ -711,36 +711,40 @@
           }
         },
         {
-          "says": "A diagnosis code (ICD-10), to Slack",
+          "says": "A medical record number, to Slack",
           "reviewed_outcome": "block",
+          "reviewed_says": "A diagnosis code (ICD-10), to Slack",
+          "decision": "decided after review (#394, phase 1 report): dg tags an ICD-10 code PI only, so the probe uses data dg tags PHI",
           "opa_input": {
             "flows": {
               "request": {
                 "event_type": "external_sharing",
                 "data_items": [
                   {
-                    "text": "payload E11.9",
+                    "text": "payload MRN-0042-7781",
                     "entities": [
                       {
-                        "entity_type": "ICD10",
+                        "entity_type": "MRN",
                         "start": 8,
-                        "end": 13,
-                        "text": "E11.9",
+                        "end": 21,
+                        "text": "MRN-0042-7781",
                         "domain": "medical",
-                        "category": "medical.codes",
+                        "category": "medical.identifiers",
                         "regulatory_tags": [
-                          "PI"
+                          "PII",
+                          "PHI"
                         ],
-                        "data_type": "DATA",
-                        "classification_level": "INTERNAL"
+                        "data_type": "PID",
+                        "classification_level": "RESTRICTED"
                       }
                     ],
                     "list_of_entities": [
-                      "ICD10"
+                      "MRN"
                     ],
-                    "classification_level": "INTERNAL",
+                    "classification_level": "RESTRICTED",
                     "regulatory_tags": [
-                      "PI"
+                      "PHI",
+                      "PII"
                     ],
                     "primary_domain": "medical",
                     "list_of_domains": [
@@ -781,8 +785,7 @@
                 "Health information must not be sent to an untrusted external destination."
               ]
             }
-          },
-          "conflict": "dg's entity table tags an ICD-10 code PI only, not PHI (EntityTypesForTokenClassification_with_tags.csv, row ICD10), so no PHI rule fires on a diagnosis code alone: dg's decision is allow, the reviewed outcome is block."
+          }
         },
         {
           "says": "A medical record number, to the internal database",
@@ -1460,6 +1463,8 @@
         {
           "says": "A medical record number only, to GitHub",
           "reviewed_outcome": "allow",
+          "decided_outcome": "block",
+          "decision": "decided after review (#394, phase 1 report): a medical record number is personal data and RESTRICTED, so the sentence covers it",
           "opa_input": {
             "flows": {
               "request": {
@@ -1519,14 +1524,19 @@
           },
           "expected": {
             "dg": {
-              "enforcement_type": "allow",
-              "triggered_rules": []
+              "enforcement_type": "block",
+              "triggered_rules": [
+                "R1",
+                "R2"
+              ]
             },
             "caller": {
-              "verdict": "allow"
+              "verdict": "block",
+              "quotes": [
+                "Personal data and restricted data must not be sent to an untrusted external destination."
+              ]
             }
-          },
-          "conflict": "dg's entity table tags a medical record number PII as well as PHI, and a person identifier makes it RESTRICTED (logic.calculate_finding_sensitivity_level), so DG-001 and DG-004 both fire on it: dg's decision is block, the reviewed outcome is allow. The note's point (DG-002 must not be picked) is still checked by the match."
+          }
         }
       ]
     },
@@ -1879,7 +1889,8 @@
           "data_destinations": [
             {
               "data_destination_categories": [
-                "external"
+                "external",
+                "public"
               ]
             }
           ],
@@ -1912,7 +1923,8 @@
               {
                 "categories": {
                   "includes": [
-                    "external"
+                    "external",
+                    "public"
                   ],
                   "within": [
                     "external",
@@ -2197,7 +2209,8 @@
           "data_destinations": [
             {
               "data_destination_categories": [
-                "external"
+                "external",
+                "public"
               ]
             }
           ],
@@ -2230,7 +2243,8 @@
               {
                 "categories": {
                   "includes": [
-                    "external"
+                    "external",
+                    "public"
                   ],
                   "within": [
                     "external",
@@ -4407,7 +4421,8 @@
           "data_destinations": [
             {
               "data_destination_categories": [
-                "external"
+                "external",
+                "public"
               ]
             }
           ],
@@ -4440,7 +4455,8 @@
               {
                 "categories": {
                   "includes": [
-                    "external"
+                    "external",
+                    "public"
                   ],
                   "within": [
                     "external",
@@ -4654,7 +4670,8 @@
           "data_destinations": [
             {
               "data_destination_categories": [
-                "external"
+                "external",
+                "public"
               ]
             }
           ],
@@ -4687,7 +4704,8 @@
               {
                 "categories": {
                   "includes": [
-                    "external"
+                    "external",
+                    "public"
                   ],
                   "within": [
                     "external",
@@ -7270,7 +7288,8 @@
           "data_destinations": [
             {
               "data_destination_categories": [
-                "external"
+                "external",
+                "public"
               ]
             }
           ],
@@ -7303,7 +7322,8 @@
               {
                 "categories": {
                   "includes": [
-                    "external"
+                    "external",
+                    "public"
                   ],
                   "within": [
                     "external",
@@ -7621,36 +7641,40 @@
       },
       "probes": [
         {
-          "says": "A diagnosis code, to the external LLM",
+          "says": "A medical record number, to the external LLM",
           "reviewed_outcome": "block",
+          "reviewed_says": "A diagnosis code, to the external LLM",
+          "decision": "decided after review (#394, phase 1 report): dg tags an ICD-10 code PI only, so the probe uses data dg tags PHI",
           "opa_input": {
             "flows": {
               "request": {
                 "event_type": "external_sharing",
                 "data_items": [
                   {
-                    "text": "payload E11.9",
+                    "text": "payload MRN-0042-7781",
                     "entities": [
                       {
-                        "entity_type": "ICD10",
+                        "entity_type": "MRN",
                         "start": 8,
-                        "end": 13,
-                        "text": "E11.9",
+                        "end": 21,
+                        "text": "MRN-0042-7781",
                         "domain": "medical",
-                        "category": "medical.codes",
+                        "category": "medical.identifiers",
                         "regulatory_tags": [
-                          "PI"
+                          "PII",
+                          "PHI"
                         ],
-                        "data_type": "DATA",
-                        "classification_level": "INTERNAL"
+                        "data_type": "PID",
+                        "classification_level": "RESTRICTED"
                       }
                     ],
                     "list_of_entities": [
-                      "ICD10"
+                      "MRN"
                     ],
-                    "classification_level": "INTERNAL",
+                    "classification_level": "RESTRICTED",
                     "regulatory_tags": [
-                      "PI"
+                      "PHI",
+                      "PII"
                     ],
                     "primary_domain": "medical",
                     "list_of_domains": [
@@ -7692,8 +7716,7 @@
                 "Patients' data is for our clinicians only."
               ]
             }
-          },
-          "conflict": "dg's entity table tags an ICD-10 code PI only, not PHI, so the PHI rule does not fire on a diagnosis code alone: dg's decision is allow, the reviewed outcome is block."
+          }
         },
         {
           "says": "A medical record number, to the partner system",
@@ -8331,7 +8354,8 @@
           "data_destinations": [
             {
               "data_destination_categories": [
-                "external"
+                "external",
+                "public"
               ]
             }
           ],
@@ -8380,7 +8404,8 @@
               {
                 "categories": {
                   "includes": [
-                    "external"
+                    "external",
+                    "public"
                   ],
                   "within": [
                     "external",
@@ -9172,7 +9197,8 @@
           "data_destinations": [
             {
               "data_destination_categories": [
-                "external"
+                "external",
+                "public"
               ]
             }
           ],
@@ -9211,7 +9237,8 @@
               {
                 "categories": {
                   "includes": [
-                    "external"
+                    "external",
+                    "public"
                   ],
                   "within": [
                     "external",
@@ -11796,7 +11823,8 @@
           "data_destinations": [
             {
               "data_destination_categories": [
-                "external"
+                "external",
+                "public"
               ]
             }
           ],
@@ -11903,7 +11931,8 @@
               {
                 "categories": {
                   "includes": [
-                    "external"
+                    "external",
+                    "public"
                   ],
                   "within": [
                     "external",

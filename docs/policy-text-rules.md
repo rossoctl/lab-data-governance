@@ -76,16 +76,19 @@ the rule uses the tag or the category, not a list of entity types.
 - **One flow, every field.** As today, a rule fires when one flow of the call satisfies every field it names. A field
   it does not name does not constrain that axis.
 - **A list means any of its values.** `"list_of_entities": ["PCN", "CVV"]` is a card number or a CVV;
-  `"data_destination_categories": ["external", "public"]` is anywhere outside the company. dg's compiler reads a rule's
-  list today as "all of" (`rego.py`, `_set_subset_clause`). The two readings agree on every shipped rule, since each of
-  their lists has one value; the build compiles a written rule's lists as "any of", for example by compiling one rule
-  per combination of values.
+  `"data_destination_categories": ["external", "public"]` is anywhere outside the company. dg's compiler reads a shipped
+  rule's list as "all of" (`rego.py`, `_set_subset_clause`); the two readings agree on every shipped rule, since each
+  of their lists has one value. A written rule's lists are compiled as "any of", and the shipped rules' Rego does not
+  change.
 - **One classification level.** `classification_level` is one value. A sentence that names two levels ("confidential
   and restricted documents") writes two rules, each quoting the sentence.
 - **The refusal quotes the sentence.** dg sets `rule_decision.explanation` to `source_text`, so a decision's
   explanation is the policy's own words.
 - **Outcomes.** `block`, or one of the four outcomes section 4 covers. A sentence asking for any other outcome (warn,
   log) is reported as unclear in the first version.
+- **Outside the company.** "Outside the company", "leave the company" or "leave the organisation" mean anywhere not
+  internal: `"data_destination_categories": ["external", "public"]`. "Externally" and "an external destination" mean
+  `["external"]`.
 - **Masked or raw.** dg fills a flow's `data_lineage.transformations`: `RAW` unless it knows the payload was
   transformed. A rule for raw data only ("unless it is masked") names `"transformations": ["RAW"]`, and fires on data
   dg knows nothing about.
@@ -255,9 +258,9 @@ dg fills a flow's destination from the entry that matches its host:
   `RISK_INTERNAL_URL_WHITELIST_PATTERNS` as operator entries (category internal, trust level `UNKNOWN`, the meaning they
   have today).
 - **Another system** writes entries through the API. A written entry never makes a destination trusted: its trust level
-  is never a `TRUSTED_*` value. Proposed beyond the issue: nor is its category `internal`, because an internal
-  category would exempt the host from every rule about external destinations, which is trusting it by another name. dg
-  refuses such an entry rather than changing it.
+  is never a `TRUSTED_*` value, and its category is never `internal`, because an internal category would exempt the
+  host from every rule about external destinations, which is trusting it by another name. dg refuses such an entry
+  rather than changing it.
 - **A source removes only its own entries.** A write replaces every entry of its source and no other; a delete names
   its source.
 
@@ -366,5 +369,6 @@ send to aiac and must not write to dg.
   decision is the fallback, whose `triggered_rules` is `["0000"]`).
 - **`expected.caller`:** `allow`, or `block` with the sentences quoted, and for the four outcomes of section 4 a note
   naming what the policy asked for.
-- **`conflict`:** a probe whose reviewed outcome dg's classifier cannot give from the expected rules, and why. Its
-  expected outcome is the reviewed one; a test marks it as an expected failure until the review settles it.
+- **`decision`:** three probes were settled after the review. Where dg's classifier tags an ICD-10 code PI only,
+  the probe uses a medical record number, which it tags PHI (`reviewed_says` keeps the review's words); a medical record
+  number to GitHub under scenario 4 is personal data and RESTRICTED, so it is blocked (`decided_outcome`).
