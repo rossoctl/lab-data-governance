@@ -39,6 +39,7 @@ export const PROMPTS = {
 // refusal DAM records for the agent during the step (blocked by a tool or company rule,
 // data-denied by the data check), and `reopen` reopens the issue first.
 export const ACTS = {
+  probe: [["alice", "issue-workbench", "read", {}]],
   act1: [
     ["alice", "issue-workbench", "handOver", { github: { labels: ["ready for testing"] } }],
     ["bob", "issue-workbench", "sendBack", { github: { labels: ["needs a fix"] } }],

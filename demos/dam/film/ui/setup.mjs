@@ -260,16 +260,19 @@ for (const step of steps) {
     for (const name of Object.keys(AGENTS)) {
       await openSettings(page, name, "Connections");
       await page.getByRole("button", { name: "Tool access", exact: true }).first().click();
-      const group = page.getByRole("radiogroup", { name: "Tools that post or change", exact: true });
-      await group.waitFor({ timeout: 30_000 });
-      const allow = group.getByRole("radio", { name: /^Allow/ });
-      if ((await allow.getAttribute("aria-checked")) === "true") log(`${name}: writes already allowed`);
-      else {
-        await allow.click();
-        await page.getByRole("button", { name: "Save", exact: true }).click();
-        await group.waitFor({ state: "detached", timeout: 30_000 });
-        log(`${name}: tools that post or change allowed`);
+      // Both groups' Default on Allow: DAM as it is, every tool runs without asking.
+      let changed = false;
+      for (const label of ["Default for tools that read", "Default for tools that post or change"]) {
+        const group = page.getByRole("radiogroup", { name: label, exact: true });
+        await group.waitFor({ timeout: 30_000 });
+        const allow = group.getByRole("radio", { name: /^Allow/ });
+        if ((await allow.getAttribute("aria-checked")) !== "true") { await allow.click(); changed = true; }
       }
+      if (changed) {
+        await page.getByRole("button", { name: "Save", exact: true }).click();
+        await page.getByRole("radiogroup", { name: "Default for tools that read", exact: true }).waitFor({ state: "detached", timeout: 30_000 });
+        log(`${name}: both Defaults allowed`);
+      } else log(`${name}: both Defaults already allowed`);
       await page.keyboard.press("Escape");
     }
     await ctx.close();
@@ -282,6 +285,7 @@ for (const step of steps) {
     await toggle.scrollIntoViewIfNeeded();
     if (!(await page.getByTestId("tool-rule-issue_write-operations").count())) await toggle.click();
     await page.getByTestId("tool-rule-issue_write-operations").scrollIntoViewIfNeeded();
+    await page.getByTestId("tool-rule-issue_write-operations").evaluate((e) => e.scrollIntoView({ block: "start" }));
     await page.waitForTimeout(800);
     await page.screenshot({ path: "/tmp/dam-explore/toolaccess.png" });
     const dialog = page.getByRole("dialog").last();
@@ -437,8 +441,13 @@ for (const step of steps) {
       await dump(page, "agent-" + section);
     }
     await ctx.close();
-  } else if (step === "bob-base" || step === "dev-base") {
-    const { ctx } = await signIn(step.split("-")[0]);
+  } else if (step === "bob-base") {
+    // Bob answers the approvals of his own calls in his chat, as an editor may.
+    const { ctx, page } = await signIn("bob");
+    await features(page, ["Network approvals in the chat"]);
+    await ctx.close();
+  } else if (step === "dev-base") {
+    const { ctx } = await signIn("dev");
     await ctx.close();
   } else {
     throw new Error(`unknown step ${step}`);
