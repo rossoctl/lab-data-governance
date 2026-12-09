@@ -34,6 +34,7 @@ from __future__ import annotations
 import json
 import os
 import stat
+import sys
 import subprocess
 from pathlib import Path
 
@@ -72,6 +73,10 @@ fi
 case "$1" in
   version) exit 0 ;;
 esac
+if [[ "$*" == *"config current-context"* ]]; then echo test-registry; exit 0; fi
+if [[ "$*" == *"config view"* ]]; then
+    echo '{{"clusters":[{{"cluster":{{"server":"https://127.0.0.1:65432"}}}}]}}'; exit 0
+fi
 # Optional: make `kubectl get` fail like an unreachable/RBAC-denied API server,
 # writing a real diagnostic to stderr and exiting non-zero — while `version`
 # above still succeeds (mirrors the client-runnable/API-unreachable split).
@@ -241,6 +246,7 @@ def sandbox(tmp_path: Path):
             env = dict(os.environ)
             env["PATH"] = f"{bindir}:{sysdir}"
             env["KUBECTL_LOG"] = str(log)
+            env["DG_INSTALLER_PYTHON"] = sys.executable
             env.setdefault("KIND_CLUSTER", "rossoctl")
             # Point the (now-real) `instrument` verb at the stub kit via the
             # DG_LINEAGE_ATTACH_DIR test seam (replaced --cortex-local-path;

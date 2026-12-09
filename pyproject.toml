@@ -46,9 +46,20 @@ dependencies = [
 # untested against these weights and is exactly where the loader's breaking
 # changes land. `torch` is the CPU wheel by default (the cluster has no GPU).
 classification = [
-    "torch>=2.2",
+    "torch==2.13.0",
     "transformers>=4.57,<4.58",
 ]
+
+# CPU is a build input, not a local lockfile repair. Keep this index explicit so
+# refreshing uv.lock cannot select PyPI's Linux CUDA/NVIDIA dependency closure.
+# macOS wheels on PyPI are already CPU-only; containers use the Linux CPU index.
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv.sources]
+torch = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux' or sys_platform == 'win32'" }]
 
 [project.scripts]
 # Migration CLI is invoked as `python -m data_governance.db.migrate`; no console script in v1.

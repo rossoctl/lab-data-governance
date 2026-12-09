@@ -7,8 +7,8 @@ Governance component and activating lineage on Rossoctl-managed workloads.
 
 ```text
 dg.sh                                              # component status
-dg.sh component  [install|uninstall|status]
-dg.sh component  install [--no-build|--reuse-classification]
+dg.sh component  [install|reinstall|uninstall|status]
+dg.sh component  install [--namespace <ns>] [--ui-port <port>] [--for-rossoctl] [--no-build|--reuse-classification]
 dg.sh namespaces [list]
 dg.sh namespace  <ns> [instrument|status] [<entity>]
 dg.sh namespace  <ns> instrument --enforce|--observe [--pass-host <glob>]... [--wait-ms <n>] [--fallback deny|allow] [--allow-open-default]
@@ -16,27 +16,187 @@ dg.sh namespace  <ns> fail-mode set <file>|show|validate <file>
 dg.sh namespace  <ns> gate-report [--since <time>]
 ```
 
-There are no global options. The shim and existing-proxy reconciliation assets
-are vendored in `deploy/lineage-attach/`; no Cortex checkout is required.
+Standalone is the default. No Rossoctl resources, Cortex checkout or separate
+collector/policy commands are required. The shim and existing-proxy reconciliation
+assets remain vendored in `deploy/lineage-attach/` for Rossoctl workloads.
 
 ## Component lifecycle
 
-`dg.sh component install` builds and loads the images, applies the Kubernetes
-resources, wires the platform collector tee, and rolls the component workloads.
-Use `--no-build` only when the required images are already loaded. Use
-`--reuse-classification` when the classification image is in the local container
-cache: the script builds and loads the shared receiver/UI image, then loads the
-cached classification image into Kind without rebuilding its model or fetching
-git-LFS weights. The verdict service runs from that image too: the script refuses
-an image built before the service exists, and an older one runs older verdict code,
-so rebuild it after changing `data_governance/risk/api/`. The options cannot be
-combined.
+```sh
+./deploy/dg.sh component install
+./deploy/dg.sh component install --namespace dg-experiment --ui-port 8081
+./deploy/dg.sh component install --for-rossoctl
+./deploy/dg.sh component install --for-rossoctl --namespace dg-platform --ui-port 8081
+./deploy/dg.sh component status --namespace dg-experiment
+./deploy/dg.sh component reinstall --namespace dg-experiment --no-build
+./deploy/dg.sh component uninstall --namespace dg-experiment --keep-data
+```
 
-`dg.sh component uninstall` reverts the collector tee and removes the component.
-It deletes the namespace and PVC by default; `--keep-data` preserves the PVC.
+`--namespace` (default `data-governance`), `--ui-port` (default `8080`),
+`--for-rossoctl`, and `--context` work before or after the command. Image, storage
+and access options listed below also work before or after it. Lifecycle flags
+`--no-build`, `--reuse-classification` and `--keep-data` follow the component action.
+The positional `namespace <ns>` still selects the workload namespace; the global
+`--namespace` selects the DG component it will use.
 
-`dg.sh component status` is read-only and reports workloads, the receiver
-Service, the UI route, and collector-tee state.
+The installer records the explicit mode, resource inventory and access/storage
+settings in the selected namespace's `dg-installation` ConfigMap. Status,
+reinstall and teardown use recorded settings when options are omitted. Keep the
+selected context/namespace and use `--for-rossoctl` for every lifecycle operation
+on a Rossoctl-mode install: a mode mismatch fails before mutation. A legacy
+unrecorded installation requires explicit `--adopt-existing` on install; only
+unowned resources carrying `app.kubernetes.io/part-of=data-governance`, plus known
+legacy PVC/credential/policy resources tied to the DG Postgres installation, can
+be adopted. Existing Postgres and verdict credentials are preserved.
+
+To change a recorded shared collector or Gateway target, first uninstall with
+`--for-rossoctl --keep-data` using the original targets. Then reinstall with the
+new target options. This removes the old tee and route before replacing their
+ownership record.
+
+Install provisions the standalone OTLP collector, canonically compiled OPA policy
+and matching catalog, generated credentials, storage and every shipped DG
+workload. Postgres/PVC readiness precedes the receiver's migration init gate;
+all consumers, the collector and OPA must become ready. A loaded-policy identity
+check, a real policy decision and UI health verification precede success. Status
+checks required resources and all requested replicas and exits nonzero for an
+incomplete installation. `--no-build` skips application builds; policy, collector,
+support-image provisioning and readiness checks still run.
+
+Use `--reuse-classification` when the separate model image is already in the host
+runtime cache. The shared receiver/UI image is rebuilt and all tags are delivered
+to the selected cluster. The cached image must contain the verdict service;
+rebuild after changing `data_governance/risk/api/`. It cannot be combined with
+`--no-build`. CPU PyTorch source selection is encoded in `pyproject.toml`; lock
+refreshes do not select the Linux NVIDIA/CUDA dependencies. Model weights,
+tokenizer and classification config remain baked into the classifier image.
+
+Uninstall removes inventory-owned resources individually and stops only its own
+local forwards. It preserves the namespace and unrelated resources. By default
+it deletes DG's PVC and credentials. `--keep-data` removes workloads, Services
+and policy/collector resources, while retaining the PVC, credentials and a
+retained-data record; install restores the stack against the same data. It never
+removes a shared collector or Gateway. See
+[ADR-0036](adr/0036-standalone-component-ownership.md).
+Retained status and reinstall check the saved PVC and credentials. Restore any
+missing resources before reinstalling; the installer will not silently replace
+retained data with a new empty database.
+
+## Cluster and image configuration
+
+Host prerequisites are Kubernetes access (`kubectl`), `uv` for the isolated
+Python 3.11 installer environment, and a usable Docker/Podman runtime when
+building or loading kind images. An existing Python >=3.11 with
+`deploy/requirements-installer.txt` may be selected with `DG_INSTALLER_PYTHON`.
+Application builds need `uv`, Git LFS access to the real model weights and network
+access to the configured registries and tokenizer source. Registry credentials,
+Kubernetes storage provisioning and optional cluster creation are operator
+prerequisites. No shared app virtualenv is repaired by the installer.
+
+Rootless Podman hosts also need enough Linux user key quota for their containers.
+Repeated pod creation across clusters can exhaust it: `runc` then reports
+`unable to join session keyring: ... disk quota exceeded`, even with free disk
+space. Inspect `/proc/key-users` and `/proc/sys/kernel/keys/maxkeys` / `maxbytes`;
+host administrators own quota sizing. Required pod sandbox failures fail the
+installation and appear in its Kubernetes event diagnostics.
+
+An optional local workflow creates/reuses a private target without changing the
+host's current context:
+
+```sh
+./deploy/create-kind.sh --name dg --kubeconfig .dg/kubeconfig --container-tool podman
+KUBECONFIG="$PWD/.dg/kubeconfig" ./deploy/dg.sh component install --context kind-dg --container-tool podman
+```
+
+The tested kind/node combination is kind >=v0.33.0 with `kindest/node:v1.35.8`.
+The helper bootstraps checksum-verified v0.33.0 into a user cache when system kind
+is too old; it leaves system tooling unchanged. `DG_KIND_BIN` selects an explicit
+compatible binary; `DG_TOOL_CACHE` changes the download cache. `--kind-cluster`
+must match the selected kind context, API server and runtime's nodes. Docker
+compatibility shims are recognized as Podman. Every support/application tag is
+imported separately and its host config identity is compared to each node's CRI
+identity before resources are applied.
+
+Non-kind contexts use Kubernetes registry pulls and never require kind. For
+prebuilt images use `--no-build --image-repo registry.example/team/dg --image-tag
+<version>`; to build and push use `--push --image-repo registry.example/team/dg`.
+Registry-qualified image names keep their registry prefix. A build on non-kind
+without `--push` fails with guidance rather than loading an unrelated kind cluster.
+Registry delivery uses `imagePullPolicy: Always`, so reinstalling a republished
+tag refreshes application and migration images. Verified kind imports keep
+`IfNotPresent` to use the exact images loaded into the selected nodes.
+
+| Option | Default | Purpose |
+| --- | --- | --- |
+| `--storage-class` | Cluster's single default class | Explicit provisioning class; empty string selects preprovisioned storage. |
+| `--storage-size` | `10Gi` | New Postgres claim size; an existing StatefulSet claim template is immutable. |
+| `--image-repo` / `--image-tag` | `data-governance` / `latest` | Receiver, UI and classifier image references. |
+| `--config <yaml>` | None | Image overrides, per-workload resources/replicas and existing registry Secrets. |
+| `--timeout` | `600` seconds | Readiness limit per required workload. |
+| `--container-tool` | Auto-detect | Runtime for builds and kind imports. |
+
+See [deployment examples](../deploy/k8s/README.md) for a configuration file.
+PVC expansion, backups and production storage operations remain operator tasks.
+Equivalent quantities such as `10240Mi` and `10Gi` are compared by capacity on
+reinstall, including after retained-data teardown.
+Build/runtime, registry, PVC, migrations, collector and policy failures exit
+nonzero and provide diagnostics; they do not produce an install-success message.
+
+## Access and workload telemetry
+
+Standalone installation starts local `kubectl port-forward` processes and prints
+working UI and OTLP endpoints. `--ui-port` changes the access port; the UI
+Service/application remain on 8080. `--bind-address` defaults to `127.0.0.1`;
+`--otlp-grpc-port` and `--otlp-http-port` default to 4317 and 4318. Port values and
+namespace names are validated before mutation, and occupied listeners fail with
+an actionable choice of alternate port/address. Existing forwards belonging to
+the same installation are reused/replaced on reinstall. Their PID/start identity
+and logs live under `DG_STATE_DIR` (default `~/.local/state/data-governance`).
+Status reports a stopped forward as unavailable; rerun install to restore it.
+No kind host mappings are required for this access method.
+
+For an SSH tunnel, forward the chosen host UI port to the laptop. A shared
+reverse proxy can route different hostnames to different DG/UI ports; it is an
+optional access arrangement. If 127.0.0.1:8080 already belongs to that proxy,
+choose another `--ui-port` or loopback `--bind-address`.
+
+In Rossoctl mode the installer patches a dedicated shared collector pipeline and
+creates the Gateway HTTPRoute/ReferenceGrant. `--collector-namespace`,
+`--collector-configmap`, `--collector-deployment`, `--gateway-namespace` and
+`--gateway-name` select existing platform resources (defaults: `rossoctl-system`,
+`otel-collector-config`, `otel-collector`, `rossoctl-system`, `http`). The default
+UI hostname is `dg.localtest.me`, or `<namespace>.localtest.me` for a custom DG
+namespace; override with `--ui-hostname`. Default port 8080 uses the existing
+Gateway mapping. An alternate UI port or `--ui-access forward` uses local
+forwarding without modifying any shared Gateway listener. `--ui-access gateway`
+requires the Rossoctl integration and port 8080. Each custom component namespace
+gets its own collector exporter/pipeline and route, preserving other users.
+
+Standalone workloads send OTLP to
+`dg-otel-collector.<component-namespace>.svc.cluster.local:4317` (gRPC) or
+`http://dg-otel-collector.<component-namespace>.svc.cluster.local:4318` (HTTP).
+`--telemetry-namespace <ns>` admits an additional workload namespace (repeatable);
+the component namespace is admitted by default. Those workloads reach the
+collector and authenticated verdict surface. The receiver admits only the DG
+collector, Postgres only the component namespace, and OPA only leg-ready.
+The UI/API are accessed through local forwarding. NetworkPolicy enforcement is
+a requirement of the target CNI; the tested kind node's kindnet enforces these
+rules without an additional CNI installation.
+
+Ordinary OTLP spans provide raw trace visibility. Derived interactions, payload
+classification, lineage and risk require the DG capture/lineage attributes in
+[the wire contract](sidecar-wire-contract.md). A repeatable example is:
+
+```sh
+.venv/bin/python tools/load_trace.py tests/fixtures/golden_two_span.json --reid --now --endpoint localhost:4317
+.venv/bin/python tools/load_trace.py tests/fixtures/golden_two_span.json --reid --now --transport http --endpoint http://localhost:4318
+```
+
+The fixture is synthetic capture traffic. A plain SDK span does not invent
+missing exchange, payload or lineage metadata. Standalone users configure their
+SDK/exporter or local Cortex lineage capture themselves; DG installation does
+not install a harness or enable Cortex plugins. Automatic namespace
+instrumentation below remains exclusive to admitted Rossoctl workloads.
 
 ## Namespace discovery
 
@@ -48,6 +208,14 @@ Service, the UI route, and collector-tee state.
 ./deploy/dg.sh namespace <ns> instrument
 ./deploy/dg.sh namespace <ns> instrument <entity>
 ```
+
+For recorded installations, activation and status use the selected component
+namespace's shared collector settings. `--context kind-<name>` also selects the
+shim import cluster; conflicting `KIND_CLUSTER` / `KIND_CLUSTER_NAME` values fail
+before a build or workload mutation. Non-kind targets need an already attested
+published application shim. An absent installation record keeps the legacy
+environment-based collector/cluster configuration. A standalone or unready
+component cannot activate Rossoctl instrumentation.
 
 The optional entity is selected by `app.kubernetes.io/name`. Without it,
 instrumentation selects every agent/tool with a trusted

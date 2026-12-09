@@ -67,18 +67,27 @@ done
 COLLECTOR_NAMESPACE="${COLLECTOR_NAMESPACE:-rossoctl-system}"
 COLLECTOR_CONFIGMAP="${COLLECTOR_CONFIGMAP:-otel-collector-config}"
 COLLECTOR_DEPLOY="${COLLECTOR_DEPLOY:-otel-collector}"
-RECEIVER_ENDPOINT="${RECEIVER_ENDPOINT:-data-governance-receiver.data-governance.svc.cluster.local:4317}"
+DG_NAMESPACE="${DG_NAMESPACE:-data-governance}"
+RECEIVER_ENDPOINT="${RECEIVER_ENDPOINT:-data-governance-receiver.${DG_NAMESPACE}.svc.cluster.local:4317}"
+PIPELINE_NAME="traces/data_governance"
+EXPORTER_NAME="otlp/data_governance"
+if [[ "$DG_NAMESPACE" != data-governance ]]; then
+    PIPELINE_NAME="${PIPELINE_NAME}-${DG_NAMESPACE}"
+    EXPORTER_NAME="${EXPORTER_NAME}-${DG_NAMESPACE}"
+fi
+if [[ -n "${DG_KUBE_CONTEXT:-}" ]]; then
+    kubectl() { command kubectl --context "$DG_KUBE_CONTEXT" "$@"; }
+fi
+repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+if [[ -n "${PYTHON:-}" ]]; then python_cmd=("$PYTHON");
+else python_cmd=(bash "$repo_root/deploy/installer-python.sh"); fi
 
 if ! command -v kubectl >/dev/null 2>&1; then
     echo "error: 'kubectl' is not on PATH" >&2
     exit 1
 fi
-if ! command -v python3 >/dev/null 2>&1; then
-    echo "error: 'python3' is not on PATH (needed for YAML editing)" >&2
-    exit 1
-fi
-if ! python3 -c "import yaml" >/dev/null 2>&1; then
-    echo "error: python3 PyYAML module not installed; install with: pip install pyyaml" >&2
+if ! "${python_cmd[@]}" -c 'import yaml' >/dev/null 2>&1; then
+    echo 'error: collector helper requires its installer Python environment with PyYAML' >&2
     exit 1
 fi
 
@@ -121,10 +130,11 @@ fi
 # its cause. Keep the Python comments free of them.
 CHANGE_STATE="$(
     MODE="${MODE}" \
+    PIPELINE_NAME="${PIPELINE_NAME}" EXPORTER_NAME="${EXPORTER_NAME}" \
     RECEIVER_ENDPOINT="${RECEIVER_ENDPOINT}" \
     ORIG_PATH="${ORIG}" \
     EDITED_PATH="${EDITED}" \
-    python3 - <<'PY'
+    "${python_cmd[@]}" - <<'PY'
 import os
 import sys
 import yaml
@@ -137,8 +147,8 @@ endpoint = os.environ["RECEIVER_ENDPOINT"]
 with open(orig_path) as f:
     cfg = yaml.safe_load(f)
 
-EXPORTER_NAME = "otlp/data_governance"
-PIPELINE_NAME = "traces/data_governance"
+EXPORTER_NAME = os.environ["EXPORTER_NAME"]
+PIPELINE_NAME = os.environ["PIPELINE_NAME"]
 
 exporters = cfg.setdefault("exporters", {})
 service = cfg.setdefault("service", {})
@@ -156,6 +166,15 @@ if mode == "apply" and "otlp" not in receivers:
     )
     sys.exit(2)
 
+# A namespace-specific tee may never steal another installation endpoint.
+existing = exporters.get(EXPORTER_NAME)
+if existing and existing.get("endpoint") != endpoint:
+    sys.stderr.write(f"{EXPORTER_NAME} targets another receiver; refusing to rewrite or remove it\n")
+    sys.exit(2)
+existing_pipeline = pipelines.get(PIPELINE_NAME)
+if existing_pipeline and existing_pipeline.get("exporters") != [EXPORTER_NAME]:
+    sys.stderr.write(f"{PIPELINE_NAME} is not a dedicated DG pipeline; refusing to rewrite or remove it\n")
+    sys.exit(2)
 changed = False
 
 if mode == "apply":
@@ -173,11 +192,12 @@ if mode == "apply":
         }
         changed = True
 elif mode == "revert":
-    if EXPORTER_NAME in exporters:
-        del exporters[EXPORTER_NAME]
-        changed = True
     if PIPELINE_NAME in pipelines:
         del pipelines[PIPELINE_NAME]
+        changed = True
+    still_used = any(EXPORTER_NAME in (p or {}).get("exporters", []) for p in pipelines.values())
+    if EXPORTER_NAME in exporters and not still_used:
+        del exporters[EXPORTER_NAME]
         changed = True
     # The agent-examples deploy may have added a `filter/a2a_noise` processor
     # into our traces/data_governance pipeline. Removing the pipeline above
@@ -225,9 +245,12 @@ if [[ "${MODE}" == "apply" ]]; then
 else
     echo ">> Applying reverted ConfigMap (removing traces/data_governance pipeline)"
 fi
-kubectl -n "${COLLECTOR_NAMESPACE}" create configmap "${COLLECTOR_CONFIGMAP}" \
-    --from-file=base.yaml="${EDITED}" \
-    --dry-run=client -o yaml | kubectl apply -f -
+# Patch only the configuration key. A generated ConfigMap followed by client-side
+# apply can delete platform-owned labels or other keys from its last-applied
+# annotation. Preserve that metadata and every unrelated data key.
+"${python_cmd[@]}" -c 'import json,sys; print(json.dumps({"data":{"base.yaml":open(sys.argv[1]).read()}}))' "${EDITED}" \
+    | kubectl -n "${COLLECTOR_NAMESPACE}" patch configmap "${COLLECTOR_CONFIGMAP}" \
+        --type=merge --patch-file=/dev/stdin
 
 echo ">> Restarting deploy/${COLLECTOR_DEPLOY} to pick up new config"
 kubectl -n "${COLLECTOR_NAMESPACE}" rollout restart "deploy/${COLLECTOR_DEPLOY}"

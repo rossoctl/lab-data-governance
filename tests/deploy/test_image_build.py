@@ -466,38 +466,15 @@ def test_build_load_script_tags_both_images(script_text: str) -> None:
     )
 
 
-def test_build_load_script_loads_into_kind_rossoctl(script_text: str) -> None:
-    """The script ``kind load docker-image``s both tags into the cluster
-    named ``rossoctl`` (the upstream platform convention post-rebrand).
+def test_build_load_script_uses_selected_kind_target(script_text: str) -> None:
+    """Delivery validates kubectl's context and the explicitly selected cluster.
 
-    The cluster name may be provided literally on the ``kind load`` line, or
-    expanded from a shell variable whose default is ``rossoctl``. Either is
-    acceptable; what we assert is that ``rossoctl`` is the default target so
-    a developer running the script with no env vars hits the right cluster.
+    The cached-classification behavioral tests exercise real helper dispatch and
+    all three individually verified imports into the selected rossoctl fixture.
     """
-    assert "kind load docker-image" in script_text, (
-        "build script must invoke `kind load docker-image`"
-    )
-    # The script must drive `kind load` via a `--name` flag (literal or
-    # variable). A bare `kind load docker-image IMG` would target whatever
-    # cluster `kind` defaults to ("kind"), not rossoctl.
-    assert re.search(r"--name[\s=]", script_text), (
-        "build script must pass --name to `kind load docker-image` so it "
-        "targets a specific cluster"
-    )
-    # And `rossoctl` must be the default cluster name. Accept either a literal
-    # `--name rossoctl` (no variable) or a `${KIND_CLUSTER:-rossoctl}`-style
-    # default.
-    has_literal_rossoctl = bool(
-        re.search(r"--name[\s=]+[\"']?rossoctl[\"']?\b", script_text)
-    )
-    has_default_rossoctl = bool(
-        re.search(r":-\s*rossoctl\b", script_text)
-    )
-    assert has_literal_rossoctl or has_default_rossoctl, (
-        "build script must default to the `rossoctl` Kind cluster "
-        "(literal `--name rossoctl` or `${KIND_CLUSTER:-rossoctl}`)"
-    )
+    assert "deliver-images.py" in script_text
+    assert "--kind-cluster" in script_text and "--context" in script_text
+    assert "${KIND_CLUSTER:-rossoctl}" not in script_text
 
 
 def test_build_load_script_builds_the_classification_image(script_text: str) -> None:
@@ -524,10 +501,12 @@ def test_build_load_script_loads_the_classification_image_into_kind(
     # name and a `kind load docker-image` invocation are present; the shared-image
     # test already pins the --name kagenti default that this line shares.
     assert "data-governance/classification" in script_text
-    assert script_text.count("kind load docker-image") >= 2, (
-        "build script must `kind load docker-image` BOTH the shared image and the "
-        "classification image (>=2 loads)"
+    assert "deliver-images.py" in script_text, (
+        "build script must deliver shared/UI/classification tags through the verified image loader"
     )
+    for name in ("RECEIVER_DOCKERIO", "UI_DOCKERIO", "CLASSIFICATION_DOCKERIO"):
+        assert name in script_text
+
 
 
 def test_build_load_script_materializes_git_lfs_before_build(script_text: str) -> None:

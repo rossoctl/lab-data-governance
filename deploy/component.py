@@ -1,0 +1,574 @@
+#!/usr/bin/env python3
+"""Complete, explicitly owned DG component lifecycle; dg.sh is the public CLI."""
+from __future__ import annotations
+
+import argparse
+import copy
+import hashlib
+import ipaddress
+import json
+import os
+import re
+import secrets
+import shutil
+import sys
+import uuid
+from decimal import Decimal
+from pathlib import Path
+
+import yaml
+
+from component_access import Access
+from component_resources import OWNER, PART_OF, POSTGRES, RECORD, load_config, render, resource_key
+from image_delivery import Images, InstallError, image_name, kind_cluster_name, run
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+
+def namespace_name(value: str) -> str:
+    if len(value) > 63 or not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?", value):
+        raise argparse.ArgumentTypeError("namespace must be a Kubernetes DNS label (1..63 lowercase letters, digits or hyphens)")
+    return value
+
+
+def port(value: str) -> int:
+    if not re.fullmatch(r"[0-9]+", value) or not 1 <= int(value) <= 65535:
+        raise argparse.ArgumentTypeError("port must be an integer in 1..65535")
+    return int(value)
+
+
+def credential_keys(name: str) -> list[str]:
+    return ["POSTGRES_DB", "POSTGRES_USER", "POSTGRES_PASSWORD"] if name == POSTGRES else ["secret"]
+
+
+def storage_bytes(value: str) -> Decimal:
+    """Compare Kubernetes quantities independently of their serialized spelling."""
+    match = re.fullmatch(r"([0-9]+(?:\.[0-9]+)?)([EPTGMK]i|[EPTGMk]|[mun]|[eE][+-]?[0-9]+)?", str(value))
+    if not match:
+        raise InstallError(f"invalid Kubernetes storage quantity {value!r}")
+    number, suffix = match.groups()
+    if not suffix:
+        multiplier = 1
+    elif suffix.endswith("i"):
+        multiplier = 1024 ** ("KMGTPE".index(suffix[0]) + 1)
+    elif suffix in {"n", "u", "m"}:
+        multiplier = Decimal(10) ** {"n": -9, "u": -6, "m": -3}[suffix]
+    elif suffix not in {"E"} and suffix[0] in {"e", "E"}:
+        multiplier = Decimal(10) ** int(suffix[1:])
+    else:
+        multiplier = 1000 ** ("kMGTPE".index(suffix) + 1)
+    return Decimal(number) * multiplier
+
+
+def parser() -> argparse.ArgumentParser:
+    result = argparse.ArgumentParser(description=__doc__)
+    result.add_argument("action", choices=["install", "reinstall", "status", "uninstall"], nargs="?", default="status")
+    result.add_argument("--namespace", type=namespace_name, default=os.environ.get("DG_NAMESPACE", "data-governance"))
+    result.add_argument("--for-rossoctl", action="store_true", default=os.environ.get("DG_FOR_ROSSOCTL") == "1")
+    result.add_argument("--context", default=os.environ.get("DG_KUBE_CONTEXT"))
+    result.add_argument("--ui-port", type=port, default=os.environ.get("DG_UI_PORT"))
+    result.add_argument("--bind-address", default=os.environ.get("DG_BIND_ADDRESS"))
+    result.add_argument("--otlp-grpc-port", type=port, default=os.environ.get("DG_OTLP_GRPC_PORT"))
+    result.add_argument("--otlp-http-port", type=port, default=os.environ.get("DG_OTLP_HTTP_PORT"))
+    result.add_argument("--ui-access", choices=["auto", "forward", "gateway"])
+    result.add_argument("--telemetry-namespace", action="append", type=namespace_name)
+    result.add_argument("--storage-class", default=os.environ.get("DG_STORAGE_CLASS"))
+    result.add_argument("--storage-size", default=os.environ.get("DG_STORAGE_SIZE"))
+    result.add_argument("--image-repo", default=os.environ.get("IMAGE_REPO"))
+    result.add_argument("--image-tag", default=os.environ.get("IMAGE_TAG"))
+    result.add_argument("--config", help="YAML image/resource/replica/imagePullSecret settings")
+    result.add_argument("--kind-cluster", default=os.environ.get("KIND_CLUSTER"))
+    result.add_argument("--container-tool", default=os.environ.get("CONTAINER_TOOL"))
+    result.add_argument("--push", action="store_true")
+    result.add_argument("--no-build", action="store_true")
+    result.add_argument("--reuse-classification", action="store_true")
+    result.add_argument("--keep-data", action="store_true")
+    result.add_argument("--adopt-existing", action="store_true", help="explicitly adopt an older, unrecorded DG installation")
+    result.add_argument("--timeout", type=int, default=600, help="per-workload readiness seconds")
+    result.add_argument("--collector-namespace", type=namespace_name, default=os.environ.get("COLLECTOR_NAMESPACE"))
+    result.add_argument("--collector-configmap", default=os.environ.get("COLLECTOR_CONFIGMAP"))
+    result.add_argument("--collector-deployment", default=os.environ.get("COLLECTOR_DEPLOY"))
+    result.add_argument("--gateway-namespace", type=namespace_name)
+    result.add_argument("--gateway-name")
+    result.add_argument("--ui-hostname")
+    return result
+
+
+class Kubernetes:
+    def __init__(self, context: str | None):
+        if not shutil.which("kubectl"):
+            raise InstallError("'kubectl' is not on PATH; configure Kubernetes access")
+        run(["kubectl", "version", "--client"])
+        self.context = context or run(["kubectl", "config", "current-context"]).stdout.strip()
+        if not self.context:
+            raise InstallError("no Kubernetes context selected; use --context")
+        self.argv = ["kubectl", "--context", self.context]
+        config = self.call(["config", "view", "--minify", "-o", "json"], json_output=True)
+        self.server = config["clusters"][0]["cluster"]["server"]
+
+    def call(self, args: list[str], *, data: str | None = None, json_output=False, capture=True):
+        output = run(self.argv + args, data=data, capture=capture).stdout
+        return json.loads(output) if json_output else output
+
+    def get(self, kind: str, name: str | None = None, namespace: str | None = None):
+        argv = (["-n", namespace] if namespace else []) + ["get", kind]
+        if name:
+            argv += [name, "--ignore-not-found"]
+        output = self.call(argv + ["-o", "json"])
+        return json.loads(output) if output.strip() else None
+
+    def apply(self, docs: list[dict]) -> None:
+        if docs:
+            self.call(["apply", "-f", "-"], data=yaml.safe_dump_all(docs), capture=False)
+
+    def wait(self, kind: str, name: str, namespace: str, seconds: int) -> None:
+        self.call(["-n", namespace, "rollout", "status", f"{kind}/{name}", f"--timeout={seconds}s"], capture=False)
+
+    def delete(self, item: dict) -> None:
+        self.call((["-n", item["namespace"]] if item.get("namespace") else []) +
+                  ["delete", item["kind"], item["name"], "--ignore-not-found", "--wait=true", "--timeout=120s"], capture=False)
+
+
+DEFAULTS = {
+    "ui_port": 8080, "bind_address": "127.0.0.1", "otlp_grpc_port": 4317, "otlp_http_port": 4318,
+    "ui_access": "auto", "telemetry_namespace": [], "storage_size": "10Gi",
+    "image_repo": "data-governance", "image_tag": "latest",
+    "collector_namespace": "rossoctl-system", "collector_configmap": "otel-collector-config",
+    "collector_deployment": "otel-collector", "gateway_namespace": "rossoctl-system",
+    "gateway_name": "http", "ui_hostname": None, "storage_class": None,
+}
+
+
+def settings(args, saved: dict) -> None:
+    previous = saved.get("settings", {})
+    for key, default in DEFAULTS.items():
+        if getattr(args, key) is None:
+            setattr(args, key, previous.get(key, default))
+    if args.for_rossoctl and not args.ui_hostname:
+        args.ui_hostname = "dg.localtest.me" if args.namespace == "data-governance" else f"{args.namespace}.localtest.me"
+    if saved and args.for_rossoctl and saved.get("state") != "retained":
+        targets = ("collector_namespace", "collector_configmap", "collector_deployment", "gateway_namespace", "gateway_name")
+        changed = ["--" + key.replace("_", "-") for key in targets
+                   if getattr(args, key) != previous.get(key, DEFAULTS[key])]
+        if changed:
+            raise InstallError("changing recorded shared targets (" + ", ".join(changed) +
+                               ") requires component uninstall --for-rossoctl --keep-data before reinstalling with the new target options")
+    try:
+        ipaddress.ip_address(args.bind_address)
+    except ValueError as exc:
+        raise InstallError("--bind-address must be an IP address (default 127.0.0.1)") from exc
+    if not re.fullmatch(r"[1-9][0-9]*(?:Ei|Pi|Ti|Gi|Mi|Ki|E|P|T|G|M|k)?", args.storage_size):
+        raise InstallError("--storage-size must be a positive Kubernetes storage quantity, such as 10Gi")
+    if any(char.isspace() for char in args.image_repo + args.image_tag) or not args.image_repo or not args.image_tag:
+        raise InstallError("--image-repo and --image-tag must be nonempty image reference parts")
+    if args.no_build and args.reuse_classification:
+        raise InstallError("--no-build and --reuse-classification cannot be combined")
+    if args.timeout < 1:
+        raise InstallError("--timeout must be positive")
+    if args.action not in {"install", "reinstall"} and (args.no_build or args.reuse_classification or args.push or args.adopt_existing):
+        raise InstallError("build/push/adoption flags apply to install/reinstall only")
+    if args.keep_data and args.action != "uninstall":
+        raise InstallError("--keep-data applies to uninstall only")
+    if args.push and not ("." in args.image_repo.split("/")[0] or ":" in args.image_repo.split("/")[0] or args.image_repo.startswith("localhost/")):
+        raise InstallError("--push requires a registry-qualified --image-repo")
+    if args.ui_hostname and not re.fullmatch(r"[a-z0-9][a-z0-9.-]*", args.ui_hostname):
+        raise InstallError("--ui-hostname must be a DNS hostname")
+
+
+def policy(root: Path, installation: str, namespace: str) -> tuple[dict, str]:
+    from data_governance.risk.rules.compile import compile_bundle
+    path = root / "data_governance/risk/rules/_policy_data/rules_source.json"
+    rego = compile_bundle(path)
+    digest = hashlib.sha256(rego.strip().encode()).hexdigest()
+    return {
+        "apiVersion": "v1", "kind": "ConfigMap",
+        "metadata": {"name": "opa-policy", "namespace": namespace, "labels": PART_OF | {OWNER: installation}},
+        "data": {"data_governance.rego": rego, "rules_source.json": path.read_text()},
+    }, digest
+
+
+def check_policy(kube: Kubernetes, args, expected: str) -> None:
+    # Use the legitimate OPA caller. Do not broaden OPA's writable REST ingress
+    # for an installer probe; exec makes the request from the leg-ready pod.
+    code = (
+        "import hashlib,json,sys,urllib.request; "
+        "modules=json.load(urllib.request.urlopen('http://opa:8181/v1/policies',timeout=10))['result']; "
+        "assert any(hashlib.sha256(m.get('raw','').strip().encode()).hexdigest()==sys.argv[1] for m in modules), 'OPA loaded policy differs from compiled catalog'; "
+        "request=urllib.request.Request('http://opa:8181/v1/data/data_governance/policy_decision',"
+        "data=b'{\"input\":{}}',headers={'Content-Type':'application/json'}); "
+        "body=json.load(urllib.request.urlopen(request,timeout=10)); "
+        "decision=body.get('result'); "
+        "assert isinstance(decision,dict) and decision.get('risk_level') and isinstance(decision.get('triggered_rules'),list), 'OPA decision endpoint has no valid policy result'; "
+        "print('OPA: compiled policy and decision endpoint verified')"
+    )
+    kube.call(["-n", args.namespace, "exec", "deployment/data-governance-leg-ready", "--",
+               "python", "-c", code, expected], capture=False)
+
+
+def collector_tee(kube: Kubernetes, args, *, revert: bool = False) -> None:
+    helper = os.environ.get("DG_PATCH_COLLECTOR", str(ROOT / "deploy/patch-rossoctl-collector.sh"))
+    env = os.environ | {
+        "DG_NAMESPACE": args.namespace, "DG_KUBE_CONTEXT": kube.context,
+        "COLLECTOR_NAMESPACE": args.collector_namespace, "COLLECTOR_CONFIGMAP": args.collector_configmap,
+        "COLLECTOR_DEPLOY": args.collector_deployment,
+        "RECEIVER_ENDPOINT": f"data-governance-receiver.{args.namespace}.svc.cluster.local:4317",
+        "PYTHON": sys.executable,
+    }
+    run([helper] + (["--revert"] if revert else []), capture=False, env=env)
+
+
+def collector_ready(kube: Kubernetes, args) -> bool:
+    obj = kube.get("deployment", args.collector_deployment, args.collector_namespace)
+    desired = obj.get("spec", {}).get("replicas", 1) if obj else 0
+    count = obj.get("status", {}).get("readyReplicas", 0) if obj else 0
+    okay = bool(obj and desired > 0 and count == desired and
+                obj.get("status", {}).get("observedGeneration", 0) >= obj["metadata"].get("generation", 1))
+    print(f"  shared collector {args.collector_namespace}/{args.collector_deployment}: {'ready' if okay else 'NOT ready'} ({count}/{desired})")
+    return okay
+
+
+class Installation:
+    def __init__(self, args):
+        self.args = args
+        self.kube = Kubernetes(args.context)
+        existing = self.kube.get("configmap", RECORD, args.namespace)
+        self.saved = json.loads(existing["data"]["installation.json"]) if existing else {}
+        if self.saved and (self.saved.get("schema_version") != 1 or self.saved.get("namespace") != args.namespace):
+            raise InstallError("installation record schema/namespace is inconsistent; refusing lifecycle operations")
+        self.mode = "rossoctl" if args.for_rossoctl else "standalone"
+        if self.saved and self.saved.get("mode") != self.mode:
+            raise InstallError(f"installation in {args.namespace} uses {self.saved.get('mode')} mode; select the matching --for-rossoctl flag before changing/status/teardown")
+        self.id = self.saved.get("installation", uuid.uuid4().hex)
+        if existing and existing["metadata"].get("labels", {}).get(OWNER) != self.id:
+            raise InstallError("installation record has inconsistent ownership; refusing lifecycle operations")
+        settings(args, self.saved)
+        self.config = load_config(args.config) if args.config else self.saved.get("config", {})
+        self.docs, self.images = render(ROOT, args, self.id, self.config,
+                                       registry_delivery=kind_cluster_name(self.kube.context) is None)
+        self.policy, self.policy_hash = policy(ROOT, self.id, args.namespace)
+        self.docs.insert(0, self.policy)
+        self.access = Access(self.kube, args)
+        self.record = self.saved.copy()
+        self.legacy_storage = False
+
+    def save(self, state: str, inventory: list[dict]) -> None:
+        self.record = {
+            "schema_version": 1, "installation": self.id, "mode": self.mode, "state": state,
+            "context": self.kube.context, "namespace": self.args.namespace,
+            "settings": {key: getattr(self.args, key) for key in DEFAULTS},
+            "config": self.config, "images": self.images, "policy_sha256": self.policy_hash,
+            "inventory": inventory,
+        }
+        self.kube.apply([{"apiVersion": "v1", "kind": "ConfigMap",
+                          "metadata": {"name": RECORD, "namespace": self.args.namespace, "labels": PART_OF | {OWNER: self.id}},
+                          "data": {"installation.json": json.dumps(self.record)}}])
+
+    def secret(self, name: str, values: dict) -> dict:
+        return {"apiVersion": "v1", "kind": "Secret", "type": "Opaque",
+                "metadata": {"name": name, "namespace": self.args.namespace, "labels": PART_OF | {OWNER: self.id}},
+                "stringData": values}
+
+    def preflight(self) -> set[str]:
+        args, kube = self.args, self.kube
+        if self.saved.get("state") == "retained" and not self.retained_ready():
+            raise InstallError("retained data/credentials are incomplete; restore the missing resources before reinstalling")
+        self.access.preflight()
+        storage = kube.get("storageclasses")["items"]
+        if args.storage_class is None:
+            defaults = [item["metadata"]["name"] for item in storage
+                        if item["metadata"].get("annotations", {}).get("storageclass.kubernetes.io/is-default-class") == "true"]
+            if len(defaults) != 1:
+                raise InstallError("cluster needs one default StorageClass or explicit --storage-class (use an empty string for preprovisioned storage)")
+            args.storage_class = defaults[0]
+        if args.storage_class and args.storage_class not in {item["metadata"]["name"] for item in storage}:
+            raise InstallError(f"StorageClass {args.storage_class} not found; configure storage before installing")
+        for name in self.config.get("imagePullSecrets", []):
+            if not kube.get("secret", name, args.namespace):
+                raise InstallError(f"registry Secret {args.namespace}/{name} not found; provide registry credentials before installing")
+        if args.for_rossoctl:
+            if not kube.get("gateway", args.gateway_name, args.gateway_namespace):
+                raise InstallError("Rossoctl mode requires its shared Gateway")
+            collector = kube.get("configmap", args.collector_configmap, args.collector_namespace)
+            if not collector or "base.yaml" not in collector.get("data", {}):
+                raise InstallError("Rossoctl mode requires its shared OTLP collector ConfigMap with base.yaml")
+            config = yaml.safe_load(collector["data"]["base.yaml"])
+            if "otlp" not in config.get("receivers", {}) or "batch" not in config.get("processors", {}):
+                raise InstallError("shared collector must provide otlp receiver and batch processor")
+            deployment = kube.get("deployment", args.collector_deployment, args.collector_namespace)
+            if not deployment or deployment.get("spec", {}).get("replicas", 1) < 1:
+                raise InstallError("Rossoctl mode requires an existing shared collector Deployment with at least one desired replica")
+        existing_workloads = set()
+        legacy_postgres = kube.get("statefulset", POSTGRES, args.namespace)
+        self.legacy_storage = bool(args.adopt_existing and legacy_postgres and
+                                   legacy_postgres["metadata"].get("labels", {}).get("app.kubernetes.io/part-of") == "data-governance")
+        for doc in self.docs:
+            item = resource_key(doc)
+            existing = kube.get(item["kind"], item["name"], item["namespace"])
+            if not existing:
+                continue
+            self.check_owner(existing, adopt=args.adopt_existing)
+            if doc["kind"] in {"Deployment", "StatefulSet"}:
+                existing_workloads.add(doc["metadata"]["name"])
+            if doc["kind"] == "StatefulSet":
+                claim = existing["spec"]["volumeClaimTemplates"][0]["spec"]
+                bound_claim = kube.get("pvc", "data-" + POSTGRES + "-0", args.namespace)
+                actual_class = claim.get("storageClassName")
+                if actual_class is None and bound_claim:
+                    actual_class = bound_claim["spec"].get("storageClassName")
+                if actual_class != args.storage_class or storage_bytes(claim["resources"]["requests"]["storage"]) != storage_bytes(args.storage_size):
+                    raise InstallError("Postgres volumeClaimTemplate is immutable; reuse its recorded --storage-class/--storage-size (PVC expansion is an operator storage operation)")
+                # Kubernetes forbids editing the claim template, including
+                # adding labels/class to an older template. Label the PVC itself.
+                doc["spec"]["volumeClaimTemplates"] = copy.deepcopy(existing["spec"]["volumeClaimTemplates"])
+        pvc = kube.get("pvc", "data-" + POSTGRES + "-0", args.namespace)
+        if pvc:
+            self.check_owner(pvc, adopt=args.adopt_existing)
+            if not legacy_postgres:
+                spec = pvc["spec"]
+                actual_class = spec.get("storageClassName") or ""
+                actual_size = spec.get("resources", {}).get("requests", {}).get("storage")
+                if actual_class != args.storage_class or storage_bytes(actual_size) != storage_bytes(args.storage_size):
+                    raise InstallError(f"retained Postgres PVC uses storage class {actual_class!r} and size {actual_size!r}; "
+                                       "reuse its --storage-class/--storage-size (PVC expansion or migration is an operator storage operation)")
+            if not kube.get("secret", POSTGRES, args.namespace):
+                raise InstallError("existing Postgres PVC has no credential Secret; restore the original Secret before reinstalling")
+        for name in (POSTGRES, "dg-verdict-secret"):
+            existing = kube.get("secret", name, args.namespace)
+            if existing:
+                self.check_owner(existing, adopt=args.adopt_existing)
+                required = credential_keys(name)
+                if any(not existing.get("data", {}).get(key) for key in required):
+                    raise InstallError(f"Secret {args.namespace}/{name} lacks required nonempty values")
+        return existing_workloads
+
+    def check_owner(self, doc: dict, *, adopt=False) -> None:
+        labels = doc.get("metadata", {}).get("labels", {})
+        if labels.get(OWNER) == self.id:
+            return
+        if adopt and not labels.get(OWNER) and labels.get("app.kubernetes.io/part-of") == "data-governance":
+            return
+        known_data = (doc["kind"] == "Secret" and doc["metadata"]["name"] in {POSTGRES, "dg-verdict-secret"}) or (
+            doc["kind"] == "PersistentVolumeClaim" and doc["metadata"]["name"] == "data-" + POSTGRES + "-0") or (
+            doc["kind"] == "ConfigMap" and doc["metadata"]["name"] == "opa-policy")
+        if adopt and self.legacy_storage and known_data and not labels.get(OWNER):
+            return
+        raise InstallError(f"{doc['kind']}/{doc['metadata']['name']} is not owned by this installation; preserve it or explicitly --adopt-existing for legacy DG resources")
+
+    def install(self) -> None:
+        args, kube = self.args, self.kube
+        existing = self.preflight()
+        images = Images(kube, kind_cluster=args.kind_cluster, tool=args.container_tool,
+                        no_build=args.no_build, push=args.push)
+        if not args.no_build:
+            print(">> component install: building application images", flush=True)
+            images.build(ROOT, self.images, reuse=args.reuse_classification)
+        else:
+            print(">> component install: --no-build; still provisioning and verifying images/policy/collector", flush=True)
+        refs = [container["image"] for doc in self.docs if doc["kind"] in {"Deployment", "StatefulSet"}
+                for container in doc["spec"]["template"]["spec"].get("containers", []) + doc["spec"]["template"]["spec"].get("initContainers", [])]
+        images.deliver(refs, {self.images[key] for key in ("receiver", "ui", "classification")})
+        namespace = kube.get("namespace", args.namespace)
+        if not namespace:
+            kube.apply([{"apiVersion": "v1", "kind": "Namespace",
+                         "metadata": {"name": args.namespace, "labels": PART_OF | {OWNER: self.id}}}])
+        secrets_docs = [
+            self.secret(POSTGRES, {"POSTGRES_DB": "data_governance", "POSTGRES_USER": "data_governance", "POSTGRES_PASSWORD": secrets.token_hex(32)}),
+            self.secret("dg-verdict-secret", {"secret": secrets.token_hex(32)}),
+        ]
+        pvc_key = {"apiVersion": "v1", "kind": "PersistentVolumeClaim", "name": "data-" + POSTGRES + "-0", "namespace": args.namespace}
+        inventory = [resource_key(doc) for doc in self.docs + secrets_docs] + [pvc_key]
+        self.save("installing", inventory)
+        try:
+            for doc in secrets_docs:
+                old = kube.get("secret", doc["metadata"]["name"], args.namespace)
+                if not old:
+                    kube.apply([doc])
+                elif old["metadata"].get("labels", {}).get(OWNER) != self.id:
+                    kube.call(["-n", args.namespace, "label", "secret", doc["metadata"]["name"], f"{OWNER}={self.id}", "--overwrite"])
+            kube.apply([doc for doc in self.docs if doc["kind"] not in {"Deployment", "StatefulSet"}])
+            postgres = [doc for doc in self.docs if doc["kind"] == "StatefulSet"]
+            # Apply the selected storage class after preflight resolved it.
+            for doc in postgres:
+                if doc["metadata"]["name"] not in existing:
+                    doc["spec"]["volumeClaimTemplates"][0]["spec"]["storageClassName"] = args.storage_class
+            kube.apply(postgres)
+            kube.wait("statefulset", POSTGRES, args.namespace, args.timeout)
+            pvc = kube.get("pvc", pvc_key["name"], args.namespace)
+            if not pvc or pvc.get("status", {}).get("phase") != "Bound":
+                raise InstallError("Postgres PVC is not Bound; inspect storage provisioning/events")
+            if pvc["metadata"].get("labels", {}).get(OWNER) != self.id:
+                kube.call(["-n", args.namespace, "label", "pvc", pvc_key["name"], f"{OWNER}={self.id}", "--overwrite"])
+            deployments = [doc for doc in self.docs if doc["kind"] == "Deployment"]
+            receiver = [doc for doc in deployments if doc["metadata"]["name"] == "data-governance-receiver"]
+            kube.apply(receiver)
+            if "data-governance-receiver" in existing:
+                kube.call(["-n", args.namespace, "rollout", "restart", "deployment/data-governance-receiver"], capture=False)
+            kube.wait("deployment", "data-governance-receiver", args.namespace, args.timeout)
+            kube.apply([doc for doc in deployments if doc not in receiver])
+            for doc in deployments:
+                name = doc["metadata"]["name"]
+                if name in existing and name != "data-governance-receiver":
+                    kube.call(["-n", args.namespace, "rollout", "restart", "deployment/" + name], capture=False)
+            for doc in deployments:
+                kube.wait("deployment", doc["metadata"]["name"], args.namespace, args.timeout)
+            check_policy(kube, args, self.policy_hash)
+            if args.for_rossoctl:
+                collector_tee(kube, args)
+                # A no-op tee refresh still needs a live collector. A scaled-to-
+                # zero Deployment can satisfy rollout status without ingesting.
+                kube.wait("deployment", args.collector_deployment, args.collector_namespace, args.timeout)
+                if not collector_ready(kube, args):
+                    raise InstallError("shared collector is not ready; inspect its deployment and events")
+            self.access.start()
+            self.save("ready", inventory)
+        except Exception:
+            try:
+                self.save("failed", inventory)
+                self.diagnostics()
+            except Exception as exc:
+                print(f"installation diagnostics unavailable: {exc}", file=sys.stderr)
+            raise
+        print(f"component install: done. mode={self.mode}; namespace={args.namespace}; context={kube.context}")
+        self.access.report()
+
+    def diagnostics(self) -> None:
+        self.kube.call(["-n", self.args.namespace, "get", "pods,pvc"], capture=False)
+        self.kube.call(["-n", self.args.namespace, "get", "events", "--sort-by=.lastTimestamp"], capture=False)
+
+    def retained_ready(self) -> bool:
+        intact = True
+        for item in self.saved["inventory"]:
+            obj = self.kube.get(item["kind"], item["name"], item["namespace"])
+            okay = bool(obj)
+            if obj:
+                self.check_owner(obj)
+                if item["kind"] == "PersistentVolumeClaim":
+                    okay = obj.get("status", {}).get("phase") == "Bound"
+                elif item["kind"] == "Secret":
+                    okay = all(obj.get("data", {}).get(key) for key in credential_keys(item["name"]))
+            print(f"  retained {item['kind']}/{item['name']}: {'available' if okay else 'MISSING or unavailable'}")
+            intact &= okay
+        return intact
+
+    def status(self) -> int:
+        if not self.saved:
+            print(f"component: NOT installed (no installation record in {self.args.namespace}); collector is unmanaged")
+            return 0
+        print(f"component: mode={self.mode}; namespace={self.args.namespace}; context={self.kube.context}; state={self.saved['state']}")
+        if self.saved["state"] == "retained":
+            intact = self.retained_ready()
+            if intact:
+                print("Postgres PVC and credentials retained; run component install to restore workloads")
+            else:
+                print("retained data/credentials are incomplete; restore the missing resources before reinstalling")
+            return 0 if intact else 1
+        ready = self.saved["state"] == "ready"
+        for doc in self.docs:
+            if doc["kind"] not in {"Deployment", "StatefulSet"}:
+                continue
+            obj = self.kube.get(doc["kind"], doc["metadata"]["name"], self.args.namespace)
+            desired = doc["spec"].get("replicas", 1)
+            if obj:
+                count = obj.get("status", {}).get("readyReplicas", 0)
+                okay = obj["spec"].get("replicas", 1) == desired and count == desired and obj.get("status", {}).get("observedGeneration", 0) >= obj["metadata"].get("generation", 1)
+            else:
+                count, okay = 0, False
+            print(f"  {doc['kind'].lower()}/{doc['metadata']['name']}: {'ready' if okay else 'NOT ready'} ({count}/{desired})")
+            ready &= okay
+        pvc = self.kube.get("pvc", "data-" + POSTGRES + "-0", self.args.namespace)
+        bound = bool(pvc and pvc.get("status", {}).get("phase") == "Bound")
+        print(f"  Postgres PVC: {'Bound' if bound else 'NOT Bound'}")
+        ready &= bound
+        for item in self.saved["inventory"]:
+            if item["kind"] not in {"Deployment", "StatefulSet", "PersistentVolumeClaim"}:
+                exists = self.kube.get(item["kind"], item["name"], item["namespace"])
+                if not exists:
+                    print(f"  {item['kind']}/{item['name']}: MISSING")
+                    ready = False
+                elif item["kind"] == "Secret":
+                    keys = credential_keys(item["name"])
+                    if any(not exists.get("data", {}).get(key) for key in keys):
+                        print(f"  Secret/{item['name']}: required credentials MISSING")
+                        ready = False
+                elif item["kind"] == "ConfigMap" and item["name"] == "opa-policy":
+                    from data_governance.risk.rules.rego import compile_policy
+                    data = exists.get("data", {})
+                    rego_hash = hashlib.sha256(data.get("data_governance.rego", "").strip().encode()).hexdigest()
+                    try:
+                        catalog_hash = hashlib.sha256(compile_policy(json.loads(data["rules_source.json"]), validate=True).strip().encode()).hexdigest()
+                    except Exception:
+                        catalog_hash = None
+                    if rego_hash != self.saved["policy_sha256"] or catalog_hash != rego_hash:
+                        print("  OPA policy/catalog: drift or mismatch; rerun install to refresh")
+                        ready = False
+        if ready:
+            try:
+                check_policy(self.kube, self.args, self.saved["policy_sha256"])
+                self.access.verify_ui()
+            except InstallError as exc:
+                print(str(exc))
+                ready = False
+        if self.args.for_rossoctl:
+            obj = self.kube.get("configmap", self.args.collector_configmap, self.args.collector_namespace)
+            config = yaml.safe_load(obj.get("data", {}).get("base.yaml", "")) if obj else {}
+            suffix = "" if self.args.namespace == "data-governance" else "-" + self.args.namespace
+            exporter = "otlp/data_governance" + suffix
+            pipeline = (config or {}).get("service", {}).get("pipelines", {}).get("traces/data_governance" + suffix, {})
+            endpoint = f"data-governance-receiver.{self.args.namespace}.svc.cluster.local:4317"
+            wired = pipeline.get("exporters") == [exporter] and (config or {}).get("exporters", {}).get(exporter, {}).get("endpoint") == endpoint
+            print(f"collector tee: {'wired' if wired else 'NOT wired'}")
+            ready &= wired and collector_ready(self.kube, self.args)
+        self.access.report()
+        return 0 if ready else 1
+
+    def uninstall(self) -> None:
+        if not self.saved:
+            print(f"component: NOT installed in {self.args.namespace}; no owned resources to remove")
+            return
+        inventory = self.saved["inventory"]
+        # Validate all ownership before removing any resource or shared tee.
+        for item in inventory:
+            old = self.kube.get(item["kind"], item["name"], item["namespace"])
+            if old:
+                self.check_owner(old)
+        self.access.stop()
+        if self.args.for_rossoctl and self.saved["state"] != "retained":
+            collector_tee(self.kube, self.args, revert=True)
+        retained = []
+        for item in inventory:
+            if self.args.keep_data and (item["kind"] == "PersistentVolumeClaim" or item["kind"] == "Secret"):
+                retained.append(item)
+                continue
+            self.kube.delete(item)
+        if self.args.keep_data:
+            self.save("retained", retained)
+        else:
+            self.kube.delete({"kind": "ConfigMap", "name": RECORD, "namespace": self.args.namespace})
+        # Keep the namespace: it can contain CRDs or other users' resources that
+        # are absent from our inventory. Namespace deletion is not DG teardown.
+        print(f"component uninstall: done. namespace={self.args.namespace}; {'PVC and credentials retained' if self.args.keep_data else 'DG-owned data and resources removed'}; namespace preserved")
+
+
+def main() -> int:
+    args = parser().parse_args()
+    # Cheap validation precedes cluster access and any mutation.
+    namespace_name(args.namespace)
+    if args.no_build and args.reuse_classification:
+        raise InstallError("--no-build and --reuse-classification cannot be combined")
+    installation = Installation(args)
+    if args.action in {"install", "reinstall"}:
+        installation.install()
+        return 0
+    if args.action == "uninstall":
+        installation.uninstall()
+        return 0
+    return installation.status()
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (InstallError, OSError, ValueError, KeyError) as exc:
+        print(f"error: component installation: {exc}", file=sys.stderr)
+        sys.exit(1)
