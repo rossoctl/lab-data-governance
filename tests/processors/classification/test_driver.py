@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import psycopg
 import pytest
+from sentry.classification import verdict as sentry_verdict
 
 from data_governance import db
 from data_governance.processors.classification import driver
@@ -249,14 +250,14 @@ def test_crash_mid_payload_re_processes_from_same_cursor_without_duplicate(
     _insert_payload(configured_db, content_hash="boom")
 
     # Make classifying "boom" raise, simulating a crash after "ok" committed.
-    real_classify = driver.verdict.classify
+    real_classify = sentry_verdict.classify
 
     def _boom(content_hash, content, **kwargs):  # noqa: ANN001 — test stub
         if content_hash == "boom":
             raise RuntimeError("crash mid-payload")
         return real_classify(content_hash, content, **kwargs)
 
-    monkeypatch.setattr(driver.verdict, "classify", _boom)
+    monkeypatch.setattr(sentry_verdict, "classify", _boom)
 
     with pytest.raises(RuntimeError, match="crash mid-payload"):
         driver.drain(0)
@@ -271,7 +272,7 @@ def test_crash_mid_payload_re_processes_from_same_cursor_without_duplicate(
     # Recovery: the model is fixed and the processor restarts, re-draining from
     # the durable cursor. "boom" is now classified, exactly one row, no dup of
     # the already-committed "ok".
-    monkeypatch.setattr(driver.verdict, "classify", real_classify)
+    monkeypatch.setattr(sentry_verdict, "classify", real_classify)
     driver.drain(_cursor(configured_db))
 
     assert _classification(configured_db, "boom") is not None

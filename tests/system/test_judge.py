@@ -294,7 +294,7 @@ def _calibrated(tmp_path: Path, case: Case, authored: dict | None = None) -> Cas
 
 
 def _texts(case: Case) -> set[str]:
-    from data_governance.processors.classification import projection
+    from sentry.classification import projection
     return {projection.project(r.content) for r in render(case.id, case.units, case.line).rendered}
 
 
@@ -321,7 +321,7 @@ def test_a_held_case_is_pending_only_for_exactly_what_this_branch_lacks(tmp_path
 def test_a_held_case_is_red_when_its_files_disagree(tmp_path: Path, lacks_the_limits):
     """A held case is never run, so its files are all there is to check: an authored record the case no longer
     states, a payload never calibrated, and a broken classifier premise are red, as they are in a run."""
-    from data_governance.processors.classification import projection
+    from sentry.classification import projection
     from .classify import recorded_findings
     from .report import judge_held
     waits = Pending("waits", held=frozenset({"config"}))
@@ -489,7 +489,7 @@ def test_a_stale_authored_record_fails_loudly():
     case = _case(authored=True, must_see={1: ["s1"], 2: ["s1"]}, must_miss={3: ["s1"]})
     renderer = render(case.id, case.units, case.line)
     text = {r.leg.index: r for r in renderer.rendered}
-    from data_governance.processors.classification import projection
+    from sentry.classification import projection
     t3 = projection.project(text[3].content)
     check_authored(case, renderer, {t3: {"values": [MRN], "removed": 1}})        # as calibrated: fine
     with pytest.raises(ValueError, match="calibrated for another must_miss"):

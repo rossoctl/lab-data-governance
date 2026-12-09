@@ -70,8 +70,10 @@ if ! kubectl -n $NS get secret dg-verdict-secret >/dev/null 2>&1; then
 fi
 
 # The shipped catalog the API composes the policy with (RISK_RULES_SOURCE); OPA no longer reads it.
+# It is sentry's package data (s-and-p-team/sentry#13), read through the repo venv.
+SHIPPED="$("$REPO/.venv/bin/python" -c 'from importlib import resources; print(resources.files("sentry.data") / "rules_source.json")')"
 kubectl create configmap opa-policy -n $NS \
-  --from-file="rules_source.json=$REPO/data_governance/risk/rules/_policy_data/rules_source.json" \
+  --from-file="rules_source.json=$SHIPPED" \
   --dry-run=client -o yaml | kubectl apply -f - >/dev/null
 echo "applied opa-policy (shipped catalog, for the API)"
 

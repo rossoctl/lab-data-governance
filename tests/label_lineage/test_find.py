@@ -8,7 +8,7 @@ import dataclasses
 import pytest
 
 from data_governance.label_lineage import find
-from data_governance.label_lineage.units import ProjectedPayload, Site, at_origin, units_of
+from sentry.label_lineage.units import ProjectedPayload, Site, at_origin, units_of
 
 ORIGIN = Site("T", "ix-store", "response", "h-in")
 OUT = Site("T", "ix-out", "request", "h-out")

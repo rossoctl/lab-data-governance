@@ -27,7 +27,7 @@ import json
 import pytest
 
 from data_governance.label_lineage import find, fold
-from data_governance.processors.classification.projection import project
+from sentry.classification.projection import project
 from data_governance.processors.data_lineage.traversal import Entity
 
 S = "123-45-6789"

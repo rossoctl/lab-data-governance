@@ -26,7 +26,7 @@ import uuid
 
 from data_governance import db
 from data_governance.label_lineage.cross import Holding, core, core_hash
-from data_governance.label_lineage.summary import Derivation, Edge, LegSummary
+from sentry.label_lineage.summary import Derivation, Edge, LegSummary
 
 #: The namespace edge ids are minted in (uuid5 of "data-governance:label-lineage:edge"
 #: under the URL namespace). Fixed: changing it renames every stored edge.

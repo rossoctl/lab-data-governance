@@ -6,24 +6,18 @@ A Layer-2 processor (sibling of ``interactions``) that consumes the
 write-once row per payload into ``payload_classifications`` (CONTEXT.md,
 ADR-0024).
 
-The tracer-bullet increment (issue #77) wrote a *trivial stub* verdict; issue #78
-replaced the stub with the real classification path, behind the same write path:
+The classification itself is sentry's :mod:`sentry.classification`
+(s-and-p-team/sentry#13): the **Text projection rule**, the narrow
+text-in/findings-out **Detector** seam, the logic ported from the reference batch
+tool (``classification/process_entities_enhanced.py``) and the verdict that wires
+them, with the in-process NER model (``sentry.classification.model``, the
+``classification`` extra) shipped in a separate image (ADR-0022/0023). The old
+module paths here (:mod:`.projection`, :mod:`.detector`, :mod:`.logic`,
+:mod:`.config`, :mod:`.verdict`, :mod:`.model`) re-export sentry's.
 
-- :mod:`.projection` — the **Text projection rule**: project a **Payload**'s JSONB
-  ``content`` into its **Classifiable text**, one branch per **Content kind**.
-- :mod:`.detector` — the narrow text-in/findings-out **Detector** seam, with a
-  no-op :class:`~.detector.NullDetector` default.
-- :mod:`.logic` — the classification logic ported from the reference batch tool
-  (``classification/process_entities_enhanced.py``), parity-tested against it:
-  **Findings** + a document-level summary out.
-- :mod:`.verdict` — wires the three together into the driver's :class:`Verdict`.
-
-The NER model is not wired until issue #79: detection defaults to the no-op
-:class:`~.detector.NullDetector`, so a payload with no sensitive text is a real
-``PUBLIC`` / zero-**Findings** verdict (never a null; ADR-0024). Issue #79 injects
-the in-process fine-tuned model as the ``detector`` — changing nothing else — and
-ships it in a separate image (ADR-0022/0023). ``model_version`` stays 1 until the
-model lands.
+What stays in dg is the processor: :mod:`.driver` (the stream spec and the
+write), :mod:`.__main__` (the entry point, loading the model once at startup and
+stamping its ``model_version``) and :mod:`.metrics`.
 
 Run as ``python -m data_governance.processors.classification``.
 """

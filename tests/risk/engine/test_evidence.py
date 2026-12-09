@@ -19,7 +19,7 @@ from __future__ import annotations
 import psycopg
 import pytest
 
-from data_governance.risk.engine import utils
+from sentry.data_rules import opa_input as oi
 from data_governance.risk.engine.evidence import (
     InteractionNotFoundError,
     gather_evidence,
@@ -165,7 +165,7 @@ def test_leg_evidence_is_utils_leg_evidence_type(configured_db: str):
         conn.commit()
 
     evidence = gather_evidence(_IX_ID)
-    assert isinstance(evidence.legs[0], utils.LegEvidence)
+    assert isinstance(evidence.legs[0], oi.LegEvidence)
 
 
 # --- spans ---------------------------------------------------------------------
@@ -214,7 +214,7 @@ def test_leg_with_no_payload_has_no_payload_marker(configured_db: str):
         conn.commit()
 
     evidence = gather_evidence(_IX_ID)
-    assert evidence.classifications["request"] is utils.NO_PAYLOAD
+    assert evidence.classifications["request"] is oi.NO_PAYLOAD
 
 
 def test_leg_with_unclassified_payload_is_pending(configured_db: str):
@@ -224,7 +224,7 @@ def test_leg_with_unclassified_payload_is_pending(configured_db: str):
         conn.commit()
 
     evidence = gather_evidence(_IX_ID)
-    assert evidence.classifications["request"] is utils.PENDING
+    assert evidence.classifications["request"] is oi.PENDING
 
 
 def test_leg_with_classified_payload_joins_verdict(configured_db: str):
@@ -273,6 +273,6 @@ def test_mixed_legs_classification_summary(configured_db: str):
         conn.commit()
 
     evidence = gather_evidence(_IX_ID)
-    assert evidence.classifications["request"] is not utils.PENDING
+    assert evidence.classifications["request"] is not oi.PENDING
     assert evidence.classifications["request"].sensitivity_level == "RESTRICTED"
-    assert evidence.classifications["response"] is utils.PENDING
+    assert evidence.classifications["response"] is oi.PENDING

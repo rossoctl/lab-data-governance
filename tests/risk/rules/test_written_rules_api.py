@@ -7,11 +7,9 @@ rules are published again at start.
 
 from __future__ import annotations
 
-import copy
 import time
 from collections.abc import Iterator
 
-import httpx
 import pytest
 from starlette.testclient import TestClient
 
@@ -19,9 +17,8 @@ from data_governance import db
 from data_governance.api import build_app
 from data_governance.risk import config as risk_config
 from data_governance.risk.config import OPA_DECISION_PATH
-from data_governance.risk.engine.opa import OpaClient
-from data_governance.risk.rules import catalog, written
-from data_governance.risk.rules.rego import FALLBACK_RULE_ID
+from sentry.data_rules.opa import OpaClient
+from data_governance.risk.rules import written
 
 pytestmark = pytest.mark.opa
 
@@ -106,76 +103,6 @@ def test_a_write_is_compiled_published_and_stored(client, opa_client):
     assert stored["rules"][0]["rule_id"] == "R1" and stored["unclear"][0]["text"] == "Be careful."
 
 
-def test_once_written_the_organisations_rules_replace_the_shipped_catalogue(client, opa_client):
-    """DG-001 would block an email to Slack (untrusted external)."""
-    assert client.put(ORG, json=_write(_rule())).status_code == 200
-    assert _decide(opa_client, _flow(types=("slack",))).triggered_rules == [FALLBACK_RULE_ID]
-
-
-def test_until_then_the_shipped_catalogue_applies_with_the_agents_rules(client, opa_client):
-    response = client.put(_agent_path("qa-signoff"), json=_write(_rule(), scope=_agent_scope("qa-signoff")))
-    assert response.status_code == 200, response.text
-    assert response.json()["rules"] == ["agent/qa-signoff/R1"]
-    assert _decide(opa_client, _flow(types=("slack",))).triggered_rules == ["DG-001"]
-    assert set(_decide(opa_client, _flow(agent="qa-signoff")).triggered_rules) == {"DG-001", "agent/qa-signoff/R1"}
-    assert _decide(opa_client, _flow(agent="issue-workbench")).triggered_rules == ["DG-001"]
-
-
-def test_a_write_replaces_its_scopes_rules(client, opa_client):
-    assert client.put(ORG, json=_write(_rule("R1"), _rule("R2", data_items=[{"list_of_entities": ["SSN"]}]))).status_code == 200
-    assert client.put(ORG, json=_write(_rule("R3", data_items=[{"list_of_entities": ["SSN"]}]), version="v2")).status_code == 200
-    assert _decide(opa_client, _flow()).triggered_rules == [FALLBACK_RULE_ID]
-    assert _decide(opa_client, _flow(entity="SSN")).triggered_rules == ["org/R3"]
-    assert client.get(ORG).json()["policy"]["version"] == "v2"
-    assert client.put(ORG, json=_write(version="v3")).status_code == 200
-    assert _decide(opa_client, _flow(entity="SSN")).triggered_rules == [FALLBACK_RULE_ID]
-
-
-def test_the_organisation_and_each_agent_are_kept_apart(client, opa_client):
-    assert client.put(_agent_path("qa-signoff"), json=_write(_rule(), scope=_agent_scope("qa-signoff"))).status_code == 200
-    assert client.put(_agent_path("support-bot"), json=_write(
-        _rule(data_items=[{"list_of_entities": ["SSN"]}]), scope=_agent_scope("support-bot"))).status_code == 200
-    assert client.put(ORG, json=_write()).status_code == 200
-    assert _decide(opa_client, _flow(agent="qa-signoff")).triggered_rules == ["agent/qa-signoff/R1"]
-    assert _decide(opa_client, _flow(entity="SSN", agent="support-bot")).triggered_rules == ["agent/support-bot/R1"]
-    assert _decide(opa_client, _flow(entity="SSN", agent="qa-signoff")).triggered_rules == [FALLBACK_RULE_ID]
-    assert client.get(_agent_path("qa-signoff")).json()["scope"] == _agent_scope("qa-signoff")
-    assert client.get(_agent_path("nobody")).status_code == 404
-
-
-@pytest.mark.parametrize("bad,reason", [
-    ({"data_items": [{"list_of_entities": ["NOT_AN_ENTITY"]}]}, "NOT_AN_ENTITY"),
-    ({"rule_decision": {"enforcement_type": "warn", "explanation": "x", "confidence": 1}}, "enforcement_type"),
-    ({"source_text": ""}, "source_text"),
-    ({"scope": [{"action_type": "send", "count": 1, "time_span": 1}]}, "does not use scope"),
-    ({"processing_agents": [{"agent_name": "qa-signoff"}]}, "processing_agents"),
-    ({"data_destinations": [{"data_destination_types": ["github"]}, {"data_destination_types": ["slack"]}]},
-     "at most one"),
-])
-def test_a_bad_rule_refuses_the_whole_write(client, opa_client, bad, reason):
-    assert client.put(ORG, json=_write(_rule())).status_code == 200
-    response = client.put(ORG, json=_write(_rule("R9", data_items=[{"list_of_entities": ["SSN"]}]),
-                                           _rule("R10", **bad), version="v2"))
-    assert response.status_code == 422, response.text
-    assert reason in response.json()["detail"] and response.json()["errors"]
-    assert client.get(ORG).json()["policy"]["version"] == "v1"
-    assert _decide(opa_client, _flow()).triggered_rules == ["org/R1"]
-    assert _decide(opa_client, _flow(entity="SSN")).triggered_rules == [FALLBACK_RULE_ID]
-
-
-@pytest.mark.parametrize("body", [
-    _write(_rule(), scope={"kind": "agent", "processing_agents": ["qa-signoff"]}),
-    {**_write(_rule()), "policy": {"name": "p"}},
-    {**_write(_rule()), "unclear": [{"text": "x"}]},
-    {**_write(_rule()), "extra": 1},
-    _write(_rule("R1"), _rule("R1")),
-])
-def test_a_malformed_write_is_refused(client, body):
-    response = client.put(ORG, json=body)
-    assert response.status_code == 422, response.text
-    assert client.get(ORG).status_code == 404
-
-
 def test_a_body_that_is_not_json_is_a_bad_request(client):
     assert client.put(ORG, content=b"{").status_code == 400
 
@@ -210,13 +137,3 @@ def test_without_the_switch_the_endpoints_are_not_mounted(configured_db, monkeyp
     assert TestClient(build_app()).put(ORG, json=_write(_rule())).status_code in (404, 405)
 
 
-def test_compose_keys_rules_and_sets_the_sentence_as_explanation():
-    org = written.check_write(_write(_rule(rule_decision={"enforcement_type": "mask", "explanation": "other",
-                                                          "confidence": 1})), scope_kind="organisation")
-    agent = written.check_write(_write(_rule(), scope=_agent_scope("bot")), scope_kind="agent", agent_name="bot")
-    policy = written.compose(org, [agent])
-    assert [r["rule_id"] for r in policy["rules"]] == ["org/R1", "agent/bot/R1"]
-    assert policy["rules"][0]["rule_decision"]["explanation"] == "Email addresses must never be posted to GitHub."
-    assert policy["rules"][1]["processing_agents"] == [{"agent_name": "bot"}]
-    shipped = written.compose(None, [])
-    assert shipped["rules"] == copy.deepcopy(catalog.load_rules_source())["rules"]

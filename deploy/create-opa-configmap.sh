@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Create/refresh the `opa-policy` ConfigMap from the canonical in-repo policy
 # source (issues #162/#173). The served Rego is COMPILED from the shipped rule
-# catalog (data_governance/risk/rules/_policy_data/rules_source.json) by the
-# in-repo compiler (data_governance.risk.rules.compile.compile_bundle) — the
+# catalog (sentry's package data, sentry/data/rules_source.json) by sentry's
+# compiler (sentry.data_rules.compile.compile_bundle, s-and-p-team/sentry#13) — the
 # JSON catalog is the single source of truth, and this script is the only
 # path from repo to cluster, so the deployed policy can never drift from a
 # hand-edited Rego copy.
@@ -15,26 +15,26 @@
 #   deployed catalog copy always come from one document. This is how a
 #   staging or test catalog (tests/live/catalog_e2e.json) reaches OPA: the
 #   production route, not a side door. Re-run with no argument to restore.
-# Requires a Python able to import data_governance (repo venv or
-# PYTHON=... override). Idempotent (`kubectl apply` of a generated manifest).
+# Requires a Python able to import sentry (repo venv or PYTHON=... override). Idempotent (`kubectl apply` of a generated manifest).
 # After a catalog change: re-run this script, then restart the opa pod
 # (`kubectl -n data-governance rollout restart deploy/opa`) — OPA loads
 # /policies once at startup.
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-shipped="$repo_root/data_governance/risk/rules/_policy_data/rules_source.json"
-rules="${1:-$shipped}"
-case "$rules" in /*) ;; *) rules="$PWD/$rules" ;; esac
 python="${PYTHON:-$repo_root/.venv/bin/python}"
 [ -x "$python" ] || python="python3"
+# The shipped catalog is sentry's package data, wherever sentry is installed.
+shipped="$("$python" -c 'from importlib import resources; print(resources.files("sentry.data") / "rules_source.json")')"
+rules="${1:-$shipped}"
+case "$rules" in /*) ;; *) rules="$PWD/$rules" ;; esac
 
 [ -f "$rules" ] || { echo "missing $rules" >&2; exit 1; }
 
 compiled="$(mktemp)"
 trap 'rm -f "$compiled"' EXIT
 (cd "$repo_root" && "$python" -c \
-  "import sys; from data_governance.risk.rules import compile; print(compile.compile_bundle(sys.argv[1]))" \
+  "import sys; from sentry.data_rules import compile; print(compile.compile_bundle(sys.argv[1]))" \
   "$rules" > "$compiled")
 
 kubectl create configmap opa-policy \

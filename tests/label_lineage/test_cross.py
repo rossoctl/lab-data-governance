@@ -13,8 +13,8 @@ import random
 import pytest
 
 from data_governance.label_lineage import cross, find, fold
-from data_governance.label_lineage.units import ProjectedPayload, Site, at_origin, units_of
-from data_governance.processors.classification.projection import project
+from sentry.label_lineage.units import ProjectedPayload, Site, at_origin, units_of
+from sentry.classification.projection import project
 from data_governance.processors.data_lineage.traversal import Entity
 
 SSN, DOB, MRN, OPID = "123-45-6789", "1961-03-14", "MRN-4471", "ext-99812"
@@ -121,7 +121,7 @@ def test_an_unknown_anchor_is_named_with_where_the_label_types_are():
 
 
 def test_every_default_anchor_is_a_label_type_of_the_classifier():
-    from data_governance.processors.classification.config import load_entity_metadata
+    from sentry.classification.config import load_entity_metadata
     assert cross.DEFAULT_ANCHORS <= set(load_entity_metadata())
 
 

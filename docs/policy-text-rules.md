@@ -70,7 +70,8 @@ refuses the write.
 
 The split takes entity types from `EntityTypesForTokenClassification_with_tags.csv` (its `TAG` column), and tags and
 categories from `policy.schema.json`. dg serves both, read-only, beside `GET /risk/rules`: `GET /risk/rules/schema` is
-`policy.schema.json` as dg enforces it, and `GET /risk/rules/entity-types` is the entity table as JSON,
+`policy.schema.json` as dg enforces it, and `GET /risk/rules/entity-types` is the entity table as JSON (both are
+sentry's, `sentry.vocabulary`, s-and-p-team/sentry#13),
 `{"entity_types": [{"tag", "entity_type", "category", "domain", "data_type", "regulatory_tags", "description",
 "detail"}]}`. Every `tag`, `category` and regulatory tag in it is a value of the schema's enums. Where a sentence names a tag or a category ("personal data", "contact details"),
 the rule uses the tag or the category, not a list of entity types.
@@ -280,7 +281,7 @@ dg fills a flow's destination from the entry that matches its host:
 Endpoints: `GET /risk/destinations` lists every entry with its source; `PUT /risk/destinations/{source}` with
 `{"entries": [...]}` replaces that source's entries, all or none; `DELETE /risk/destinations/{source}` removes them;
 `GET /risk/destinations/resolve?host=` returns the destination dg would fill for a host, and the entry that decided it.
-The operator's source is the file (`data_governance/risk/rules/_policy_data/destinations.json`, or
+The operator's source is the file (sentry's shipped `destinations.json`, `sentry/data/`, or
 `RISK_DESTINATIONS_SOURCE`) and is not written through the API. Written entries are stored in `destination_entries`;
 the risk engine reads them within `RISK_DESTINATIONS_TTL_SECONDS` (5) of a write.
 

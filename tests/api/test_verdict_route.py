@@ -42,7 +42,7 @@ import pytest
 import uvicorn
 
 from data_governance import db
-from data_governance.processors.classification.projection import project
+from sentry.classification.projection import project
 from data_governance.processors.interactions.procedure import _interaction_id
 from data_governance.risk.api import verdict_app, verdict_routes
 from data_governance.risk.api.verdict_app import build_verdict_app
@@ -850,7 +850,7 @@ def test_a_model_that_does_not_load_ends_the_process(serve, monkeypatch) -> None
 
 def test_the_priority_classifier_classifies_with_the_model_and_generation_it_was_given(configured_db, monkeypatch) -> None:
     from data_governance.processors.classification import driver as classification_driver
-    from data_governance.processors.classification import verdict as classification_verdict
+    from sentry.classification import verdict as classification_verdict
 
     _seed(configured_db, payload_hash="h-model", payload={"drug": "x"})
     detector = object()
@@ -1001,7 +1001,7 @@ def test_a_classifier_block_answers_before_label_lineage_and_an_allow_does_not(
     service answers it, ``decided``, tier 0; anything else is not written, so the service has nothing to answer."""
     from data_governance.processors.leg_ready import driver, priority_decision
     from data_governance.risk.engine.observer import make_early_block_observer, make_risk_observer
-    from data_governance.risk.engine.opa import OpaDecision
+    from sentry.data_rules.opa import OpaDecision
 
     class _Opa:
         def evaluate(self, **_kwargs) -> OpaDecision:

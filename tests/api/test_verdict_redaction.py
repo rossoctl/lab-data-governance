@@ -8,7 +8,7 @@ import json
 
 import pytest
 
-from data_governance.processors.classification.projection import project
+from sentry.classification.projection import project
 from data_governance.risk.api import verdict_routes
 from data_governance.risk.api.verdict_routes import _labels, _redact, _redacted_payload, _Unrenderable
 

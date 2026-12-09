@@ -26,16 +26,17 @@ import datetime as dt
 import logging
 from collections.abc import Mapping, Sequence
 
+from sentry.classification.projection import is_projectable, project
+from sentry.label_lineage.summary import Derivation, Edge, LegSummary, status_of, summarize
+from sentry.label_lineage.units import LegKey, Occurrence, ProjectedPayload, Site, Unit, at_origin, units_of
+from sentry.label_lineage.value import find_all
+
 from data_governance.interaction_order import LegOrderEvent, LegOrderKey, leg_positions
-from data_governance.processors.classification.projection import is_projectable, project
 from data_governance.processors.data_lineage import memory
 from data_governance.processors.data_lineage.traversal import Entity, Leg, inbound_sets
 
 from . import cross
 from .find import Finder
-from .summary import Derivation, Edge, LegSummary, status_of, summarize
-from .units import LegKey, Occurrence, ProjectedPayload, Site, Unit, at_origin, units_of
-from .value import find_all
 
 log = logging.getLogger(__name__)
 
