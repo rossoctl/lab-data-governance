@@ -191,18 +191,35 @@ def pyproject() -> dict:
         return tomllib.load(fh)
 
 
-def test_classification_extra_carries_torch_and_transformers(pyproject: dict) -> None:
+def test_classification_extra_carries_the_model_runtime(pyproject: dict) -> None:
     """A ``classification`` optional-dependency extra bundles the NER model's
-    runtime (torch + transformers), so only the classification image installs
-    them (ADR-0022)."""
+    runtime, so only the classification image installs it (ADR-0022). The model
+    detector is sentry's, so the extra is sentry's ``classifier`` extra (torch +
+    transformers, s-and-p-team/sentry#13)."""
     extras = pyproject["project"].get("optional-dependencies", {})
     assert "classification" in extras, (
         "pyproject must declare a `classification` optional-dependency extra "
         f"(got extras: {sorted(extras)})"
     )
-    packages = " ".join(extras["classification"]).lower()
-    assert "torch" in packages, "classification extra must include torch"
-    assert "transformers" in packages, "classification extra must include transformers"
+    packages = " ".join(extras["classification"]).lower().replace(" ", "")
+    assert "sentry[classifier]" in packages, "classification extra must be sentry's classifier extra"
+
+
+def test_torch_is_the_cpu_build_on_linux(pyproject: dict) -> None:
+    """The cluster has no GPU: torch comes from PyTorch's CPU-only index on Linux, so
+    the classification image carries no CUDA packages (nvidia-*, triton)."""
+    sources = pyproject["tool"]["uv"]["sources"]
+    (torch,) = sources["torch"]
+    index = {i["name"]: i for i in pyproject["tool"]["uv"]["index"]}[torch["index"]]
+    assert index["url"] == "https://download.pytorch.org/whl/cpu" and index["explicit"] is True
+    assert torch["marker"] == "sys_platform == 'linux'"
+
+
+def test_sentry_comes_from_the_sibling_checkout(pyproject: dict) -> None:
+    """dg depends on sentry, resolved from ``../sentry-core`` (the images get it
+    through the ``sentry`` named build context, copied there)."""
+    assert any(d.replace(" ", "").startswith("sentry[") for d in pyproject["project"]["dependencies"])
+    assert pyproject["tool"]["uv"]["sources"]["sentry"] == {"path": "../sentry-core", "editable": True}
 
 
 def test_core_dependencies_are_torch_free(pyproject: dict) -> None:

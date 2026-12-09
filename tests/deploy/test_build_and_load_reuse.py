@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "deploy" / "build-and-load.sh"
 
 
-def run_with_fake_images(tmp_path: Path, *, cached: bool, has_verdict: bool = True) -> tuple[subprocess.CompletedProcess[str], list[str]]:
+def run_with_fake_images(tmp_path: Path, *, cached: bool, has_verdict: bool = True, sentry_checkout: bool = True) -> tuple[subprocess.CompletedProcess[str], list[str]]:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     log = tmp_path / "commands.log"
@@ -36,7 +36,12 @@ exit 0
         path = bin_dir / name
         path.write_text("#!/usr/bin/env bash\n" + body)
         path.chmod(0o755)
+    sentry = tmp_path / "sentry-core"  # the sentry checkout the images install from
+    sentry.mkdir()
+    if sentry_checkout:
+        (sentry / "pyproject.toml").write_text("[project]\nname = 'sentry'\n")
     env = os.environ | {
+        "SENTRY_DIR": str(sentry),
         "PATH": f"{bin_dir}:{os.environ['PATH']}",
         "TRACE_LOG": str(log),
         "CACHE_IMAGE_PRESENT": "1" if cached else "0",
@@ -65,6 +70,7 @@ def test_reuse_classification_builds_shared_image_but_only_loads_cached_model(
     builds = [call for call in calls if call.startswith("podman build ")]
     assert len(builds) == 1
     assert "Containerfile.classification" not in builds[0]
+    assert f"--build-context sentry={(tmp_path / 'sentry-core').resolve()}" in builds[0]
     assert not any(" lfs " in call for call in calls if call.startswith("git "))
     assert any("podman image inspect" in call and "classification:latest" in call for call in calls)
     assert any(
@@ -86,4 +92,13 @@ def test_reuse_classification_fails_before_build_when_cache_is_missing(tmp_path:
 
     assert result.returncode != 0
     assert "classification" in result.stderr.lower()
+    assert not any(call.startswith("podman build ") for call in calls)
+
+
+
+def test_without_a_sentry_checkout_nothing_is_built(tmp_path: Path) -> None:
+    result, calls = run_with_fake_images(tmp_path, cached=True, sentry_checkout=False)
+
+    assert result.returncode != 0
+    assert "SENTRY_DIR" in result.stderr
     assert not any(call.startswith("podman build ") for call in calls)

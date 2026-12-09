@@ -36,6 +36,16 @@ WORKDIR /app
 # First, install only the dependencies. Splitting the deps install from the
 # project install keeps the heavy step cacheable across source-only edits:
 # changing `data_governance/*.py` does not invalidate the deps layer.
+#
+# sentry (s-and-p-team/sentry), the platform-free core dg depends on, comes in
+# through the `sentry` named build context:
+#   podman build --build-context sentry=<path to sentry checkout> ...
+# (deploy/build-and-load.sh passes ../sentry-core). pyproject.toml resolves it at
+# `../sentry-core` relative to /app, so it is copied to /sentry-core; dg installs it
+# editable, so the runtime stage copies it to the same path. Only what the package
+# build needs is copied: the metadata and src/ (its package data included).
+COPY --from=sentry pyproject.toml README.md /sentry-core/
+COPY --from=sentry src /sentry-core/src
 COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-install-project --no-dev
 
@@ -89,6 +99,8 @@ WORKDIR /app
 # Pull the venv built in stage 1 — no network or compiler in the runtime
 # stage, no apt packages beyond what python:3.11-slim ships.
 COPY --from=builder --chown=app:app /app/.venv /app/.venv
+# sentry's source, where the venv's editable install points (/sentry-core/src).
+COPY --from=builder --chown=app:app /sentry-core /sentry-core
 
 # Copy the source tree, alembic config, and migrations needed at runtime.
 # - data_governance/                  — source + migrations tree

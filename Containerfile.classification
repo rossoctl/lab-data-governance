@@ -8,14 +8,17 @@
 # shared image (ADR-0022). So it ships here, on its own.
 #
 # What this image bakes in as one unit (ADR-0023 — image tag ↔ model_version):
-#   - the `classification` optional-dependency extra (torch + transformers)
+#   - the `classification` optional-dependency extra: sentry's `classifier` extra
+#     (torch, the CPU-only build, and transformers; s-and-p-team/sentry#13). torch
+#     comes from https://download.pytorch.org/whl/cpu on Linux ([tool.uv.sources] in
+#     pyproject.toml), so the image carries no nvidia-* or triton packages.
 #   - the model weights + config.json (classification/model/<generation>/),
 #     materialized from git-LFS by build-and-load.sh BEFORE the build
 #   - the base tokenizer, pre-fetched into a baked HF cache so startup does NO
 #     network fetch (the cluster's egress is flaky; ADR-0023)
 #   - the two classification config artifacts (classification_config.json + the
-#     entity-metadata CSV) already travel INSIDE the data_governance package
-#     (data_governance/processors/classification/_config_data/, issue #78)
+#     entity-metadata CSV) travel INSIDE the sentry package, as its package data
+#     (sentry/data/), with the classifier code that reads them
 #
 # The build is uv-native like the shared Containerfile: deps come from
 # `pyproject.toml + uv.lock` via `uv sync --frozen`, here WITH `--extra
@@ -39,6 +42,16 @@ WORKDIR /app
 # Install only the deps first (cacheable across source-only edits), WITH the
 # classification extra so torch + transformers land in the venv. The shared image
 # omits `--extra` and never installs them (ADR-0022).
+#
+# sentry (s-and-p-team/sentry), the platform-free core dg depends on, comes in
+# through the `sentry` named build context:
+#   podman build --build-context sentry=<path to sentry checkout> ...
+# (deploy/build-and-load.sh passes ../sentry-core). pyproject.toml resolves it at
+# `../sentry-core` relative to /app, so it is copied to /sentry-core; dg installs it
+# editable, so the runtime stage copies it to the same path. Only what the package
+# build needs is copied: the metadata and src/ (its package data included).
+COPY --from=sentry pyproject.toml README.md /sentry-core/
+COPY --from=sentry src /sentry-core/src
 COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-install-project --no-dev --extra classification
 
@@ -50,7 +63,7 @@ RUN uv sync --frozen --no-dev --extra classification
 
 # Pre-fetch the base tokenizer into an image-local HF cache so the runtime does
 # NO network fetch at startup (ADR-0023: the cluster's egress is flaky). The
-# tokenizer id must match data_governance.processors.classification.model.BASE_TOKENIZER.
+# tokenizer id must match sentry.classification.model.BASE_TOKENIZER.
 ENV HF_HOME=/opt/hf-cache
 RUN /app/.venv/bin/python -c "\
 from transformers import AutoTokenizer; \
@@ -69,6 +82,8 @@ WORKDIR /app
 
 # The venv (torch + transformers included) and the source tree + alembic config.
 COPY --from=builder --chown=app:app /app/.venv /app/.venv
+# sentry's source, where the venv's editable install points (/sentry-core/src).
+COPY --from=builder --chown=app:app /sentry-core /sentry-core
 COPY --from=builder --chown=app:app /app/alembic.ini /app/alembic.ini
 COPY --from=builder --chown=app:app /app/data_governance /app/data_governance
 

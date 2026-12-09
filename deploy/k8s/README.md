@@ -263,6 +263,17 @@ Kind cluster alongside the newly built shared image.
 > weights are baked in, not the ~134-byte pointer (ADR-0023). Install git-lfs
 > (<https://git-lfs.com>) if the script errors that it is missing.
 
+> **sentry checkout required.** dg depends on sentry (`s-and-p-team/sentry`, its
+> platform-free core: classification, the rule schema and compiler, the
+> destination catalogue, OPA's input and client, the stores; sentry#13). Both
+> images install it from a named build context: the script passes
+> `--build-context sentry=${SENTRY_DIR}` (default `../sentry-core`, beside this
+> repo) and refuses to build without a checkout there. A manual build does the
+> same: `podman build --build-context sentry=../sentry-core -f Containerfile .`.
+> torch is the CPU-only build (PyTorch's CPU index on Linux), so the
+> classification image carries no CUDA packages: 1.8 GB on arm64 (2026-12-09),
+> against 6.67 GB with the CUDA build.
+
 The script is idempotent: re-running it rebuilds the image (cache permitting)
 and re-loads the tags. The image's compiled Alembic head matches what the
 init container will migrate the DB to and what the receiver's startup

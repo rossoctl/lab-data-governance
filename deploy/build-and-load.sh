@@ -26,6 +26,15 @@
 #   IMAGE_REPO       Image repo prefix (default: data-governance)
 #   IMAGE_TAG        Image tag (default: latest)
 #   CONTAINER_TOOL   docker | podman (default: auto-detect, prefers docker)
+#   SENTRY_DIR       the sentry checkout (s-and-p-team/sentry) both images install
+#                    dg's core from (default: ../sentry-core beside this repo)
+#
+# Both images install sentry, the platform-free core dg depends on
+# (s-and-p-team/sentry#13), from a named build context: every build below passes
+# `--build-context sentry=${SENTRY_DIR}`, and the Containerfiles `COPY --from=sentry`.
+# pyproject.toml resolves sentry at ../sentry-core (a uv path source), so the
+# lock refreshed below points there too. A manual build does the same:
+#   podman build --build-context sentry=../sentry-core -f Containerfile .
 
 set -euo pipefail
 
@@ -64,6 +73,14 @@ CLASSIFICATION_DOCKERIO="docker.io/${CLASSIFICATION_IMAGE}"
 # stable regardless of caller cwd.
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd -- "${SCRIPT_DIR}/.." && pwd)"
+
+# The sentry checkout the images install dg's core from (the `sentry` build context).
+SENTRY_DIR="${SENTRY_DIR:-${REPO_ROOT}/../sentry-core}"
+if [[ ! -f "${SENTRY_DIR}/pyproject.toml" ]]; then
+    echo "error: no sentry checkout at ${SENTRY_DIR}; clone s-and-p-team/sentry there or set SENTRY_DIR" >&2
+    exit 1
+fi
+SENTRY_DIR="$(cd -- "${SENTRY_DIR}" && pwd)"
 
 # Pick a container tool: explicit override wins, then docker, then podman.
 # Both the upstream Kagenti `kind` cluster and this repo are tested against
@@ -156,6 +173,7 @@ echo ">> UI version stamp: ${APP_VERSION}"
 echo ">> Building ${RECEIVER_IMAGE} from ${REPO_ROOT}/Containerfile"
 "${CONTAINER_TOOL}" build \
     -f "${REPO_ROOT}/Containerfile" \
+    --build-context "sentry=${SENTRY_DIR}" \
     --build-arg "APP_VERSION=${APP_VERSION}" \
     -t "${RECEIVER_IMAGE}" \
     "${REPO_ROOT}"
@@ -186,6 +204,7 @@ else
     echo ">> Building ${CLASSIFICATION_IMAGE} from ${REPO_ROOT}/Containerfile.classification"
     "${CONTAINER_TOOL}" build \
         -f "${REPO_ROOT}/Containerfile.classification" \
+        --build-context "sentry=${SENTRY_DIR}" \
         -t "${CLASSIFICATION_IMAGE}" \
         "${REPO_ROOT}"
 
