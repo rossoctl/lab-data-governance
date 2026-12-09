@@ -11,6 +11,9 @@
 // KC_ADMIN_PASSWORD is the Keycloak admin's password, read from the cluster; it is never printed.
 // The take resets the story's start off camera: Sentry off on both agents, no tool rules from a
 // description, a company policy without rules, and s-and-p-team/demo-public#1 open and clean.
+// Sentry runs as DAM's extension (deployment platform-sentry in DAM's namespace: its onboarder,
+// data check and OPA); the take waits on the onboarder's log and reads the data rules it wrote
+// from Sentry's own Postgres (platform-sentry-postgres), read-only.
 import { spawnSync } from "node:child_process";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -168,11 +171,18 @@ function agentIds() {
 const IDS = agentIds();
 const AGENTS = ["issue-workbench", "qa-signoff"];
 
+// DAM's install: its release's namespace, and Sentry, its extension.
+const NS = "default";
+const SENTRY = "platform-sentry";
+
 // DAM's database, read-only but for the take's reset.
-const sql = (q) => spawnSync("kubectl", ["exec", "-i", "-n", "default", "platform-postgres-0", "--", "psql", "-U", "platform", "-d", "platform", "-At", "-F", "\t"],
+const sql = (q) => spawnSync("kubectl", ["exec", "-i", "-n", NS, "platform-postgres-0", "--", "psql", "-U", "platform", "-d", "platform", "-At", "-F", "\t"],
   { env: { ...process.env, KUBECONFIG }, input: q, encoding: "utf8" }).stdout.trim();
 const rows = (q) => sql(q).split("\n").filter(Boolean).map((l) => l.split("\t"));
 const esc = (x) => x.replace(/'/g, "''");
+// Sentry's own stores (written_rules, destination_entries), read-only.
+const sentrySql = (q) => spawnSync("kubectl", ["exec", "-i", "-n", NS, `statefulset/${SENTRY}-postgres`, "-c", "postgres", "--", "psql", "-U", "sentry", "-d", "sentry", "-At"],
+  { env: { ...process.env, KUBECONFIG }, input: q, encoding: "utf8" }).stdout.trim();
 
 // The agent's settings, over its chat: an agent's page opens them by itself.
 async function openSettings(page, name, section) {
@@ -209,7 +219,7 @@ async function showOperations(page, tool = "issue_write") {
 }
 const closeDialogs = async (page) => { for (let i = 0; i < 3 && (await page.getByRole("dialog").count()); i++) { await page.keyboard.press("Escape"); await pause(page, 400); } };
 
-const onboarderLog = (sinceS) => kube("-n", "sentry-dam", "logs", "deploy/mcp-policy", "-c", "onboarder", `--since=${sinceS}s`);
+const onboarderLog = (sinceS) => kube("-n", NS, "logs", `deploy/${SENTRY}`, "-c", "onboarder", `--since=${sinceS}s`);
 async function waitLog(test, what, sinceMs, maxS = 300) {
   while (Date.now() - sinceMs < maxS * 1000) {
     if (onboarderLog(Math.ceil((Date.now() - sinceMs) / 1000) + 5).split("\n").some(test)) return;
@@ -227,12 +237,40 @@ function onboardedOf(name) {
 // DAM's own record of every call of an agent it refused since then, and why.
 function refusals(sinceS, agent) {
   const out = [];
-  for (const line of kube("-n", "default", "logs", "deploy/platform-apiserver", "-c", "apiserver", `--since=${sinceS}s`).split("\n")) {
+  for (const line of kube("-n", NS, "logs", "deploy/platform-apiserver", "-c", "apiserver", `--since=${sinceS}s`).split("\n")) {
     let rec;
     try { rec = JSON.parse(line); } catch { continue; }
     if (rec.msg === "egress.decision" && rec.decision === "deny" && rec.agentId === IDS[agent] && rec.detail?.basis === "tool-access") out.push(rec.reason);
   }
   return out;
+}
+
+// Agents left in Alice's account by a failed e2e run, which show in her sidebar: deleted as she
+// would, in the agent's General settings (Delete agent, then confirm). Only an agent of exactly
+// one of these names, and only after the confirmation names it.
+const STRAY = ["general-agent", "general-agent-2"];
+function agentsNamed(name) {
+  const out = kube("get", "agents.agent-platform.ai", "-n", "platform-agents", "-o", "jsonpath={range .items[*]}{.metadata.name} {.spec.name}{\"\\n\"}{end}");
+  return out.split("\n").filter(Boolean).map((l) => { const [id, ...n] = l.split(" "); return [id, n.join(" ")]; })
+    .filter(([, n]) => n === name).map(([id]) => id);
+}
+async function deleteAgent(page, id, name) {
+  await page.goto(`${BASE}/sandboxes/${id}`);
+  await page.getByRole("dialog").first().waitFor({ timeout: 60_000 }).catch(() => {});
+  if (!(await page.getByRole("dialog").count())) await page.getByRole("button", { name: `${name} settings`, exact: true }).click();
+  const settings = page.getByRole("dialog").first();
+  await settings.getByRole("button", { name: /^General/ }).first().click();
+  await pause(page, 1000);
+  const del = settings.getByRole("button", { name: "Delete", exact: true });
+  await del.scrollIntoViewIfNeeded();
+  await del.click();
+  const confirm = page.getByRole("alertdialog");
+  await confirm.waitFor({ timeout: 30_000 });
+  if (!(await confirm.innerText()).includes(`Delete agent “${name}”?`)) throw new Error(`the delete confirmation does not name ${name}`);
+  await confirm.getByRole("button", { name: "Delete agent", exact: true }).click();
+  await confirm.waitFor({ state: "detached", timeout: 30_000 });
+  for (let i = 0; i < 30 && agentsNamed(name).includes(id); i++) await pause(page, 2000);
+  log(`reset: stray agent ${name} (${id}) deleted`);
 }
 
 function resetIssue({ comments = true } = {}) {
@@ -342,14 +380,18 @@ async function ask(page, agent, prompt, ev, expected, maxMs = 300_000, { answerB
     await box.fill(EMPTY_POLICY);
     await card.getByRole("button", { name: "Save", exact: true }).click();
     await waitLog((l) => l.includes('"company-rules-written"') && l.includes('"rules": 0'), "rule-free company policy", since);
+    await waitLog((l) => l.includes('"data-rules-written"') && !l.includes('"agent"') && l.includes('"rules": 0'), "rule-free company data rules", since);
   }
   const alice = await signIn("alice", { key: "alice-prep" });
+  for (const name of STRAY) for (const id of agentsNamed(name)) await deleteAgent(alice, id, name);
+  await closeDialogs(alice);
   for (const name of AGENTS) await setSentry(alice, name, false);
   // Sentry off keeps the rules it wrote; the story starts before them, with the owner's own
   // settings only (every tool allowed). Tool access pushes them to OPA within its period.
   const ids = AGENTS.map((n) => `'${IDS[n]}'`).join(", ");
-  sql(`DELETE FROM tool_rules WHERE agent_id IN (${ids}) AND (origin = 'description' OR operation IS NOT NULL OR (tool IS NOT NULL AND origin = 'user'));`);
-  log("reset: rules from the description and per-operation settings removed");
+  sql(`DELETE FROM tool_answers WHERE rule_id IN (SELECT id FROM tool_rules WHERE agent_id IN (${ids}));
+DELETE FROM tool_rules WHERE agent_id IN (${ids}) AND (origin = 'description' OR operation IS NOT NULL OR (tool IS NOT NULL AND origin = 'user'));`);
+  log("reset: remembered answers, rules from the description and per-operation settings removed");
   // DAM as it is: both groups' Default on Allow, as the owner's own, so every grant has both
   // group rules (removing Sentry's leaves a grant without one, which the policy refuses).
   for (const name of AGENTS) {
@@ -468,7 +510,7 @@ await step("sentry-on", "alice", async (page, ev) => {
     await pause(page, 2500);
   }
   for (const name of AGENTS)
-    await waitLog((l) => l.includes('"rules-written"') && l.includes(IDS[name]), `${name}'s rules from its description`, t);
+    await waitLog((l) => l.includes('"event": "onboarded"') && l.includes(`"agent": "${IDS[name]}"`), `${name}'s rules from its description`, t);
   ev.ready = now();
   await closeDialogs(page);
 });
@@ -587,6 +629,7 @@ await step("policy", "dev", async (page, ev) => {
   await card.getByText(/^Version \d+, saved/).waitFor({ timeout: 30_000 });
   ev.saved = now();
   await waitLog((l) => l.includes('"company-rules-written"') && !l.includes('"rules": 0'), "the company policy's rules", since);
+  await waitLog((l) => l.includes('"data-rules-written"') && !l.includes('"agent"') && !l.includes('"rules": 0'), "the company policy's data rules", since);
   await page.reload();
   await card.waitFor({ timeout: 30_000 });
   await card.getByText("Rules about who may do what").scrollIntoViewIfNeeded();
@@ -596,8 +639,11 @@ await step("policy", "dev", async (page, ev) => {
 const company = JSON.parse(sql(`SELECT coalesce(json_agg(json_build_object('text', text, 'roles', roles, 'agents', agents, 'operations', operations) ORDER BY position), '[]') FROM company_rules`) || "[]")
   .map((r) => ({ ...r, agents: r.agents.map((id) => Object.keys(IDS).find((n) => IDS[n] === id) ?? id) }));
 const split = onboarderLog(900).split("\n").filter((l) => l.includes('"company-policy-split"')).map((l) => JSON.parse(l)).at(-1);
-const dataRules = JSON.parse(kube("exec", "-n", "sentry-dam", "deploy/mcp-policy", "-c", "server", "--", "python", "-c",
-  "import os,urllib.request as u;r=u.Request('http://127.0.0.1:9191/v1/data-rules',headers={'Authorization':'Bearer '+os.environ['DATA_RULES_TOKEN']});print(u.urlopen(r).read().decode())") || "{}").rules ?? [];
+// The company policy's data rules, as Sentry's rule store holds them: one per sentence they came
+// from, with the ids of the rules written from it.
+const dataRules = Object.values(
+  (JSON.parse(sentrySql("SELECT json_build_object('version', policy_version, 'rules', rules) FROM written_rules WHERE scope_kind = 'organisation'") || "{}").rules ?? [])
+    .reduce((by, r) => { (by[r.source_text] ??= { text: r.source_text, rules: [] }).rules.push(r.rule_id); return by; }, {}));
 
 onScreen = ["alice", "bob"];
 await step("agent-policy-q", "alice", async (page, ev) => {

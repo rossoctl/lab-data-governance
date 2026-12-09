@@ -1,8 +1,8 @@
 // The architecture diagram, as SVG, drawn into a container.
 //
 // The full layout (the film's architecture scenes and the slides) shows where things run: the owner,
-// the Mac, its Lima VM with DAM's k3s cluster (control plane, each agent's gateway, and Sentry beside
-// DAM in its own namespace), the host runner with the agent's micro-VM, and the outside world (GitHub's
+// the Mac, its Lima VM with DAM's k3s cluster (control plane, each agent's gateway, and Sentry as
+// DAM's extension, in DAM's namespace), the host runner with the agent's micro-VM, and the outside world (GitHub's
 // MCP server, the agent's model provider, the LLM aiac's onboarding uses). What this work adds inside
 // DAM is gold: "+ …" lines on the pieces that changed (OPA deciding DAM's tool access in the
 // api-server, the rules in DAM's database, the realm's roles).
@@ -34,7 +34,7 @@
       rules:   { x: 275,  y: 256, w: 185, h: 96,  cls: "dam",    label: "Network rules",    sub: "owner's approvals", lsize: 23 },
       pep:     { x: 482,  y: 256, w: 290, h: 96,  cls: "dam",    label: "Tool access",      sub: "every MCP tool call" },
       creds:   { x: 794,  y: 256, w: 196, h: 96,  cls: "dam",    label: "Credentials",      sub: "token attached" },
-      sentry:  { x: 515,  y: 420, w: 700, h: 155, cls: "sentry", label: "Sentry",           sub: "its own namespace, beside DAM", inline: true, lx: 650 },
+      sentry:  { x: 515,  y: 420, w: 700, h: 155, cls: "sentry", label: "Sentry",           sub: "DAM's extension, in its namespace", inline: true, lx: 650 },
       dg:      { x: 875,  y: 470, w: 320, h: 92,  cls: "sentry", label: "Data Governance",  sub: "checks each call's data" },
       aiac:    { x: 535,  y: 470, w: 320, h: 92,  cls: "sentry", label: "Access Control",   sub: "fills in the rules" },
       agent:   { x: 237 + 18,  y: 636, w: 260, h: 96,  cls: "dam",    label: "Agent",            sub: "its own micro-VM" },

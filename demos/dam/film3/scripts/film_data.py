@@ -17,7 +17,7 @@ sentry = json.loads((src / "sentry.json").read_text())
 granted = {o["name"]: {"allowed": o["allowed"], "denied": o["denied"], "reasons": o.get("reasons", {})}
            for o in sentry.get("onboarded", [])}
 # The company's access control rules, as DAM's database holds them (agents by name), and its
-# data rules, as Sentry's data check holds them.
+# data rules, as Sentry's rule store holds them (one per sentence, with the rules written from it).
 rules = [{"text": r["text"], "roles": r["roles"], "agents": r["agents"], "operations": r["operations"]}
          for r in sentry.get("company", [])]
 data_rules = sentry.get("dataRules", [])
