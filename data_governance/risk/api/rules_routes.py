@@ -8,21 +8,14 @@ see the issue #113 plan for the full deviation rationale from PRD v8 §7.7.
 
 from __future__ import annotations
 
+from sentry import vocabulary
 from starlette.requests import Request
 from starlette.responses import Response
 from starlette.routing import BaseRoute, Route
 
-import csv
-import functools
-import json
-from pathlib import Path
-
-from data_governance.processors.classification import config as classification_config
 from data_governance.risk import config
 from data_governance.risk.api import http
 from data_governance.risk.rules import catalog
-
-_POLICY_SCHEMA = Path(catalog.__file__).parent / "schema" / "policy.schema.json"
 
 # D5: HTTP `sort` values, deliberately narrower than catalog.SORT_KEYS — only
 # these are exposed. risk_level_desc/enforcement_desc -> descending=False
@@ -36,49 +29,18 @@ _SORT_MAP = {
 _DEFAULT_SORT = "rule_id_asc"
 
 
-@functools.lru_cache(maxsize=1)
-def _policy_schema() -> dict:
-    return json.loads(_POLICY_SCHEMA.read_text(encoding="utf-8"))
-
-
-@functools.lru_cache(maxsize=1)
-def _entity_types() -> list[dict]:
-    """The classifier's entity table, one object per TAG, with the columns a
-    policy split needs to name data (issue #394)."""
-    path = classification_config._ENTITY_METADATA_CSV  # noqa: SLF001 — the one baked-in table
-    out = []
-    with path.open(encoding="utf-8") as f:
-        for row in csv.DictReader(f):
-            tag = (row.get("TAG") or "").strip()
-            if not tag:
-                continue
-            try:
-                tags = json.loads((row.get("regulatory_tags") or "[]").strip() or "[]")
-            except json.JSONDecodeError:
-                tags = []
-            out.append({
-                "tag": tag,
-                "entity_type": (row.get("Entity Type") or "").strip(),
-                "category": (row.get("Category") or "").strip(),
-                "domain": (row.get("Domain") or "").strip(),
-                "data_type": (row.get("Data Type") or "").strip(),
-                "regulatory_tags": tags,
-                "description": (row.get("Entity type description") or "").strip(),
-                "detail": (row.get("Description") or "").strip(),
-            })
-    return out
-
-
 async def _schema_handler(_request: Request) -> Response:
-    """``policy.schema.json`` as dg enforces it, including the fields of a
-    rule written from text (``source_text``, ``unless``)."""
-    return http.json_ok(_policy_schema())
+    """sentry's rule schema (:func:`sentry.vocabulary.schema`), the one dg's compiler
+    enforces, including the fields of a rule written from text (``source_text``,
+    ``unless``)."""
+    return http.json_ok(vocabulary.schema())
 
 
 async def _entity_types_handler(_request: Request) -> Response:
-    """The entity table as JSON: ``{"entity_types": [{tag, entity_type,
+    """sentry's entity table, the one dg's classifier reads
+    (:func:`sentry.vocabulary.entity_types`): ``{"entity_types": [{tag, entity_type,
     category, domain, data_type, regulatory_tags, description, detail}]}``."""
-    return http.json_ok({"entity_types": _entity_types()})
+    return http.json_ok(vocabulary.entity_types())
 
 
 async def _categories_handler(_request: Request) -> Response:
