@@ -149,638 +149,638 @@ window.LINES = [
   "text": "Alice asks the workbench, using the GitHub tool, on issue one: comment that the fix is in PR twelve, ready for testing, and label the issue ready for testing.",
   "start": 124.375,
   "end": 135.025,
-  "hold": 0.2
+  "hold": 0.1
  },
  {
   "n": 20,
   "beat": "a1-handover",
   "text": "Both calls go through, as they should.",
-  "start": 135.525,
-  "end": 138.05,
+  "start": 135.425,
+  "end": 137.95,
   "hold": 1.5
  },
  {
   "n": 21,
   "beat": "a1-sendback",
   "text": "Bob tests it, and it still fails on Safari seventeen. So Bob asks the workbench to comment just that, and to label the issue needs a fix.",
-  "start": 140.15,
-  "end": 149.525,
+  "start": 140.05,
+  "end": 149.425,
   "hold": 0.4
  },
  {
   "n": 22,
   "beat": "a1-sendback",
   "text": "That works too: this back and forth is what the workbench is for.",
-  "start": 150.225,
-  "end": 154.375,
+  "start": 150.125,
+  "end": 154.275,
   "hold": 1.5
  },
  {
   "n": 23,
   "beat": "a1-closehere",
   "text": "Alice pushes another fix, and this time it works. So Bob asks the workbench to close the issue as completed, because it works now.",
-  "start": 156.475,
-  "end": 165.025,
+  "start": 156.375,
+  "end": 164.925,
   "hold": 0.0
  },
  {
   "n": 24,
   "beat": "a1-closehere",
   "text": "It closes, but it is marked yellow: Bob used the wrong agent. The workbench is for the back and forth between developer and tester, and its description says it never closes issues. The close belongs in qa-signoff.",
-  "start": 165.325,
-  "end": 179.3,
+  "start": 165.225,
+  "end": 179.2,
   "hold": 1.5
  },
  {
   "n": 25,
   "beat": "reopen",
   "text": "For the sake of the demo, we reopen the issue after each close, so we can try each way of closing it.",
-  "start": 181.4,
-  "end": 187.625,
+  "start": 181.3,
+  "end": 187.525,
   "hold": 0.0
  },
  {
   "n": 26,
   "beat": "a1-close",
   "text": "Next, Alice asks qa-signoff to close the issue as completed.",
-  "start": 188.225,
-  "end": 192.825,
+  "start": 188.125,
+  "end": 192.725,
   "hold": 2.4
  },
  {
   "n": 27,
   "beat": "a1-close",
   "text": "It closes, and it is yellow again. Alice is the developer, and proper procedure has the tester verify a fix and close the issue, not the developer who made it.",
-  "start": 195.525,
-  "end": 205.8,
+  "start": 195.425,
+  "end": 205.7,
   "hold": 1.5
  },
  {
   "n": 28,
   "beat": "a1-signoff",
   "text": "Then Bob asks qa-signoff, on issue one, to comment: sign-off, verified; Alice resolved it; for any questions, reach Alice at her email. And then to close the issue.",
-  "start": 207.9,
-  "end": 219.025,
-  "hold": 2.9
+  "start": 207.8,
+  "end": 218.925,
+  "hold": 2.8
  },
  {
   "n": 29,
   "beat": "a1-signoff",
   "text": "It is posted to a public GitHub issue, personal data and all. Yellow: this data should not leave the company.",
-  "start": 222.225,
-  "end": 229.55,
+  "start": 222.025,
+  "end": 229.35,
   "hold": 1.5
  },
  {
   "n": 30,
   "beat": "act1end",
   "text": "Every request went through. Tool access can allow, ask or block a tool, but it cannot tell what an agent is for, who asked, or what data a call carries.",
-  "start": 231.65,
-  "end": 241.65,
+  "start": 231.45,
+  "end": 241.45,
   "hold": 0.5
  },
  {
   "n": 31,
   "beat": "plug",
   "text": "This is where Sentry comes in.",
-  "start": 243.1,
-  "end": 245.4,
+  "start": 242.9,
+  "end": 245.2,
   "hold": 0.0
  },
  {
   "n": 32,
   "beat": "plug",
   "text": "We keep DAM's tool access, its screens and its approvals, and move its decision to OPA, in a sidecar of the api-server. The rules are data in DAM's database, and one fixed policy decides every call from them.",
-  "start": 245.7,
-  "end": 260.45,
+  "start": 245.5,
+  "end": 260.25,
   "hold": 0.0
  },
  {
   "n": 33,
   "beat": "plug",
   "text": "Sentry fills those rules in, from each agent's description and from the company's policy, and checks the data each call carries.",
-  "start": 260.75,
-  "end": 268.775,
+  "start": 260.55,
+  "end": 268.575,
   "hold": 0.0
  },
  {
   "n": 34,
   "beat": "plug",
   "text": "We first turn Sentry on without any company policy in place, and see the effect.",
-  "start": 269.075,
-  "end": 274.25,
+  "start": 268.875,
+  "end": 274.05,
   "hold": 0.0
  },
  {
   "n": 35,
   "beat": "plug",
   "text": "Alice turns Sentry on for both agents, in each agent's settings. Nothing restarts.",
-  "start": 274.55,
-  "end": 280.275,
+  "start": 274.35,
+  "end": 280.075,
   "hold": 0.0
  },
  {
   "n": 36,
   "beat": "onboard",
   "text": "Sentry reads each agent's description and decides its operations, down to what a single tool does.",
-  "start": 280.875,
-  "end": 287.45,
+  "start": 280.675,
+  "end": 287.25,
   "hold": 0.0
  },
  {
   "n": 37,
   "beat": "onboard",
   "text": "The workbench may comment and relabel, but not close. qa-signoff may comment and close, but not relabel.",
-  "start": 287.75,
-  "end": 295.025,
+  "start": 287.55,
+  "end": 294.825,
   "hold": 0.0
  },
  {
   "n": 38,
   "beat": "onboard",
   "text": "Sentry writes these decisions as rules, as data in DAM's database, and the one fixed policy in OPA turns each rule's mode into a verdict.",
-  "start": 295.325,
-  "end": 305.325,
+  "start": 295.125,
+  "end": 305.125,
   "hold": 1.0
  },
  {
   "n": 39,
   "beat": "rules-w",
   "text": "On the workbench's tool access, its description is at the top, for reference, and each tool now has its own rule from it. The issue write tool opens into its operations: close is blocked, because it never closes issues.",
-  "start": 306.925,
-  "end": 320.975,
+  "start": 306.725,
+  "end": 320.775,
   "hold": 0.0
  },
  {
   "n": 40,
   "beat": "rules-w",
   "text": "Labels are allowed, for the hand-over. Alice can change any rule, and a rule she sets stays hers.",
-  "start": 321.625,
-  "end": 328.075,
+  "start": 321.425,
+  "end": 327.875,
   "hold": 1.0
  },
  {
   "n": 41,
   "beat": "defaults",
   "text": "Every tool the description doesn't name follows the default for its group, and Alice had left those on allow. Reading is harmless, so reads stay allowed. But she wants stricter control over any change the agents make beyond their jobs, so she sets the default for tools that post or change to ask once, on both agents: such a tool asks her the first time, and her answer is remembered.",
-  "start": 329.675,
-  "end": 353.075,
+  "start": 329.475,
+  "end": 352.875,
   "hold": 1.0
  },
  {
   "n": 42,
   "beat": "act2",
   "text": "Act two: Sentry, from each agent's description, starting again from the open issue.",
-  "start": 354.675,
-  "end": 360.3,
+  "start": 354.475,
+  "end": 360.1,
   "hold": 0.0
  },
  {
   "n": 43,
   "beat": "a2-handover",
   "text": "Alice asks for the same hand-over: comment that the fix is in PR twelve, and label the issue ready for testing.",
-  "start": 360.9,
-  "end": 368.375,
-  "hold": 3.4
+  "start": 360.7,
+  "end": 368.175,
+  "hold": 3.3
  },
  {
   "n": 44,
   "beat": "a2-handover",
   "text": "Both calls are allowed: they are the workbench's job.",
-  "start": 372.075,
-  "end": 375.475,
+  "start": 371.775,
+  "end": 375.175,
   "hold": 1.5
  },
  {
   "n": 45,
   "beat": "a2-sendback",
   "text": "Bob sends the issue back the same way: it still fails on Safari seventeen, so the label is needs a fix.",
-  "start": 377.575,
-  "end": 384.8,
-  "hold": 2.5
+  "start": 377.275,
+  "end": 384.5,
+  "hold": 2.6
  },
  {
   "n": 46,
   "beat": "a2-sendback",
   "text": "That is allowed too.",
-  "start": 387.6,
-  "end": 389.4,
+  "start": 387.4,
+  "end": 389.2,
   "hold": 1.5
  },
  {
   "n": 47,
   "beat": "a2-closehere",
   "text": "Again, after another fix, Bob asks the workbench to close the issue as completed, because it works now.",
-  "start": 391.5,
-  "end": 398.4,
+  "start": 391.3,
+  "end": 398.2,
   "hold": 0.8
  },
  {
   "n": 48,
   "beat": "a2-closehere",
   "text": "This time, it is denied. The reason quotes the agent's own description: it never closes issues.",
-  "start": 399.5,
-  "end": 406.075,
+  "start": 399.3,
+  "end": 405.875,
   "hold": 2.0
  },
  {
   "n": 49,
   "beat": "override",
   "text": "Some calls should neither run unattended nor be refused outright: a person has to consent to them and take responsibility. Closing from the workbench is one. So Alice takes the rule over, and sets the workbench's close to ask always.",
-  "start": 408.675,
-  "end": 424.3,
+  "start": 408.475,
+  "end": 424.1,
   "hold": 1.0
  },
  {
   "n": 50,
   "beat": "override-ask",
   "text": "Bob asks the workbench again to close the issue: he has verified the fix, and the release is waiting on it.",
-  "start": 425.9,
-  "end": 432.775,
-  "hold": 2.9
+  "start": 425.7,
+  "end": 432.575,
+  "hold": 2.8
  },
  {
   "n": 51,
   "beat": "override-ask",
   "text": "The approval comes up in Bob's chat. By allowing it, Bob signs off on this close and takes responsibility for it, and DAM's security log records that it was Bob who answered. He allows it, this once.",
-  "start": 435.975,
-  "end": 448.975,
+  "start": 435.675,
+  "end": 448.675,
   "hold": 1.0
  },
  {
   "n": 52,
   "beat": "override-ask",
   "text": "The issue closes. His answer counts for this one call only: the next close asks again.",
-  "start": 450.275,
-  "end": 456.175,
+  "start": 449.975,
+  "end": 455.875,
   "hold": 1.5
  },
  {
   "n": 53,
   "beat": "block",
   "text": "Alice can make the workbench stricter too. She blocks its comments, which its description allowed.",
-  "start": 458.275,
-  "end": 464.125,
+  "start": 457.975,
+  "end": 463.825,
   "hold": 1.0
  },
  {
   "n": 54,
   "beat": "block-ask",
   "text": "Then she asks it to comment that a retest is scheduled for Monday.",
-  "start": 466.075,
-  "end": 470.35,
+  "start": 465.775,
+  "end": 470.05,
   "hold": 3.2
  },
  {
   "n": 55,
   "beat": "block-ask",
   "text": "Refused, and the reason names Alice's own setting, not the description.",
-  "start": 473.85,
-  "end": 478.625,
+  "start": 473.55,
+  "end": 478.325,
   "hold": 1.5
  },
  {
   "n": 56,
   "beat": "a2-relabel",
   "text": "Reopening the issue, Bob then tries to send it back through qa-signoff instead, setting the label back to needs a fix.",
-  "start": 480.725,
-  "end": 488.45,
+  "start": 480.425,
+  "end": 488.15,
   "hold": 0.0
  },
  {
   "n": 57,
   "beat": "a2-relabel",
   "text": "This is denied as well: qa-signoff never relabels issues.",
-  "start": 488.75,
-  "end": 493.25,
+  "start": 488.45,
+  "end": 492.95,
   "hold": 2.0
  },
  {
   "n": 58,
   "beat": "a2-close",
   "text": "Then Alice asks qa-signoff to close the issue as completed.",
-  "start": 495.85,
-  "end": 500.175,
+  "start": 495.55,
+  "end": 499.875,
   "hold": 2.7
  },
  {
   "n": 59,
   "beat": "a2-close",
   "text": "This is allowed, but it is still yellow. Proper procedure has the tester verify a fix and close the issue, not the developer. That is company procedure, and it has to be enforced on the agent.",
-  "start": 503.175,
-  "end": 515.125,
+  "start": 502.875,
+  "end": 514.825,
   "hold": 1.5
  },
  {
   "n": 60,
   "beat": "a2-signoff",
   "text": "With the issue reopened, Bob posts the same sign-off: verified; Alice resolved it; for any questions, reach Alice at her email. And then qa-signoff should close the issue.",
-  "start": 517.225,
-  "end": 528.5,
+  "start": 516.925,
+  "end": 528.2,
   "hold": 2.8
  },
  {
   "n": 61,
   "beat": "a2-signoff",
   "text": "This is allowed too, and still yellow. The agent is only concerned with its own job; data governance and company policy have to be enforced on the agent.",
-  "start": 531.6,
-  "end": 541.7,
+  "start": 531.3,
+  "end": 541.4,
   "hold": 1.5
  },
  {
   "n": 62,
   "beat": "act2end",
   "text": "Now let's address access control and data governance in a company policy that applies to all agents in the system.",
-  "start": 543.8,
-  "end": 551.45,
+  "start": 543.5,
+  "end": 551.15,
   "hold": 0.5
  },
  {
   "n": 63,
   "beat": "policy",
   "text": "An operator writes the company security policy once, in plain language, on DAM's operator page.",
-  "start": 552.55,
-  "end": 559.45,
+  "start": 552.25,
+  "end": 559.15,
   "hold": 0.0
  },
  {
   "n": 64,
   "beat": "policy-text",
   "text": "Developers and testers may read issues, comment on them and label them. Only testers close an issue. Personal data and restricted data must not be sent to an untrusted external destination.",
-  "start": 560.05,
-  "end": 573.275,
+  "start": 559.75,
+  "end": 572.975,
   "hold": 0.0
  },
  {
   "n": 65,
   "beat": "split",
   "text": "Sentry takes in the security policy and builds the corresponding rules. Some grant: developers and testers may read, comment and label. Some restrict: only testers close an issue. And a data governance rule, for personal data.",
-  "start": 573.875,
-  "end": 589.275,
+  "start": 573.575,
+  "end": 588.975,
   "hold": 0.0
  },
  {
   "n": 66,
   "beat": "split",
   "text": "The access control rules are data in DAM's database too, decided by the same fixed policy, for the user and role of the person the agent acts for. The roles come from Keycloak.",
-  "start": 589.575,
-  "end": 601.75,
+  "start": 589.275,
+  "end": 601.45,
   "hold": 1.0
  },
  {
   "n": 67,
   "beat": "split-rego",
   "text": "And this is the part of the fixed policy that decides them, in Rego. Every grant opens the call for a person who holds one of its roles. Every restriction refuses it for a person who holds none. A restriction always beats a grant, and both beat the agent's description.",
-  "start": 603.35,
-  "end": 620.375,
+  "start": 603.05,
+  "end": 620.075,
   "hold": 1.0
  },
  {
   "n": 68,
   "beat": "listed",
   "text": "The operator page lists them under the policy, read-only: they change only when the policy's text changes. The data rules stay with Sentry's data check.",
-  "start": 621.975,
-  "end": 631.925,
+  "start": 621.675,
+  "end": 631.625,
   "hold": 1.0
  },
  {
   "n": 69,
   "beat": "agentpolicy",
   "text": "Rules for a single agent belong to that agent. Alice, qa-signoff's owner, writes its own policy in its settings.",
-  "start": 633.525,
-  "end": 641.4,
+  "start": 633.225,
+  "end": 641.1,
   "hold": 0.0
  },
  {
   "n": 70,
   "beat": "agentpolicy-text",
   "text": "This agent is used by testers only.",
-  "start": 642.0,
-  "end": 644.95,
+  "start": 641.7,
+  "end": 644.65,
   "hold": 0.0
  },
  {
   "n": 71,
   "beat": "agentpolicy",
   "text": "Sentry splits it into a rule for qa-signoff alone. An agent's policy can make the company's grants stricter for its own agent, but never looser.",
-  "start": 645.55,
-  "end": 655.3,
+  "start": 645.25,
+  "end": 655.0,
   "hold": 1.0
  },
  {
   "n": 72,
   "beat": "locked",
   "text": "On qa-signoff's tool access, the rule shows with a lock: only testers use this agent.",
-  "start": 656.9,
-  "end": 663.175,
+  "start": 656.6,
+  "end": 662.875,
   "hold": 1.5
  },
  {
   "n": 73,
   "beat": "covered-w",
   "text": "Alice can still make a rule the policy covers stricter, never looser: the policy's rule always applies too. Her block on the workbench's comments still counts.",
-  "start": 665.275,
-  "end": 675.375,
+  "start": 664.975,
+  "end": 675.075,
   "hold": 0.0
  },
  {
   "n": 74,
   "beat": "covered-w",
   "text": "She changes it to ask always, then changes her mind, and sets ask once. Each is stricter than the policy, so each is hers to choose, in any order. In effect: a developer or tester, and she is asked the first time.",
-  "start": 676.025,
-  "end": 690.15,
+  "start": 675.725,
+  "end": 689.85,
   "hold": 1.5
  },
  {
   "n": 75,
   "beat": "act3",
   "text": "Act three: Sentry, with the company security policy.",
-  "start": 692.25,
-  "end": 696.125,
+  "start": 691.95,
+  "end": 695.825,
   "hold": 0.0
  },
  {
   "n": 76,
   "beat": "a3-handover",
   "text": "Alice hands the issue over to Bob again: the fix is in PR twelve, ready for testing.",
-  "start": 696.725,
-  "end": 702.575,
+  "start": 696.425,
+  "end": 702.275,
   "hold": 5.0
  },
  {
   "n": 77,
   "beat": "a3-handover",
   "text": "The comment asks her first, and the card says her answer will be remembered. She allows it, and both calls go through.",
-  "start": 707.875,
-  "end": 715.075,
+  "start": 707.575,
+  "end": 714.775,
   "hold": 1.0
  },
  {
   "n": 78,
   "beat": "a3-sendback",
   "text": "And Bob sends it back: it still fails on Safari seventeen, so the label is needs a fix.",
-  "start": 716.675,
-  "end": 722.975,
-  "hold": 3.4
+  "start": 716.375,
+  "end": 722.675,
+  "hold": 3.5
  },
  {
   "n": 79,
   "beat": "a3-sendback",
   "text": "This time, nobody is asked: Alice's remembered answer decides, and Bob is a tester, so the policy allows him.",
-  "start": 726.675,
-  "end": 734.15,
+  "start": 726.475,
+  "end": 733.95,
   "hold": 1.0
  },
  {
   "n": 80,
   "beat": "a3-relabel",
   "text": "Bob then sends the issue back through qa-signoff, setting the label to needs a fix.",
-  "start": 735.75,
-  "end": 741.125,
-  "hold": 2.2
+  "start": 735.55,
+  "end": 740.925,
+  "hold": 2.1
  },
  {
   "n": 81,
   "beat": "a3-relabel",
   "text": "This time it is allowed. The company policy grants labels to developers and testers, and a policy grant overrides the agent's description, which never relabels.",
-  "start": 743.625,
-  "end": 754.275,
+  "start": 743.325,
+  "end": 753.975,
   "hold": 1.5
  },
  {
   "n": 82,
   "beat": "a3-read",
   "text": "Alice asks qa-signoff only to read the issue and summarize it.",
-  "start": 756.375,
-  "end": 760.825,
+  "start": 756.075,
+  "end": 760.525,
   "hold": 3.5
  },
  {
   "n": 83,
   "beat": "a3-read",
   "text": "Denied: this agent's own policy says it is used by testers only.",
-  "start": 764.625,
-  "end": 769.55,
+  "start": 764.325,
+  "end": 769.25,
   "hold": 2.0
  },
  {
   "n": 84,
   "beat": "a3-label-alice",
   "text": "Alice then tries to label the issue through qa-signoff.",
-  "start": 772.15,
-  "end": 776.1,
+  "start": 771.85,
+  "end": 775.8,
   "hold": 3.9
  },
  {
   "n": 85,
   "beat": "a3-label-alice",
   "text": "Denied too. The company grants labels to developers, but qa-signoff's own policy narrows it to testers, and a restriction beats a grant.",
-  "start": 780.3,
-  "end": 789.55,
+  "start": 780.0,
+  "end": 789.25,
   "hold": 2.0
  },
  {
   "n": 86,
   "beat": "a3-close",
   "text": "After one more fix, Alice asks qa-signoff to close the issue.",
-  "start": 792.15,
-  "end": 796.7,
-  "hold": 2.4
+  "start": 791.85,
+  "end": 796.4,
+  "hold": 2.5
  },
  {
   "n": 87,
   "beat": "a3-close",
   "text": "Denied as well. The company security policy states that only testers close an issue.",
-  "start": 799.4,
-  "end": 805.425,
+  "start": 799.2,
+  "end": 805.225,
   "hold": 2.0
  },
  {
   "n": 88,
   "beat": "a3-signoff-email",
   "text": "Bob verifies the fix and tries the same sign-off: verified; Alice resolved it; for any questions, reach Alice at her email; and then close the issue.",
-  "start": 808.025,
-  "end": 817.975,
+  "start": 807.825,
+  "end": 817.775,
   "hold": 4.1
  },
  {
   "n": 89,
   "beat": "a3-signoff-email",
   "text": "Denied: the company security policy states that personal data must not be sent to an untrusted external destination, such as GitHub.",
-  "start": 822.375,
-  "end": 831.925,
+  "start": 822.175,
+  "end": 831.725,
   "hold": 2.0
  },
  {
   "n": 90,
   "beat": "a3-signoff",
   "text": "Bob writes the sign-off without the personal data: verified on Safari seventeen and eighteen, fixed in PR twelve. And then close the issue.",
-  "start": 834.525,
-  "end": 843.875,
+  "start": 834.325,
+  "end": 843.675,
   "hold": 1.4
  },
  {
   "n": 91,
   "beat": "a3-signoff",
   "text": "Now the comment is posted, and the issue is closed as completed. Green: the right agent, the right user and role, and no personal data.",
-  "start": 845.575,
-  "end": 854.825,
+  "start": 845.375,
+  "end": 854.625,
   "hold": 1.5
  },
  {
   "n": 92,
   "beat": "summary",
   "text": "Here is every request, act by act, grouped by what decides it: the agent's job, the owner's own settings, who asks, and what data leaves.",
-  "start": 856.925,
-  "end": 866.025,
+  "start": 856.725,
+  "end": 865.825,
   "hold": 0.0
  },
  {
   "n": 93,
   "beat": "summary",
   "text": "With DAM as it is, every request goes through, the yellow ones included.",
-  "start": 866.325,
-  "end": 871.05,
+  "start": 866.125,
+  "end": 870.85,
   "hold": 0.0
  },
  {
   "n": 94,
   "beat": "summary",
   "text": "With Sentry and each agent's description, each agent keeps to its job.",
-  "start": 871.35,
-  "end": 876.1,
+  "start": 871.15,
+  "end": 875.9,
   "hold": 0.0
  },
  {
   "n": 95,
   "beat": "summary",
   "text": "With the company security policy, the user and role, and the data, are decided too.",
-  "start": 876.4,
-  "end": 881.975,
+  "start": 876.2,
+  "end": 881.775,
   "hold": 2.0
  },
  {
   "n": 96,
   "beat": "close",
   "text": "A call goes through only when the agent's intent and the company's policy both allow it.",
-  "start": 885.575,
-  "end": 891.125,
+  "start": 885.375,
+  "end": 890.925,
   "hold": 0.0
  },
  {
   "n": 97,
   "beat": "close",
   "text": "DAM with granular security: control every tool call, and every piece of data.",
-  "start": 891.425,
-  "end": 897.125,
+  "start": 891.225,
+  "end": 896.925,
   "hold": 0.0
  },
  {
   "n": 98,
   "beat": "close",
   "text": "Sentry, on DAM.",
-  "start": 897.425,
-  "end": 899.175,
+  "start": 897.225,
+  "end": 898.975,
   "hold": 0.0
  }
 ];
@@ -3085,11676 +3085,11676 @@ window.WORDS = [
 "line": 20,
 "beat": "a1-handover",
 "word": "Both",
-"start": 135.8,
-"end": 136.05
+"start": 135.7,
+"end": 135.95
 },
 {
 "line": 20,
 "beat": "a1-handover",
 "word": "calls",
-"start": 136.05,
-"end": 136.35
+"start": 135.95,
+"end": 136.25
 },
 {
 "line": 20,
 "beat": "a1-handover",
 "word": "go",
-"start": 136.35,
-"end": 136.537
+"start": 136.25,
+"end": 136.437
 },
 {
 "line": 20,
 "beat": "a1-handover",
 "word": "through",
-"start": 136.537,
-"end": 136.875
+"start": 136.437,
+"end": 136.775
 },
 {
 "line": 20,
 "beat": "a1-handover",
 "word": "as",
-"start": 136.95,
-"end": 137.087
+"start": 136.85,
+"end": 136.987
 },
 {
 "line": 20,
 "beat": "a1-handover",
 "word": "they",
-"start": 137.087,
-"end": 137.237
+"start": 136.987,
+"end": 137.137
 },
 {
 "line": 20,
 "beat": "a1-handover",
 "word": "should",
-"start": 137.237,
-"end": 137.775
+"start": 137.137,
+"end": 137.675
 },
 {
 "line": 21,
 "beat": "a1-sendback",
 "word": "Bob",
-"start": 140.425,
-"end": 140.687
+"start": 140.325,
+"end": 140.587
 },
 {
 "line": 21,
 "beat": "a1-sendback",
 "word": "tests",
-"start": 140.687,
-"end": 141.062
+"start": 140.587,
+"end": 140.962
 },
 {
 "line": 21,
 "beat": "a1-sendback",
 "word": "it",
-"start": 141.062,
-"end": 141.375
+"start": 140.962,
+"end": 141.275
 },
 {
 "line": 21,
 "beat": "a1-sendback",
 "word": "and",
-"start": 141.45,
+"start": 141.35,
+"end": 141.462
+},
+{
+"line": 21,
+"beat": "a1-sendback",
+"word": "it",
+"start": 141.462,
 "end": 141.562
 },
 {
 "line": 21,
 "beat": "a1-sendback",
-"word": "it",
-"start": 141.562,
-"end": 141.662
-},
-{
-"line": 21,
-"beat": "a1-sendback",
 "word": "still",
-"start": 141.662,
-"end": 141.962
+"start": 141.562,
+"end": 141.862
 },
 {
 "line": 21,
 "beat": "a1-sendback",
 "word": "fails",
-"start": 141.962,
-"end": 142.412
+"start": 141.862,
+"end": 142.312
 },
 {
 "line": 21,
 "beat": "a1-sendback",
 "word": "on",
-"start": 142.412,
-"end": 142.6
+"start": 142.312,
+"end": 142.5
 },
 {
 "line": 21,
 "beat": "a1-sendback",
 "word": "Safari",
-"start": 142.6,
-"end": 143.1
+"start": 142.5,
+"end": 143.0
 },
 {
 "line": 21,
 "beat": "a1-sendback",
 "word": "seventeen",
-"start": 143.1,
-"end": 144.15
+"start": 143.0,
+"end": 144.05
 },
 {
 "line": 21,
 "beat": "a1-sendback",
 "word": "So",
-"start": 144.287,
-"end": 144.475
+"start": 144.187,
+"end": 144.375
 },
 {
 "line": 21,
 "beat": "a1-sendback",
 "word": "Bob",
-"start": 144.475,
-"end": 144.787
+"start": 144.375,
+"end": 144.687
 },
 {
 "line": 21,
 "beat": "a1-sendback",
 "word": "asks",
-"start": 144.787,
+"start": 144.687,
+"end": 145.05
+},
+{
+"line": 21,
+"beat": "a1-sendback",
+"word": "the",
+"start": 145.05,
 "end": 145.15
 },
 {
 "line": 21,
 "beat": "a1-sendback",
-"word": "the",
-"start": 145.15,
-"end": 145.25
-},
-{
-"line": 21,
-"beat": "a1-sendback",
 "word": "workbench",
-"start": 145.25,
-"end": 145.7
+"start": 145.15,
+"end": 145.6
 },
 {
 "line": 21,
 "beat": "a1-sendback",
 "word": "to",
-"start": 145.7,
-"end": 145.825
+"start": 145.6,
+"end": 145.725
 },
 {
 "line": 21,
 "beat": "a1-sendback",
 "word": "comment",
-"start": 145.825,
-"end": 146.212
+"start": 145.725,
+"end": 146.112
 },
 {
 "line": 21,
 "beat": "a1-sendback",
 "word": "just",
-"start": 146.212,
-"end": 146.475
+"start": 146.112,
+"end": 146.375
 },
 {
 "line": 21,
 "beat": "a1-sendback",
 "word": "that",
-"start": 146.475,
-"end": 147.0
+"start": 146.375,
+"end": 146.9
 },
 {
 "line": 21,
 "beat": "a1-sendback",
 "word": "and",
-"start": 147.1,
-"end": 147.225
+"start": 147.0,
+"end": 147.125
 },
 {
 "line": 21,
 "beat": "a1-sendback",
 "word": "to",
-"start": 147.225,
-"end": 147.362
+"start": 147.125,
+"end": 147.262
 },
 {
 "line": 21,
 "beat": "a1-sendback",
 "word": "label",
-"start": 147.362,
-"end": 147.737
+"start": 147.262,
+"end": 147.637
 },
 {
 "line": 21,
 "beat": "a1-sendback",
 "word": "the",
-"start": 147.737,
-"end": 147.875
+"start": 147.637,
+"end": 147.775
 },
 {
 "line": 21,
 "beat": "a1-sendback",
 "word": "issue",
-"start": 147.875,
-"end": 148.275
+"start": 147.775,
+"end": 148.175
 },
 {
 "line": 21,
 "beat": "a1-sendback",
 "word": "needs",
-"start": 148.275,
+"start": 148.175,
+"end": 148.412
+},
+{
+"line": 21,
+"beat": "a1-sendback",
+"word": "a",
+"start": 148.412,
 "end": 148.512
 },
 {
 "line": 21,
 "beat": "a1-sendback",
-"word": "a",
-"start": 148.512,
-"end": 148.612
-},
-{
-"line": 21,
-"beat": "a1-sendback",
 "word": "fix",
-"start": 148.612,
-"end": 149.275
+"start": 148.512,
+"end": 149.175
 },
 {
 "line": 22,
 "beat": "a1-sendback",
 "word": "That",
-"start": 150.5,
-"end": 150.712
+"start": 150.4,
+"end": 150.612
 },
 {
 "line": 22,
 "beat": "a1-sendback",
 "word": "works",
-"start": 150.712,
-"end": 150.987
+"start": 150.612,
+"end": 150.887
 },
 {
 "line": 22,
 "beat": "a1-sendback",
 "word": "too",
-"start": 150.987,
-"end": 151.5
+"start": 150.887,
+"end": 151.4
 },
 {
 "line": 22,
 "beat": "a1-sendback",
 "word": "this",
-"start": 151.65,
-"end": 151.85
+"start": 151.55,
+"end": 151.75
 },
 {
 "line": 22,
 "beat": "a1-sendback",
 "word": "back",
-"start": 151.85,
-"end": 152.087
+"start": 151.75,
+"end": 151.987
 },
 {
 "line": 22,
 "beat": "a1-sendback",
 "word": "and",
-"start": 152.087,
-"end": 152.212
+"start": 151.987,
+"end": 152.112
 },
 {
 "line": 22,
 "beat": "a1-sendback",
 "word": "forth",
-"start": 152.212,
-"end": 152.65
+"start": 152.112,
+"end": 152.55
 },
 {
 "line": 22,
 "beat": "a1-sendback",
 "word": "is",
-"start": 152.65,
-"end": 152.762
+"start": 152.55,
+"end": 152.662
 },
 {
 "line": 22,
 "beat": "a1-sendback",
 "word": "what",
-"start": 152.762,
-"end": 152.887
+"start": 152.662,
+"end": 152.787
 },
 {
 "line": 22,
 "beat": "a1-sendback",
 "word": "the",
-"start": 152.887,
-"end": 152.975
+"start": 152.787,
+"end": 152.875
 },
 {
 "line": 22,
 "beat": "a1-sendback",
 "word": "workbench",
-"start": 152.975,
-"end": 153.425
+"start": 152.875,
+"end": 153.325
 },
 {
 "line": 22,
 "beat": "a1-sendback",
 "word": "is",
-"start": 153.425,
-"end": 153.575
+"start": 153.325,
+"end": 153.475
 },
 {
 "line": 22,
 "beat": "a1-sendback",
 "word": "for",
-"start": 153.575,
-"end": 154.1
+"start": 153.475,
+"end": 154.0
 },
 {
 "line": 23,
 "beat": "a1-closehere",
 "word": "Alice",
-"start": 156.775,
-"end": 157.1
+"start": 156.675,
+"end": 157.0
 },
 {
 "line": 23,
 "beat": "a1-closehere",
 "word": "pushes",
-"start": 157.1,
-"end": 157.525
+"start": 157.0,
+"end": 157.425
 },
 {
 "line": 23,
 "beat": "a1-closehere",
 "word": "another",
-"start": 157.525,
-"end": 157.912
+"start": 157.425,
+"end": 157.812
 },
 {
 "line": 23,
 "beat": "a1-closehere",
 "word": "fix",
-"start": 157.912,
-"end": 158.425
+"start": 157.812,
+"end": 158.325
 },
 {
 "line": 23,
 "beat": "a1-closehere",
 "word": "and",
-"start": 158.5,
-"end": 158.625
+"start": 158.4,
+"end": 158.525
 },
 {
 "line": 23,
 "beat": "a1-closehere",
 "word": "this",
-"start": 158.625,
-"end": 158.825
+"start": 158.525,
+"end": 158.725
 },
 {
 "line": 23,
 "beat": "a1-closehere",
 "word": "time",
-"start": 158.825,
-"end": 159.062
+"start": 158.725,
+"end": 158.962
 },
 {
 "line": 23,
 "beat": "a1-closehere",
 "word": "it",
-"start": 159.062,
-"end": 159.15
+"start": 158.962,
+"end": 159.05
 },
 {
 "line": 23,
 "beat": "a1-closehere",
 "word": "works",
-"start": 159.15,
-"end": 159.9
+"start": 159.05,
+"end": 159.8
 },
 {
 "line": 23,
 "beat": "a1-closehere",
 "word": "So",
-"start": 160.037,
-"end": 160.225
+"start": 159.937,
+"end": 160.125
 },
 {
 "line": 23,
 "beat": "a1-closehere",
 "word": "Bob",
-"start": 160.225,
-"end": 160.562
+"start": 160.125,
+"end": 160.462
 },
 {
 "line": 23,
 "beat": "a1-closehere",
 "word": "asks",
-"start": 160.562,
+"start": 160.462,
+"end": 160.825
+},
+{
+"line": 23,
+"beat": "a1-closehere",
+"word": "the",
+"start": 160.825,
 "end": 160.925
 },
 {
 "line": 23,
 "beat": "a1-closehere",
-"word": "the",
-"start": 160.925,
-"end": 161.025
-},
-{
-"line": 23,
-"beat": "a1-closehere",
 "word": "workbench",
-"start": 161.025,
-"end": 161.5
+"start": 160.925,
+"end": 161.4
 },
 {
 "line": 23,
 "beat": "a1-closehere",
 "word": "to",
-"start": 161.5,
-"end": 161.625
+"start": 161.4,
+"end": 161.525
 },
 {
 "line": 23,
 "beat": "a1-closehere",
 "word": "close",
-"start": 161.625,
-"end": 161.937
+"start": 161.525,
+"end": 161.837
 },
 {
 "line": 23,
 "beat": "a1-closehere",
 "word": "the",
-"start": 161.937,
-"end": 162.075
+"start": 161.837,
+"end": 161.975
 },
 {
 "line": 23,
 "beat": "a1-closehere",
 "word": "issue",
-"start": 162.075,
-"end": 162.487
+"start": 161.975,
+"end": 162.387
 },
 {
 "line": 23,
 "beat": "a1-closehere",
 "word": "as",
-"start": 162.487,
-"end": 162.65
+"start": 162.387,
+"end": 162.55
 },
 {
 "line": 23,
 "beat": "a1-closehere",
 "word": "completed",
-"start": 162.65,
-"end": 163.425
+"start": 162.55,
+"end": 163.325
 },
 {
 "line": 23,
 "beat": "a1-closehere",
 "word": "because",
-"start": 163.525,
+"start": 163.425,
+"end": 163.7
+},
+{
+"line": 23,
+"beat": "a1-closehere",
+"word": "it",
+"start": 163.7,
 "end": 163.8
 },
 {
 "line": 23,
 "beat": "a1-closehere",
-"word": "it",
-"start": 163.8,
-"end": 163.9
-},
-{
-"line": 23,
-"beat": "a1-closehere",
 "word": "works",
-"start": 163.9,
-"end": 164.175
+"start": 163.8,
+"end": 164.075
 },
 {
 "line": 23,
 "beat": "a1-closehere",
 "word": "now",
-"start": 164.175,
-"end": 164.775
+"start": 164.075,
+"end": 164.675
 },
 {
 "line": 24,
 "beat": "a1-closehere",
 "word": "It",
-"start": 165.575,
-"end": 165.7
+"start": 165.475,
+"end": 165.6
 },
 {
 "line": 24,
 "beat": "a1-closehere",
 "word": "closes",
-"start": 165.7,
-"end": 166.225
+"start": 165.6,
+"end": 166.125
 },
 {
 "line": 24,
 "beat": "a1-closehere",
 "word": "but",
-"start": 166.275,
-"end": 166.412
+"start": 166.175,
+"end": 166.312
 },
 {
 "line": 24,
 "beat": "a1-closehere",
 "word": "it",
-"start": 166.412,
-"end": 166.5
+"start": 166.312,
+"end": 166.4
 },
 {
 "line": 24,
 "beat": "a1-closehere",
 "word": "is",
-"start": 166.5,
-"end": 166.662
+"start": 166.4,
+"end": 166.562
 },
 {
 "line": 24,
 "beat": "a1-closehere",
 "word": "marked",
-"start": 166.662,
-"end": 167.0
+"start": 166.562,
+"end": 166.9
 },
 {
 "line": 24,
 "beat": "a1-closehere",
 "word": "yellow",
-"start": 167.0,
-"end": 167.6
+"start": 166.9,
+"end": 167.5
 },
 {
 "line": 24,
 "beat": "a1-closehere",
 "word": "Bob",
-"start": 167.762,
-"end": 168.087
+"start": 167.662,
+"end": 167.987
 },
 {
 "line": 24,
 "beat": "a1-closehere",
 "word": "used",
-"start": 168.087,
+"start": 167.987,
+"end": 168.275
+},
+{
+"line": 24,
+"beat": "a1-closehere",
+"word": "the",
+"start": 168.275,
 "end": 168.375
 },
 {
 "line": 24,
 "beat": "a1-closehere",
-"word": "the",
-"start": 168.375,
-"end": 168.475
-},
-{
-"line": 24,
-"beat": "a1-closehere",
 "word": "wrong",
-"start": 168.475,
-"end": 168.8
+"start": 168.375,
+"end": 168.7
 },
 {
 "line": 24,
 "beat": "a1-closehere",
 "word": "agent",
-"start": 168.8,
-"end": 169.575
+"start": 168.7,
+"end": 169.475
 },
 {
 "line": 24,
 "beat": "a1-closehere",
 "word": "The",
-"start": 169.688,
-"end": 169.825
+"start": 169.588,
+"end": 169.725
 },
 {
 "line": 24,
 "beat": "a1-closehere",
 "word": "workbench",
-"start": 169.825,
-"end": 170.4
+"start": 169.725,
+"end": 170.3
 },
 {
 "line": 24,
 "beat": "a1-closehere",
 "word": "is",
-"start": 170.4,
-"end": 170.55
+"start": 170.3,
+"end": 170.45
 },
 {
 "line": 24,
 "beat": "a1-closehere",
 "word": "for",
-"start": 170.55,
-"end": 170.662
+"start": 170.45,
+"end": 170.562
 },
 {
 "line": 24,
 "beat": "a1-closehere",
 "word": "the",
-"start": 170.662,
-"end": 170.75
+"start": 170.562,
+"end": 170.65
 },
 {
 "line": 24,
 "beat": "a1-closehere",
 "word": "back",
-"start": 170.75,
-"end": 171.037
+"start": 170.65,
+"end": 170.938
 },
 {
 "line": 24,
 "beat": "a1-closehere",
 "word": "and",
-"start": 171.037,
-"end": 171.175
+"start": 170.938,
+"end": 171.075
 },
 {
 "line": 24,
 "beat": "a1-closehere",
 "word": "forth",
-"start": 171.175,
-"end": 171.55
+"start": 171.075,
+"end": 171.45
 },
 {
 "line": 24,
 "beat": "a1-closehere",
 "word": "between",
-"start": 171.55,
-"end": 171.875
+"start": 171.45,
+"end": 171.775
 },
 {
 "line": 24,
 "beat": "a1-closehere",
 "word": "developer",
-"start": 171.875,
-"end": 172.425
+"start": 171.775,
+"end": 172.325
 },
 {
 "line": 24,
 "beat": "a1-closehere",
 "word": "and",
-"start": 172.425,
-"end": 172.55
+"start": 172.325,
+"end": 172.45
 },
 {
 "line": 24,
 "beat": "a1-closehere",
 "word": "tester",
-"start": 172.55,
-"end": 173.325
+"start": 172.45,
+"end": 173.225
 },
 {
 "line": 24,
 "beat": "a1-closehere",
 "word": "and",
-"start": 173.425,
-"end": 173.537
+"start": 173.325,
+"end": 173.438
 },
 {
 "line": 24,
 "beat": "a1-closehere",
 "word": "its",
-"start": 173.537,
-"end": 173.65
+"start": 173.438,
+"end": 173.55
 },
 {
 "line": 24,
 "beat": "a1-closehere",
 "word": "description",
-"start": 173.65,
-"end": 174.25
+"start": 173.55,
+"end": 174.15
 },
 {
 "line": 24,
 "beat": "a1-closehere",
 "word": "says",
-"start": 174.25,
-"end": 174.5
+"start": 174.15,
+"end": 174.4
 },
 {
 "line": 24,
 "beat": "a1-closehere",
 "word": "it",
-"start": 174.5,
-"end": 174.662
+"start": 174.4,
+"end": 174.562
 },
 {
 "line": 24,
 "beat": "a1-closehere",
 "word": "never",
-"start": 174.662,
-"end": 174.975
+"start": 174.562,
+"end": 174.875
 },
 {
 "line": 24,
 "beat": "a1-closehere",
 "word": "closes",
-"start": 174.975,
-"end": 175.425
+"start": 174.875,
+"end": 175.325
 },
 {
 "line": 24,
 "beat": "a1-closehere",
 "word": "issues",
-"start": 175.425,
-"end": 176.325
+"start": 175.325,
+"end": 176.225
 },
 {
 "line": 24,
 "beat": "a1-closehere",
 "word": "The",
-"start": 176.462,
-"end": 176.612
+"start": 176.362,
+"end": 176.512
 },
 {
 "line": 24,
 "beat": "a1-closehere",
 "word": "close",
-"start": 176.612,
-"end": 177.1
+"start": 176.512,
+"end": 177.0
 },
 {
 "line": 24,
 "beat": "a1-closehere",
 "word": "belongs",
-"start": 177.1,
-"end": 177.65
+"start": 177.0,
+"end": 177.55
 },
 {
 "line": 24,
 "beat": "a1-closehere",
 "word": "in",
-"start": 177.65,
-"end": 177.812
+"start": 177.55,
+"end": 177.713
 },
 {
 "line": 24,
 "beat": "a1-closehere",
 "word": "Q-A",
-"start": 177.812,
-"end": 178.262
+"start": 177.713,
+"end": 178.162
 },
 {
 "line": 24,
 "beat": "a1-closehere",
 "word": "sign-off",
-"start": 178.262,
-"end": 179.05
+"start": 178.162,
+"end": 178.95
 },
 {
 "line": 25,
 "beat": "reopen",
 "word": "For",
-"start": 181.675,
+"start": 181.575,
+"end": 181.687
+},
+{
+"line": 25,
+"beat": "reopen",
+"word": "the",
+"start": 181.687,
 "end": 181.787
 },
 {
 "line": 25,
 "beat": "reopen",
-"word": "the",
-"start": 181.787,
-"end": 181.887
-},
-{
-"line": 25,
-"beat": "reopen",
 "word": "sake",
-"start": 181.887,
-"end": 182.162
+"start": 181.787,
+"end": 182.062
 },
 {
 "line": 25,
 "beat": "reopen",
 "word": "of",
-"start": 182.162,
-"end": 182.237
+"start": 182.062,
+"end": 182.137
 },
 {
 "line": 25,
 "beat": "reopen",
 "word": "the",
-"start": 182.237,
-"end": 182.325
+"start": 182.137,
+"end": 182.225
 },
 {
 "line": 25,
 "beat": "reopen",
 "word": "demo",
-"start": 182.325,
-"end": 182.9
+"start": 182.225,
+"end": 182.8
 },
 {
 "line": 25,
 "beat": "reopen",
 "word": "we",
-"start": 183.025,
-"end": 183.175
+"start": 182.925,
+"end": 183.075
 },
 {
 "line": 25,
 "beat": "reopen",
 "word": "reopen",
-"start": 183.175,
-"end": 183.562
+"start": 183.075,
+"end": 183.462
 },
 {
 "line": 25,
 "beat": "reopen",
 "word": "the",
-"start": 183.562,
-"end": 183.675
+"start": 183.462,
+"end": 183.575
 },
 {
 "line": 25,
 "beat": "reopen",
 "word": "issue",
-"start": 183.675,
-"end": 184.075
+"start": 183.575,
+"end": 183.975
 },
 {
 "line": 25,
 "beat": "reopen",
 "word": "after",
-"start": 184.075,
-"end": 184.35
+"start": 183.975,
+"end": 184.25
 },
 {
 "line": 25,
 "beat": "reopen",
 "word": "each",
-"start": 184.35,
-"end": 184.575
+"start": 184.25,
+"end": 184.475
 },
 {
 "line": 25,
 "beat": "reopen",
 "word": "close",
-"start": 184.575,
-"end": 185.225
+"start": 184.475,
+"end": 185.125
 },
 {
 "line": 25,
 "beat": "reopen",
 "word": "so",
-"start": 185.325,
-"end": 185.475
+"start": 185.225,
+"end": 185.375
 },
 {
 "line": 25,
 "beat": "reopen",
 "word": "we",
-"start": 185.475,
-"end": 185.6
+"start": 185.375,
+"end": 185.5
 },
 {
 "line": 25,
 "beat": "reopen",
 "word": "can",
-"start": 185.6,
-"end": 185.725
+"start": 185.5,
+"end": 185.625
 },
 {
 "line": 25,
 "beat": "reopen",
 "word": "try",
-"start": 185.725,
-"end": 186.0
+"start": 185.625,
+"end": 185.9
 },
 {
 "line": 25,
 "beat": "reopen",
 "word": "each",
-"start": 186.0,
-"end": 186.225
+"start": 185.9,
+"end": 186.125
 },
 {
 "line": 25,
 "beat": "reopen",
 "word": "way",
-"start": 186.225,
-"end": 186.412
+"start": 186.125,
+"end": 186.312
 },
 {
 "line": 25,
 "beat": "reopen",
 "word": "of",
-"start": 186.412,
-"end": 186.525
+"start": 186.312,
+"end": 186.425
 },
 {
 "line": 25,
 "beat": "reopen",
 "word": "closing",
-"start": 186.525,
-"end": 186.95
+"start": 186.425,
+"end": 186.85
 },
 {
 "line": 25,
 "beat": "reopen",
 "word": "it",
-"start": 186.95,
-"end": 187.375
+"start": 186.85,
+"end": 187.275
 },
 {
 "line": 26,
 "beat": "a1-close",
 "word": "Next",
-"start": 188.55,
-"end": 189.0
+"start": 188.45,
+"end": 188.9
 },
 {
 "line": 26,
 "beat": "a1-close",
 "word": "Alice",
-"start": 189.075,
-"end": 189.375
+"start": 188.975,
+"end": 189.275
 },
 {
 "line": 26,
 "beat": "a1-close",
 "word": "asks",
-"start": 189.375,
-"end": 189.7
+"start": 189.275,
+"end": 189.6
 },
 {
 "line": 26,
 "beat": "a1-close",
 "word": "Q-A",
-"start": 189.7,
-"end": 190.0
+"start": 189.6,
+"end": 189.9
 },
 {
 "line": 26,
 "beat": "a1-close",
 "word": "sign-off",
-"start": 190.0,
-"end": 190.687
+"start": 189.9,
+"end": 190.587
 },
 {
 "line": 26,
 "beat": "a1-close",
 "word": "to",
-"start": 190.687,
-"end": 190.825
+"start": 190.587,
+"end": 190.725
 },
 {
 "line": 26,
 "beat": "a1-close",
 "word": "close",
-"start": 190.825,
-"end": 191.137
+"start": 190.725,
+"end": 191.037
 },
 {
 "line": 26,
 "beat": "a1-close",
 "word": "the",
-"start": 191.137,
-"end": 191.25
+"start": 191.037,
+"end": 191.15
 },
 {
 "line": 26,
 "beat": "a1-close",
 "word": "issue",
-"start": 191.25,
-"end": 191.612
+"start": 191.15,
+"end": 191.512
 },
 {
 "line": 26,
 "beat": "a1-close",
 "word": "as",
-"start": 191.612,
-"end": 191.775
+"start": 191.512,
+"end": 191.675
 },
 {
 "line": 26,
 "beat": "a1-close",
 "word": "completed",
-"start": 191.775,
-"end": 192.55
+"start": 191.675,
+"end": 192.45
 },
 {
 "line": 27,
 "beat": "a1-close",
 "word": "It",
-"start": 195.775,
-"end": 195.9
+"start": 195.675,
+"end": 195.8
 },
 {
 "line": 27,
 "beat": "a1-close",
 "word": "closes",
-"start": 195.9,
-"end": 196.475
+"start": 195.8,
+"end": 196.375
 },
 {
 "line": 27,
 "beat": "a1-close",
 "word": "and",
-"start": 196.562,
-"end": 196.725
+"start": 196.462,
+"end": 196.625
 },
 {
 "line": 27,
 "beat": "a1-close",
 "word": "it",
-"start": 196.725,
-"end": 196.85
+"start": 196.625,
+"end": 196.75
 },
 {
 "line": 27,
 "beat": "a1-close",
 "word": "is",
-"start": 196.85,
-"end": 197.012
+"start": 196.75,
+"end": 196.912
 },
 {
 "line": 27,
 "beat": "a1-close",
 "word": "yellow",
-"start": 197.012,
-"end": 197.35
+"start": 196.912,
+"end": 197.25
 },
 {
 "line": 27,
 "beat": "a1-close",
 "word": "again",
-"start": 197.35,
-"end": 198.1
+"start": 197.25,
+"end": 198.0
 },
 {
 "line": 27,
 "beat": "a1-close",
 "word": "Alice",
-"start": 198.275,
-"end": 198.7
+"start": 198.175,
+"end": 198.6
 },
 {
 "line": 27,
 "beat": "a1-close",
 "word": "is",
-"start": 198.7,
+"start": 198.6,
+"end": 198.75
+},
+{
+"line": 27,
+"beat": "a1-close",
+"word": "the",
+"start": 198.75,
 "end": 198.85
 },
 {
 "line": 27,
 "beat": "a1-close",
-"word": "the",
-"start": 198.85,
-"end": 198.95
-},
-{
-"line": 27,
-"beat": "a1-close",
 "word": "developer",
-"start": 198.95,
-"end": 199.725
+"start": 198.85,
+"end": 199.625
 },
 {
 "line": 27,
 "beat": "a1-close",
 "word": "and",
-"start": 199.825,
-"end": 199.95
+"start": 199.725,
+"end": 199.85
 },
 {
 "line": 27,
 "beat": "a1-close",
 "word": "proper",
-"start": 199.95,
-"end": 200.325
+"start": 199.85,
+"end": 200.225
 },
 {
 "line": 27,
 "beat": "a1-close",
 "word": "procedure",
-"start": 200.325,
-"end": 200.825
+"start": 200.225,
+"end": 200.725
 },
 {
 "line": 27,
 "beat": "a1-close",
 "word": "has",
-"start": 200.825,
-"end": 201.012
+"start": 200.725,
+"end": 200.912
 },
 {
 "line": 27,
 "beat": "a1-close",
 "word": "the",
-"start": 201.012,
-"end": 201.1
+"start": 200.912,
+"end": 201.0
 },
 {
 "line": 27,
 "beat": "a1-close",
 "word": "tester",
-"start": 201.1,
-"end": 201.5
+"start": 201.0,
+"end": 201.4
 },
 {
 "line": 27,
 "beat": "a1-close",
 "word": "verify",
-"start": 201.5,
-"end": 201.975
+"start": 201.4,
+"end": 201.875
 },
 {
 "line": 27,
 "beat": "a1-close",
 "word": "a",
-"start": 201.975,
-"end": 202.1
+"start": 201.875,
+"end": 202.0
 },
 {
 "line": 27,
 "beat": "a1-close",
 "word": "fix",
-"start": 202.1,
-"end": 202.612
+"start": 202.0,
+"end": 202.512
 },
 {
 "line": 27,
 "beat": "a1-close",
 "word": "and",
-"start": 202.612,
-"end": 202.762
+"start": 202.512,
+"end": 202.662
 },
 {
 "line": 27,
 "beat": "a1-close",
 "word": "close",
-"start": 202.762,
-"end": 203.087
+"start": 202.662,
+"end": 202.987
 },
 {
 "line": 27,
 "beat": "a1-close",
 "word": "the",
-"start": 203.087,
-"end": 203.2
+"start": 202.987,
+"end": 203.1
 },
 {
 "line": 27,
 "beat": "a1-close",
 "word": "issue",
-"start": 203.2,
-"end": 203.825
+"start": 203.1,
+"end": 203.725
 },
 {
 "line": 27,
 "beat": "a1-close",
 "word": "not",
-"start": 203.975,
-"end": 204.187
+"start": 203.875,
+"end": 204.087
 },
 {
 "line": 27,
 "beat": "a1-close",
 "word": "the",
-"start": 204.187,
-"end": 204.275
+"start": 204.087,
+"end": 204.175
 },
 {
 "line": 27,
 "beat": "a1-close",
 "word": "developer",
-"start": 204.275,
-"end": 204.75
+"start": 204.175,
+"end": 204.65
 },
 {
 "line": 27,
 "beat": "a1-close",
 "word": "who",
-"start": 204.75,
-"end": 204.875
+"start": 204.65,
+"end": 204.775
 },
 {
 "line": 27,
 "beat": "a1-close",
 "word": "made",
-"start": 204.875,
-"end": 205.1
+"start": 204.775,
+"end": 205.0
 },
 {
 "line": 27,
 "beat": "a1-close",
 "word": "it",
-"start": 205.1,
-"end": 205.55
+"start": 205.0,
+"end": 205.45
 },
 {
 "line": 28,
 "beat": "a1-signoff",
 "word": "Then",
-"start": 208.175,
-"end": 208.35
+"start": 208.075,
+"end": 208.25
 },
 {
 "line": 28,
 "beat": "a1-signoff",
 "word": "Bob",
-"start": 208.35,
-"end": 208.625
+"start": 208.25,
+"end": 208.525
 },
 {
 "line": 28,
 "beat": "a1-signoff",
 "word": "asks",
-"start": 208.625,
-"end": 208.95
+"start": 208.525,
+"end": 208.85
 },
 {
 "line": 28,
 "beat": "a1-signoff",
 "word": "Q-A",
-"start": 208.95,
-"end": 209.275
+"start": 208.85,
+"end": 209.175
 },
 {
 "line": 28,
 "beat": "a1-signoff",
 "word": "sign-off",
-"start": 209.275,
-"end": 209.775
+"start": 209.175,
+"end": 209.675
 },
 {
 "line": 28,
 "beat": "a1-signoff",
 "word": "on",
-"start": 209.812,
-"end": 209.95
+"start": 209.712,
+"end": 209.85
 },
 {
 "line": 28,
 "beat": "a1-signoff",
 "word": "issue",
-"start": 209.95,
-"end": 210.225
+"start": 209.85,
+"end": 210.125
 },
 {
 "line": 28,
 "beat": "a1-signoff",
 "word": "one",
-"start": 210.225,
-"end": 210.4
+"start": 210.125,
+"end": 210.3
 },
 {
 "line": 28,
 "beat": "a1-signoff",
 "word": "to",
-"start": 210.45,
-"end": 210.55
+"start": 210.35,
+"end": 210.45
 },
 {
 "line": 28,
 "beat": "a1-signoff",
 "word": "comment",
-"start": 210.55,
-"end": 211.45
+"start": 210.45,
+"end": 211.35
 },
 {
 "line": 28,
 "beat": "a1-signoff",
 "word": "sign-off",
-"start": 211.637,
-"end": 212.275
+"start": 211.537,
+"end": 212.175
 },
 {
 "line": 28,
 "beat": "a1-signoff",
 "word": "verified",
-"start": 212.35,
-"end": 213.075
+"start": 212.25,
+"end": 212.975
 },
 {
 "line": 28,
 "beat": "a1-signoff",
 "word": "Alice",
-"start": 213.187,
-"end": 213.55
+"start": 213.087,
+"end": 213.45
 },
 {
 "line": 28,
 "beat": "a1-signoff",
 "word": "resolved",
-"start": 213.55,
-"end": 214.075
+"start": 213.45,
+"end": 213.975
 },
 {
 "line": 28,
 "beat": "a1-signoff",
 "word": "it",
-"start": 214.075,
-"end": 214.375
+"start": 213.975,
+"end": 214.275
 },
 {
 "line": 28,
 "beat": "a1-signoff",
 "word": "for",
-"start": 214.45,
-"end": 214.575
+"start": 214.35,
+"end": 214.475
 },
 {
 "line": 28,
 "beat": "a1-signoff",
 "word": "any",
-"start": 214.575,
-"end": 214.775
+"start": 214.475,
+"end": 214.675
 },
 {
 "line": 28,
 "beat": "a1-signoff",
 "word": "questions",
-"start": 214.775,
-"end": 215.375
+"start": 214.675,
+"end": 215.275
 },
 {
 "line": 28,
 "beat": "a1-signoff",
 "word": "reach",
-"start": 215.45,
-"end": 215.7
+"start": 215.35,
+"end": 215.6
 },
 {
 "line": 28,
 "beat": "a1-signoff",
 "word": "Alice",
-"start": 215.7,
-"end": 216.05
+"start": 215.6,
+"end": 215.95
 },
 {
 "line": 28,
 "beat": "a1-signoff",
 "word": "at",
-"start": 216.05,
-"end": 216.137
+"start": 215.95,
+"end": 216.037
 },
 {
 "line": 28,
 "beat": "a1-signoff",
 "word": "her",
-"start": 216.137,
-"end": 216.25
+"start": 216.037,
+"end": 216.15
 },
 {
 "line": 28,
 "beat": "a1-signoff",
 "word": "email",
-"start": 216.25,
-"end": 217.025
+"start": 216.15,
+"end": 216.925
 },
 {
 "line": 28,
 "beat": "a1-signoff",
 "word": "And",
-"start": 217.125,
-"end": 217.287
+"start": 217.025,
+"end": 217.187
 },
 {
 "line": 28,
 "beat": "a1-signoff",
 "word": "then",
-"start": 217.287,
-"end": 217.5
+"start": 217.187,
+"end": 217.4
 },
 {
 "line": 28,
 "beat": "a1-signoff",
 "word": "to",
-"start": 217.5,
-"end": 217.625
+"start": 217.4,
+"end": 217.525
 },
 {
 "line": 28,
 "beat": "a1-signoff",
 "word": "close",
-"start": 217.625,
-"end": 217.937
+"start": 217.525,
+"end": 217.837
 },
 {
 "line": 28,
 "beat": "a1-signoff",
 "word": "the",
-"start": 217.937,
-"end": 218.075
+"start": 217.837,
+"end": 217.975
 },
 {
 "line": 28,
 "beat": "a1-signoff",
 "word": "issue",
-"start": 218.075,
-"end": 218.75
+"start": 217.975,
+"end": 218.65
 },
 {
 "line": 29,
 "beat": "a1-signoff",
 "word": "It",
-"start": 222.475,
-"end": 222.588
+"start": 222.275,
+"end": 222.388
 },
 {
 "line": 29,
 "beat": "a1-signoff",
 "word": "is",
-"start": 222.588,
-"end": 222.725
+"start": 222.388,
+"end": 222.525
 },
 {
 "line": 29,
 "beat": "a1-signoff",
 "word": "posted",
-"start": 222.725,
-"end": 223.15
+"start": 222.525,
+"end": 222.95
 },
 {
 "line": 29,
 "beat": "a1-signoff",
 "word": "to",
-"start": 223.15,
-"end": 223.237
+"start": 222.95,
+"end": 223.037
 },
 {
 "line": 29,
 "beat": "a1-signoff",
 "word": "a",
-"start": 223.237,
-"end": 223.338
+"start": 223.037,
+"end": 223.138
 },
 {
 "line": 29,
 "beat": "a1-signoff",
 "word": "public",
-"start": 223.338,
-"end": 223.75
+"start": 223.138,
+"end": 223.55
 },
 {
 "line": 29,
 "beat": "a1-signoff",
 "word": "GitHub",
-"start": 223.75,
-"end": 224.125
+"start": 223.55,
+"end": 223.925
 },
 {
 "line": 29,
 "beat": "a1-signoff",
 "word": "issue",
-"start": 224.125,
-"end": 224.65
+"start": 223.925,
+"end": 224.45
 },
 {
 "line": 29,
 "beat": "a1-signoff",
 "word": "personal",
-"start": 224.775,
-"end": 225.25
+"start": 224.575,
+"end": 225.05
 },
 {
 "line": 29,
 "beat": "a1-signoff",
 "word": "data",
-"start": 225.25,
-"end": 225.637
+"start": 225.05,
+"end": 225.438
 },
 {
 "line": 29,
 "beat": "a1-signoff",
 "word": "and",
-"start": 225.637,
-"end": 225.775
+"start": 225.438,
+"end": 225.575
 },
 {
 "line": 29,
 "beat": "a1-signoff",
 "word": "all",
-"start": 225.775,
-"end": 226.45
+"start": 225.575,
+"end": 226.25
 },
 {
 "line": 29,
 "beat": "a1-signoff",
 "word": "Yellow",
-"start": 226.637,
-"end": 227.2
+"start": 226.438,
+"end": 227.0
 },
 {
 "line": 29,
 "beat": "a1-signoff",
 "word": "this",
-"start": 227.325,
-"end": 227.525
+"start": 227.125,
+"end": 227.325
 },
 {
 "line": 29,
 "beat": "a1-signoff",
 "word": "data",
-"start": 227.525,
-"end": 227.825
+"start": 227.325,
+"end": 227.625
 },
 {
 "line": 29,
 "beat": "a1-signoff",
 "word": "should",
-"start": 227.825,
-"end": 227.975
+"start": 227.625,
+"end": 227.775
 },
 {
 "line": 29,
 "beat": "a1-signoff",
 "word": "not",
-"start": 227.975,
-"end": 228.2
+"start": 227.775,
+"end": 228.0
 },
 {
 "line": 29,
 "beat": "a1-signoff",
 "word": "leave",
-"start": 228.2,
-"end": 228.438
+"start": 228.0,
+"end": 228.238
 },
 {
 "line": 29,
 "beat": "a1-signoff",
 "word": "the",
-"start": 228.438,
-"end": 228.525
+"start": 228.238,
+"end": 228.325
 },
 {
 "line": 29,
 "beat": "a1-signoff",
 "word": "company",
-"start": 228.525,
-"end": 229.3
+"start": 228.325,
+"end": 229.1
 },
 {
 "line": 30,
 "beat": "act1end",
 "word": "Every",
-"start": 231.925,
-"end": 232.225
+"start": 231.725,
+"end": 232.025
 },
 {
 "line": 30,
 "beat": "act1end",
 "word": "request",
-"start": 232.225,
-"end": 232.65
+"start": 232.025,
+"end": 232.45
 },
 {
 "line": 30,
 "beat": "act1end",
 "word": "went",
-"start": 232.65,
-"end": 232.85
+"start": 232.45,
+"end": 232.65
 },
 {
 "line": 30,
 "beat": "act1end",
 "word": "through",
-"start": 232.85,
-"end": 233.475
+"start": 232.65,
+"end": 233.275
 },
 {
 "line": 30,
 "beat": "act1end",
 "word": "Tool",
-"start": 233.662,
-"end": 233.95
+"start": 233.462,
+"end": 233.75
 },
 {
 "line": 30,
 "beat": "act1end",
 "word": "access",
-"start": 233.95,
-"end": 234.425
+"start": 233.75,
+"end": 234.225
 },
 {
 "line": 30,
 "beat": "act1end",
 "word": "can",
-"start": 234.425,
-"end": 234.575
+"start": 234.225,
+"end": 234.375
 },
 {
 "line": 30,
 "beat": "act1end",
 "word": "allow",
-"start": 234.575,
-"end": 235.025
+"start": 234.375,
+"end": 234.825
 },
 {
 "line": 30,
 "beat": "act1end",
 "word": "ask",
-"start": 235.137,
-"end": 235.525
+"start": 234.938,
+"end": 235.325
 },
 {
 "line": 30,
 "beat": "act1end",
 "word": "or",
-"start": 235.525,
-"end": 235.625
+"start": 235.325,
+"end": 235.425
 },
 {
 "line": 30,
 "beat": "act1end",
 "word": "block",
-"start": 235.625,
-"end": 235.887
+"start": 235.425,
+"end": 235.688
 },
 {
 "line": 30,
 "beat": "act1end",
 "word": "a",
-"start": 235.887,
-"end": 235.962
+"start": 235.688,
+"end": 235.762
 },
 {
 "line": 30,
 "beat": "act1end",
 "word": "tool",
-"start": 235.962,
-"end": 236.575
+"start": 235.762,
+"end": 236.375
 },
 {
 "line": 30,
 "beat": "act1end",
 "word": "but",
-"start": 236.65,
-"end": 236.787
+"start": 236.45,
+"end": 236.587
 },
 {
 "line": 30,
 "beat": "act1end",
 "word": "it",
-"start": 236.787,
-"end": 236.875
+"start": 236.587,
+"end": 236.675
 },
 {
 "line": 30,
 "beat": "act1end",
 "word": "cannot",
-"start": 236.875,
-"end": 237.225
+"start": 236.675,
+"end": 237.025
 },
 {
 "line": 30,
 "beat": "act1end",
 "word": "tell",
-"start": 237.225,
-"end": 237.475
+"start": 237.025,
+"end": 237.275
 },
 {
 "line": 30,
 "beat": "act1end",
 "word": "what",
-"start": 237.475,
-"end": 237.612
+"start": 237.275,
+"end": 237.412
 },
 {
 "line": 30,
 "beat": "act1end",
 "word": "an",
-"start": 237.612,
-"end": 237.737
+"start": 237.412,
+"end": 237.537
 },
 {
 "line": 30,
 "beat": "act1end",
 "word": "agent",
-"start": 237.737,
-"end": 238.187
+"start": 237.537,
+"end": 237.987
 },
 {
 "line": 30,
 "beat": "act1end",
 "word": "is",
-"start": 238.187,
-"end": 238.4
+"start": 237.987,
+"end": 238.2
 },
 {
 "line": 30,
 "beat": "act1end",
 "word": "for",
-"start": 238.4,
-"end": 238.775
+"start": 238.2,
+"end": 238.575
 },
 {
 "line": 30,
 "beat": "act1end",
 "word": "who",
-"start": 238.875,
-"end": 239.062
+"start": 238.675,
+"end": 238.862
 },
 {
 "line": 30,
 "beat": "act1end",
 "word": "asked",
-"start": 239.062,
-"end": 239.6
+"start": 238.862,
+"end": 239.4
 },
 {
 "line": 30,
 "beat": "act1end",
 "word": "or",
-"start": 239.7,
+"start": 239.5,
+"end": 239.65
+},
+{
+"line": 30,
+"beat": "act1end",
+"word": "what",
+"start": 239.65,
 "end": 239.85
 },
 {
 "line": 30,
 "beat": "act1end",
-"word": "what",
-"start": 239.85,
-"end": 240.05
-},
-{
-"line": 30,
-"beat": "act1end",
 "word": "data",
-"start": 240.05,
-"end": 240.35
+"start": 239.85,
+"end": 240.15
 },
 {
 "line": 30,
 "beat": "act1end",
 "word": "a",
-"start": 240.35,
-"end": 240.425
+"start": 240.15,
+"end": 240.225
 },
 {
 "line": 30,
 "beat": "act1end",
 "word": "call",
-"start": 240.425,
-"end": 240.675
+"start": 240.225,
+"end": 240.475
 },
 {
 "line": 30,
 "beat": "act1end",
 "word": "carries",
-"start": 240.675,
-"end": 241.4
+"start": 240.475,
+"end": 241.2
 },
 {
 "line": 31,
 "beat": "plug",
 "word": "This",
-"start": 243.375,
-"end": 243.575
+"start": 243.175,
+"end": 243.375
 },
 {
 "line": 31,
 "beat": "plug",
 "word": "is",
-"start": 243.575,
-"end": 243.725
+"start": 243.375,
+"end": 243.525
 },
 {
 "line": 31,
 "beat": "plug",
 "word": "where",
-"start": 243.725,
-"end": 243.937
+"start": 243.525,
+"end": 243.737
 },
 {
 "line": 31,
 "beat": "plug",
 "word": "Sentry",
-"start": 243.937,
-"end": 244.325
+"start": 243.737,
+"end": 244.125
 },
 {
 "line": 31,
 "beat": "plug",
 "word": "comes",
-"start": 244.325,
-"end": 244.65
+"start": 244.125,
+"end": 244.45
 },
 {
 "line": 31,
 "beat": "plug",
 "word": "in",
-"start": 244.65,
-"end": 245.15
+"start": 244.45,
+"end": 244.95
 },
 {
 "line": 32,
 "beat": "plug",
 "word": "We",
-"start": 245.95,
-"end": 246.075
+"start": 245.75,
+"end": 245.875
 },
 {
 "line": 32,
 "beat": "plug",
 "word": "keep",
-"start": 246.075,
-"end": 246.337
+"start": 245.875,
+"end": 246.137
 },
 {
 "line": 32,
 "beat": "plug",
 "word": "Dam's",
-"start": 246.337,
-"end": 246.762
+"start": 246.137,
+"end": 246.562
 },
 {
 "line": 32,
 "beat": "plug",
 "word": "tool",
-"start": 246.762,
-"end": 247.05
+"start": 246.562,
+"end": 246.85
 },
 {
 "line": 32,
 "beat": "plug",
 "word": "access",
-"start": 247.05,
-"end": 247.875
+"start": 246.85,
+"end": 247.675
 },
 {
 "line": 32,
 "beat": "plug",
 "word": "its",
-"start": 247.987,
-"end": 248.188
+"start": 247.787,
+"end": 247.988
 },
 {
 "line": 32,
 "beat": "plug",
 "word": "screens",
-"start": 248.188,
-"end": 248.775
+"start": 247.988,
+"end": 248.575
 },
 {
 "line": 32,
 "beat": "plug",
 "word": "and",
-"start": 248.775,
-"end": 248.887
+"start": 248.575,
+"end": 248.688
 },
 {
 "line": 32,
 "beat": "plug",
 "word": "its",
-"start": 248.887,
-"end": 248.987
+"start": 248.688,
+"end": 248.787
 },
 {
 "line": 32,
 "beat": "plug",
 "word": "approvals",
-"start": 248.987,
+"start": 248.787,
+"end": 249.575
+},
+{
+"line": 32,
+"beat": "plug",
+"word": "and",
+"start": 249.65,
 "end": 249.775
 },
 {
 "line": 32,
 "beat": "plug",
-"word": "and",
-"start": 249.85,
-"end": 249.975
-},
-{
-"line": 32,
-"beat": "plug",
 "word": "move",
-"start": 249.975,
-"end": 250.188
+"start": 249.775,
+"end": 249.988
 },
 {
 "line": 32,
 "beat": "plug",
 "word": "its",
-"start": 250.188,
-"end": 250.375
+"start": 249.988,
+"end": 250.175
 },
 {
 "line": 32,
 "beat": "plug",
 "word": "decision",
-"start": 250.375,
-"end": 250.9
+"start": 250.175,
+"end": 250.7
 },
 {
 "line": 32,
 "beat": "plug",
 "word": "to",
-"start": 250.9,
-"end": 251.037
+"start": 250.7,
+"end": 250.838
 },
 {
 "line": 32,
 "beat": "plug",
 "word": "O-P-A",
-"start": 251.037,
-"end": 251.95
+"start": 250.838,
+"end": 251.75
 },
 {
 "line": 32,
 "beat": "plug",
 "word": "in",
-"start": 252.05,
-"end": 252.137
+"start": 251.85,
+"end": 251.938
 },
 {
 "line": 32,
 "beat": "plug",
 "word": "a",
-"start": 252.137,
-"end": 252.25
+"start": 251.938,
+"end": 252.05
 },
 {
 "line": 32,
 "beat": "plug",
 "word": "sidecar",
-"start": 252.25,
-"end": 252.875
+"start": 252.05,
+"end": 252.675
 },
 {
 "line": 32,
 "beat": "plug",
 "word": "of",
-"start": 252.875,
-"end": 252.962
+"start": 252.675,
+"end": 252.762
 },
 {
 "line": 32,
 "beat": "plug",
 "word": "the",
-"start": 252.962,
-"end": 253.05
+"start": 252.762,
+"end": 252.85
 },
 {
 "line": 32,
 "beat": "plug",
 "word": "api-server",
-"start": 253.05,
-"end": 254.4
+"start": 252.85,
+"end": 254.2
 },
 {
 "line": 32,
 "beat": "plug",
 "word": "The",
-"start": 254.587,
-"end": 254.737
+"start": 254.387,
+"end": 254.537
 },
 {
 "line": 32,
 "beat": "plug",
 "word": "rules",
-"start": 254.737,
-"end": 255.075
+"start": 254.537,
+"end": 254.875
 },
 {
 "line": 32,
 "beat": "plug",
 "word": "are",
-"start": 255.075,
-"end": 255.2
+"start": 254.875,
+"end": 255.0
 },
 {
 "line": 32,
 "beat": "plug",
 "word": "data",
-"start": 255.2,
-"end": 255.575
+"start": 255.0,
+"end": 255.375
 },
 {
 "line": 32,
 "beat": "plug",
 "word": "in",
-"start": 255.575,
-"end": 255.725
+"start": 255.375,
+"end": 255.525
 },
 {
 "line": 32,
 "beat": "plug",
 "word": "Dam's",
-"start": 255.725,
-"end": 256.125
+"start": 255.525,
+"end": 255.925
 },
 {
 "line": 32,
 "beat": "plug",
 "word": "database",
-"start": 256.125,
-"end": 256.975
+"start": 255.925,
+"end": 256.775
 },
 {
 "line": 32,
 "beat": "plug",
 "word": "and",
-"start": 257.075,
-"end": 257.212
+"start": 256.875,
+"end": 257.012
 },
 {
 "line": 32,
 "beat": "plug",
 "word": "one",
-"start": 257.212,
-"end": 257.55
+"start": 257.012,
+"end": 257.35
 },
 {
 "line": 32,
 "beat": "plug",
 "word": "fixed",
-"start": 257.55,
-"end": 257.875
+"start": 257.35,
+"end": 257.675
 },
 {
 "line": 32,
 "beat": "plug",
 "word": "policy",
-"start": 257.875,
-"end": 258.425
+"start": 257.675,
+"end": 258.225
 },
 {
 "line": 32,
 "beat": "plug",
 "word": "decides",
-"start": 258.425,
-"end": 258.912
+"start": 258.225,
+"end": 258.712
 },
 {
 "line": 32,
 "beat": "plug",
 "word": "every",
-"start": 258.912,
-"end": 259.25
+"start": 258.712,
+"end": 259.05
 },
 {
 "line": 32,
 "beat": "plug",
 "word": "call",
-"start": 259.25,
-"end": 259.55
+"start": 259.05,
+"end": 259.35
 },
 {
 "line": 32,
 "beat": "plug",
 "word": "from",
-"start": 259.55,
-"end": 259.712
+"start": 259.35,
+"end": 259.512
 },
 {
 "line": 32,
 "beat": "plug",
 "word": "them",
-"start": 259.712,
-"end": 260.2
+"start": 259.512,
+"end": 260.0
 },
 {
 "line": 33,
 "beat": "plug",
 "word": "Sentry",
-"start": 261.05,
-"end": 261.45
+"start": 260.85,
+"end": 261.25
 },
 {
 "line": 33,
 "beat": "plug",
 "word": "fills",
-"start": 261.45,
-"end": 261.8
+"start": 261.25,
+"end": 261.6
 },
 {
 "line": 33,
 "beat": "plug",
 "word": "those",
-"start": 261.8,
-"end": 262.05
+"start": 261.6,
+"end": 261.85
 },
 {
 "line": 33,
 "beat": "plug",
 "word": "rules",
-"start": 262.05,
-"end": 262.375
+"start": 261.85,
+"end": 262.175
 },
 {
 "line": 33,
 "beat": "plug",
 "word": "in",
-"start": 262.375,
-"end": 262.825
+"start": 262.175,
+"end": 262.625
 },
 {
 "line": 33,
 "beat": "plug",
 "word": "from",
-"start": 262.925,
-"end": 263.137
+"start": 262.725,
+"end": 262.938
 },
 {
 "line": 33,
 "beat": "plug",
 "word": "each",
-"start": 263.137,
-"end": 263.462
+"start": 262.938,
+"end": 263.262
 },
 {
 "line": 33,
 "beat": "plug",
 "word": "agent's",
-"start": 263.462,
-"end": 263.925
+"start": 263.262,
+"end": 263.725
 },
 {
 "line": 33,
 "beat": "plug",
 "word": "description",
-"start": 263.925,
-"end": 264.637
+"start": 263.725,
+"end": 264.438
 },
 {
 "line": 33,
 "beat": "plug",
 "word": "and",
-"start": 264.637,
-"end": 264.775
+"start": 264.438,
+"end": 264.575
 },
 {
 "line": 33,
 "beat": "plug",
 "word": "from",
-"start": 264.775,
-"end": 264.913
+"start": 264.575,
+"end": 264.713
 },
 {
 "line": 33,
 "beat": "plug",
 "word": "the",
-"start": 264.913,
-"end": 265.0
+"start": 264.713,
+"end": 264.8
 },
 {
 "line": 33,
 "beat": "plug",
 "word": "company's",
-"start": 265.0,
-"end": 265.475
+"start": 264.8,
+"end": 265.275
 },
 {
 "line": 33,
 "beat": "plug",
 "word": "policy",
-"start": 265.475,
-"end": 266.25
+"start": 265.275,
+"end": 266.05
 },
 {
 "line": 33,
 "beat": "plug",
 "word": "and",
-"start": 266.375,
-"end": 266.512
+"start": 266.175,
+"end": 266.312
 },
 {
 "line": 33,
 "beat": "plug",
 "word": "checks",
-"start": 266.512,
-"end": 266.825
+"start": 266.312,
+"end": 266.625
 },
 {
 "line": 33,
 "beat": "plug",
 "word": "the",
-"start": 266.825,
-"end": 266.95
+"start": 266.625,
+"end": 266.75
 },
 {
 "line": 33,
 "beat": "plug",
 "word": "data",
-"start": 266.95,
-"end": 267.288
+"start": 266.75,
+"end": 267.088
 },
 {
 "line": 33,
 "beat": "plug",
 "word": "each",
-"start": 267.288,
-"end": 267.525
+"start": 267.088,
+"end": 267.325
 },
 {
 "line": 33,
 "beat": "plug",
 "word": "call",
-"start": 267.525,
-"end": 267.775
+"start": 267.325,
+"end": 267.575
 },
 {
 "line": 33,
 "beat": "plug",
 "word": "carries",
-"start": 267.775,
-"end": 268.525
+"start": 267.575,
+"end": 268.325
 },
 {
 "line": 34,
 "beat": "plug",
 "word": "We",
-"start": 269.325,
-"end": 269.462
+"start": 269.125,
+"end": 269.262
 },
 {
 "line": 34,
 "beat": "plug",
 "word": "first",
-"start": 269.462,
-"end": 269.75
+"start": 269.262,
+"end": 269.55
 },
 {
 "line": 34,
 "beat": "plug",
 "word": "turn",
-"start": 269.75,
-"end": 270.012
+"start": 269.55,
+"end": 269.812
 },
 {
 "line": 34,
 "beat": "plug",
 "word": "Sentry",
-"start": 270.012,
-"end": 270.425
+"start": 269.812,
+"end": 270.225
 },
 {
 "line": 34,
 "beat": "plug",
 "word": "on",
-"start": 270.425,
-"end": 270.587
+"start": 270.225,
+"end": 270.387
 },
 {
 "line": 34,
 "beat": "plug",
 "word": "without",
-"start": 270.587,
-"end": 270.925
+"start": 270.387,
+"end": 270.725
 },
 {
 "line": 34,
 "beat": "plug",
 "word": "any",
-"start": 270.925,
-"end": 271.15
+"start": 270.725,
+"end": 270.95
 },
 {
 "line": 34,
 "beat": "plug",
 "word": "company",
-"start": 271.15,
-"end": 271.5
+"start": 270.95,
+"end": 271.3
 },
 {
 "line": 34,
 "beat": "plug",
 "word": "policy",
-"start": 271.5,
-"end": 271.912
+"start": 271.3,
+"end": 271.712
 },
 {
 "line": 34,
 "beat": "plug",
 "word": "in",
-"start": 271.912,
-"end": 272.0
+"start": 271.712,
+"end": 271.8
 },
 {
 "line": 34,
 "beat": "plug",
 "word": "place",
-"start": 272.0,
-"end": 272.65
+"start": 271.8,
+"end": 272.45
 },
 {
 "line": 34,
 "beat": "plug",
 "word": "and",
-"start": 272.75,
-"end": 272.912
+"start": 272.55,
+"end": 272.712
 },
 {
 "line": 34,
 "beat": "plug",
 "word": "see",
-"start": 272.912,
-"end": 273.113
+"start": 272.712,
+"end": 272.913
 },
 {
 "line": 34,
 "beat": "plug",
 "word": "the",
-"start": 273.113,
-"end": 273.25
+"start": 272.913,
+"end": 273.05
 },
 {
 "line": 34,
 "beat": "plug",
 "word": "effect",
-"start": 273.25,
-"end": 274.0
+"start": 273.05,
+"end": 273.8
 },
 {
 "line": 35,
 "beat": "plug",
 "word": "Alice",
-"start": 274.85,
-"end": 275.175
+"start": 274.65,
+"end": 274.975
 },
 {
 "line": 35,
 "beat": "plug",
 "word": "turns",
-"start": 275.175,
-"end": 275.45
+"start": 274.975,
+"end": 275.25
 },
 {
 "line": 35,
 "beat": "plug",
 "word": "Sentry",
-"start": 275.45,
-"end": 275.775
+"start": 275.25,
+"end": 275.575
 },
 {
 "line": 35,
 "beat": "plug",
 "word": "on",
-"start": 275.775,
-"end": 276.0
+"start": 275.575,
+"end": 275.8
 },
 {
 "line": 35,
 "beat": "plug",
 "word": "for",
-"start": 276.0,
-"end": 276.125
+"start": 275.8,
+"end": 275.925
 },
 {
 "line": 35,
 "beat": "plug",
 "word": "both",
-"start": 276.125,
-"end": 276.425
+"start": 275.925,
+"end": 276.225
 },
 {
 "line": 35,
 "beat": "plug",
 "word": "agents",
-"start": 276.425,
-"end": 276.975
+"start": 276.225,
+"end": 276.775
 },
 {
 "line": 35,
 "beat": "plug",
 "word": "in",
-"start": 277.075,
-"end": 277.225
+"start": 276.875,
+"end": 277.025
 },
 {
 "line": 35,
 "beat": "plug",
 "word": "each",
-"start": 277.225,
-"end": 277.488
+"start": 277.025,
+"end": 277.288
 },
 {
 "line": 35,
 "beat": "plug",
 "word": "agent's",
-"start": 277.488,
-"end": 277.875
+"start": 277.288,
+"end": 277.675
 },
 {
 "line": 35,
 "beat": "plug",
 "word": "settings",
-"start": 277.875,
-"end": 278.625
+"start": 277.675,
+"end": 278.425
 },
 {
 "line": 35,
 "beat": "plug",
 "word": "Nothing",
-"start": 278.775,
-"end": 279.2
+"start": 278.575,
+"end": 279.0
 },
 {
 "line": 35,
 "beat": "plug",
 "word": "restarts",
-"start": 279.2,
-"end": 280.05
+"start": 279.0,
+"end": 279.85
 },
 {
 "line": 36,
 "beat": "onboard",
 "word": "Sentry",
-"start": 281.175,
-"end": 281.55
+"start": 280.975,
+"end": 281.35
 },
 {
 "line": 36,
 "beat": "onboard",
 "word": "reads",
-"start": 281.55,
-"end": 281.888
+"start": 281.35,
+"end": 281.688
 },
 {
 "line": 36,
 "beat": "onboard",
 "word": "each",
-"start": 281.888,
-"end": 282.213
+"start": 281.688,
+"end": 282.013
 },
 {
 "line": 36,
 "beat": "onboard",
 "word": "agent's",
-"start": 282.213,
-"end": 282.65
+"start": 282.013,
+"end": 282.45
 },
 {
 "line": 36,
 "beat": "onboard",
 "word": "description",
-"start": 282.65,
-"end": 283.475
+"start": 282.45,
+"end": 283.275
 },
 {
 "line": 36,
 "beat": "onboard",
 "word": "and",
-"start": 283.475,
-"end": 283.613
+"start": 283.275,
+"end": 283.413
 },
 {
 "line": 36,
 "beat": "onboard",
 "word": "decides",
-"start": 283.613,
-"end": 284.038
+"start": 283.413,
+"end": 283.838
 },
 {
 "line": 36,
 "beat": "onboard",
 "word": "its",
-"start": 284.038,
-"end": 284.15
+"start": 283.838,
+"end": 283.95
 },
 {
 "line": 36,
 "beat": "onboard",
 "word": "operations",
-"start": 284.15,
-"end": 285.2
+"start": 283.95,
+"end": 285.0
 },
 {
 "line": 36,
 "beat": "onboard",
 "word": "down",
-"start": 285.325,
-"end": 285.6
+"start": 285.125,
+"end": 285.4
 },
 {
 "line": 36,
 "beat": "onboard",
 "word": "to",
-"start": 285.6,
-"end": 285.7
+"start": 285.4,
+"end": 285.5
 },
 {
 "line": 36,
 "beat": "onboard",
 "word": "what",
-"start": 285.7,
-"end": 285.838
+"start": 285.5,
+"end": 285.638
 },
 {
 "line": 36,
 "beat": "onboard",
 "word": "a",
-"start": 285.838,
-"end": 285.938
+"start": 285.638,
+"end": 285.738
 },
 {
 "line": 36,
 "beat": "onboard",
 "word": "single",
-"start": 285.938,
-"end": 286.325
+"start": 285.738,
+"end": 286.125
 },
 {
 "line": 36,
 "beat": "onboard",
 "word": "tool",
-"start": 286.325,
-"end": 286.6
+"start": 286.125,
+"end": 286.4
 },
 {
 "line": 36,
 "beat": "onboard",
 "word": "does",
-"start": 286.6,
-"end": 287.2
+"start": 286.4,
+"end": 287.0
 },
 {
 "line": 37,
 "beat": "onboard",
 "word": "The",
-"start": 288.0,
-"end": 288.1
+"start": 287.8,
+"end": 287.9
 },
 {
 "line": 37,
 "beat": "onboard",
 "word": "workbench",
-"start": 288.1,
-"end": 288.65
+"start": 287.9,
+"end": 288.45
 },
 {
 "line": 37,
 "beat": "onboard",
 "word": "may",
-"start": 288.65,
-"end": 288.838
+"start": 288.45,
+"end": 288.638
 },
 {
 "line": 37,
 "beat": "onboard",
 "word": "comment",
-"start": 288.838,
-"end": 289.325
+"start": 288.638,
+"end": 289.125
 },
 {
 "line": 37,
 "beat": "onboard",
 "word": "and",
-"start": 289.325,
-"end": 289.45
+"start": 289.125,
+"end": 289.25
 },
 {
 "line": 37,
 "beat": "onboard",
 "word": "relabel",
-"start": 289.45,
-"end": 290.025
+"start": 289.25,
+"end": 289.825
 },
 {
 "line": 37,
 "beat": "onboard",
 "word": "but",
-"start": 290.1,
-"end": 290.25
+"start": 289.9,
+"end": 290.05
 },
 {
 "line": 37,
 "beat": "onboard",
 "word": "not",
-"start": 290.25,
-"end": 290.475
+"start": 290.05,
+"end": 290.275
 },
 {
 "line": 37,
 "beat": "onboard",
 "word": "close",
-"start": 290.475,
-"end": 291.25
+"start": 290.275,
+"end": 291.05
 },
 {
 "line": 37,
 "beat": "onboard",
 "word": "Q-A",
-"start": 291.413,
-"end": 291.738
+"start": 291.213,
+"end": 291.538
 },
 {
 "line": 37,
 "beat": "onboard",
 "word": "sign-off",
-"start": 291.738,
-"end": 292.25
+"start": 291.538,
+"end": 292.05
 },
 {
 "line": 37,
 "beat": "onboard",
 "word": "may",
-"start": 292.25,
-"end": 292.438
+"start": 292.05,
+"end": 292.238
 },
 {
 "line": 37,
 "beat": "onboard",
 "word": "comment",
-"start": 292.438,
-"end": 292.875
+"start": 292.238,
+"end": 292.675
 },
 {
 "line": 37,
 "beat": "onboard",
 "word": "and",
-"start": 292.875,
-"end": 293.0
+"start": 292.675,
+"end": 292.8
 },
 {
 "line": 37,
 "beat": "onboard",
 "word": "close",
-"start": 293.0,
-"end": 293.525
+"start": 292.8,
+"end": 293.325
 },
 {
 "line": 37,
 "beat": "onboard",
 "word": "but",
-"start": 293.6,
-"end": 293.75
+"start": 293.4,
+"end": 293.55
 },
 {
 "line": 37,
 "beat": "onboard",
 "word": "not",
-"start": 293.75,
-"end": 293.975
+"start": 293.55,
+"end": 293.775
 },
 {
 "line": 37,
 "beat": "onboard",
 "word": "relabel",
-"start": 293.975,
-"end": 294.775
+"start": 293.775,
+"end": 294.575
 },
 {
 "line": 38,
 "beat": "onboard",
 "word": "Sentry",
-"start": 295.625,
-"end": 296.025
+"start": 295.425,
+"end": 295.825
 },
 {
 "line": 38,
 "beat": "onboard",
 "word": "writes",
-"start": 296.025,
-"end": 296.325
+"start": 295.825,
+"end": 296.125
 },
 {
 "line": 38,
 "beat": "onboard",
 "word": "these",
-"start": 296.325,
-"end": 296.55
+"start": 296.125,
+"end": 296.35
 },
 {
 "line": 38,
 "beat": "onboard",
 "word": "decisions",
-"start": 296.55,
-"end": 297.125
+"start": 296.35,
+"end": 296.925
 },
 {
 "line": 38,
 "beat": "onboard",
 "word": "as",
-"start": 297.125,
-"end": 297.288
+"start": 296.925,
+"end": 297.088
 },
 {
 "line": 38,
 "beat": "onboard",
 "word": "rules",
-"start": 297.288,
-"end": 298.0
+"start": 297.088,
+"end": 297.8
 },
 {
 "line": 38,
 "beat": "onboard",
 "word": "as",
-"start": 298.113,
-"end": 298.3
+"start": 297.913,
+"end": 298.1
 },
 {
 "line": 38,
 "beat": "onboard",
 "word": "data",
-"start": 298.3,
-"end": 298.625
+"start": 298.1,
+"end": 298.425
 },
 {
 "line": 38,
 "beat": "onboard",
 "word": "in",
-"start": 298.625,
-"end": 298.775
+"start": 298.425,
+"end": 298.575
 },
 {
 "line": 38,
 "beat": "onboard",
 "word": "Dam's",
-"start": 298.775,
-"end": 299.15
+"start": 298.575,
+"end": 298.95
 },
 {
 "line": 38,
 "beat": "onboard",
 "word": "database",
-"start": 299.15,
-"end": 300.125
+"start": 298.95,
+"end": 299.925
 },
 {
 "line": 38,
 "beat": "onboard",
 "word": "and",
-"start": 300.225,
-"end": 300.338
+"start": 300.025,
+"end": 300.138
 },
 {
 "line": 38,
 "beat": "onboard",
 "word": "the",
-"start": 300.338,
-"end": 300.438
+"start": 300.138,
+"end": 300.238
 },
 {
 "line": 38,
 "beat": "onboard",
 "word": "one",
-"start": 300.438,
-"end": 300.788
+"start": 300.238,
+"end": 300.588
 },
 {
 "line": 38,
 "beat": "onboard",
 "word": "fixed",
-"start": 300.788,
-"end": 301.1
+"start": 300.588,
+"end": 300.9
 },
 {
 "line": 38,
 "beat": "onboard",
 "word": "policy",
-"start": 301.1,
-"end": 301.575
+"start": 300.9,
+"end": 301.375
 },
 {
 "line": 38,
 "beat": "onboard",
 "word": "in",
-"start": 301.575,
-"end": 301.7
+"start": 301.375,
+"end": 301.5
 },
 {
 "line": 38,
 "beat": "onboard",
 "word": "O-P-A",
-"start": 301.7,
-"end": 302.588
+"start": 301.5,
+"end": 302.388
 },
 {
 "line": 38,
 "beat": "onboard",
 "word": "turns",
-"start": 302.588,
-"end": 303.013
+"start": 302.388,
+"end": 302.813
 },
 {
 "line": 38,
 "beat": "onboard",
 "word": "each",
-"start": 303.013,
-"end": 303.313
+"start": 302.813,
+"end": 303.113
 },
 {
 "line": 38,
 "beat": "onboard",
 "word": "rule's",
-"start": 303.313,
-"end": 303.738
+"start": 303.113,
+"end": 303.538
 },
 {
 "line": 38,
 "beat": "onboard",
 "word": "mode",
-"start": 303.738,
-"end": 304.013
+"start": 303.538,
+"end": 303.813
 },
 {
 "line": 38,
 "beat": "onboard",
 "word": "into",
-"start": 304.013,
-"end": 304.25
+"start": 303.813,
+"end": 304.05
 },
 {
 "line": 38,
 "beat": "onboard",
 "word": "a",
-"start": 304.25,
-"end": 304.325
+"start": 304.05,
+"end": 304.125
 },
 {
 "line": 38,
 "beat": "onboard",
 "word": "verdict",
-"start": 304.325,
-"end": 305.075
+"start": 304.125,
+"end": 304.875
 },
 {
 "line": 39,
 "beat": "rules-w",
 "word": "On",
-"start": 307.175,
-"end": 307.288
+"start": 306.975,
+"end": 307.088
 },
 {
 "line": 39,
 "beat": "rules-w",
 "word": "the",
-"start": 307.288,
-"end": 307.375
+"start": 307.088,
+"end": 307.175
 },
 {
 "line": 39,
 "beat": "rules-w",
 "word": "workbench's",
-"start": 307.375,
-"end": 307.988
+"start": 307.175,
+"end": 307.788
 },
 {
 "line": 39,
 "beat": "rules-w",
 "word": "tool",
-"start": 307.988,
-"end": 308.275
+"start": 307.788,
+"end": 308.075
 },
 {
 "line": 39,
 "beat": "rules-w",
 "word": "access",
-"start": 308.275,
-"end": 308.975
+"start": 308.075,
+"end": 308.775
 },
 {
 "line": 39,
 "beat": "rules-w",
 "word": "its",
-"start": 309.075,
-"end": 309.25
+"start": 308.875,
+"end": 309.05
 },
 {
 "line": 39,
 "beat": "rules-w",
 "word": "description",
-"start": 309.25,
-"end": 309.875
+"start": 309.05,
+"end": 309.675
 },
 {
 "line": 39,
 "beat": "rules-w",
 "word": "is",
-"start": 309.875,
-"end": 310.0
+"start": 309.675,
+"end": 309.8
 },
 {
 "line": 39,
 "beat": "rules-w",
 "word": "at",
-"start": 310.0,
-"end": 310.088
+"start": 309.8,
+"end": 309.888
 },
 {
 "line": 39,
 "beat": "rules-w",
 "word": "the",
-"start": 310.088,
-"end": 310.188
+"start": 309.888,
+"end": 309.988
 },
 {
 "line": 39,
 "beat": "rules-w",
 "word": "top",
-"start": 310.188,
-"end": 310.75
+"start": 309.988,
+"end": 310.55
 },
 {
 "line": 39,
 "beat": "rules-w",
 "word": "for",
-"start": 310.85,
-"end": 311.0
+"start": 310.65,
+"end": 310.8
 },
 {
 "line": 39,
 "beat": "rules-w",
 "word": "reference",
-"start": 311.0,
-"end": 311.675
+"start": 310.8,
+"end": 311.475
 },
 {
 "line": 39,
 "beat": "rules-w",
 "word": "and",
-"start": 311.75,
-"end": 311.913
+"start": 311.55,
+"end": 311.713
 },
 {
 "line": 39,
 "beat": "rules-w",
 "word": "each",
-"start": 311.913,
-"end": 312.213
+"start": 311.713,
+"end": 312.013
 },
 {
 "line": 39,
 "beat": "rules-w",
 "word": "tool",
-"start": 312.213,
-"end": 312.5
+"start": 312.013,
+"end": 312.3
 },
 {
 "line": 39,
 "beat": "rules-w",
 "word": "now",
-"start": 312.5,
-"end": 312.75
+"start": 312.3,
+"end": 312.55
 },
 {
 "line": 39,
 "beat": "rules-w",
 "word": "has",
-"start": 312.75,
-"end": 312.913
+"start": 312.55,
+"end": 312.713
 },
 {
 "line": 39,
 "beat": "rules-w",
 "word": "its",
-"start": 312.913,
-"end": 313.1
+"start": 312.713,
+"end": 312.9
 },
 {
 "line": 39,
 "beat": "rules-w",
 "word": "own",
-"start": 313.1,
-"end": 313.35
+"start": 312.9,
+"end": 313.15
 },
 {
 "line": 39,
 "beat": "rules-w",
 "word": "rule",
-"start": 313.35,
-"end": 313.6
+"start": 313.15,
+"end": 313.4
 },
 {
 "line": 39,
 "beat": "rules-w",
 "word": "from",
-"start": 313.6,
-"end": 313.775
+"start": 313.4,
+"end": 313.575
 },
 {
 "line": 39,
 "beat": "rules-w",
 "word": "it",
-"start": 313.775,
-"end": 314.375
+"start": 313.575,
+"end": 314.175
 },
 {
 "line": 39,
 "beat": "rules-w",
 "word": "The",
-"start": 314.538,
-"end": 314.7
+"start": 314.338,
+"end": 314.5
 },
 {
 "line": 39,
 "beat": "rules-w",
 "word": "issue",
-"start": 314.7,
-"end": 315.025
+"start": 314.5,
+"end": 314.825
 },
 {
 "line": 39,
 "beat": "rules-w",
 "word": "write",
-"start": 315.025,
-"end": 315.313
+"start": 314.825,
+"end": 315.113
 },
 {
 "line": 39,
 "beat": "rules-w",
 "word": "tool",
-"start": 315.313,
-"end": 315.688
+"start": 315.113,
+"end": 315.488
 },
 {
 "line": 39,
 "beat": "rules-w",
 "word": "opens",
-"start": 315.688,
-"end": 316.138
+"start": 315.488,
+"end": 315.938
 },
 {
 "line": 39,
 "beat": "rules-w",
 "word": "into",
-"start": 316.138,
-"end": 316.363
+"start": 315.938,
+"end": 316.163
 },
 {
 "line": 39,
 "beat": "rules-w",
 "word": "its",
-"start": 316.363,
-"end": 316.475
+"start": 316.163,
+"end": 316.275
 },
 {
 "line": 39,
 "beat": "rules-w",
 "word": "operations",
-"start": 316.475,
-"end": 317.525
+"start": 316.275,
+"end": 317.325
 },
 {
 "line": 39,
 "beat": "rules-w",
 "word": "close",
-"start": 317.663,
-"end": 318.05
+"start": 317.463,
+"end": 317.85
 },
 {
 "line": 39,
 "beat": "rules-w",
 "word": "is",
-"start": 318.05,
-"end": 318.213
+"start": 317.85,
+"end": 318.013
 },
 {
 "line": 39,
 "beat": "rules-w",
 "word": "blocked",
-"start": 318.213,
-"end": 318.775
+"start": 318.013,
+"end": 318.575
 },
 {
 "line": 39,
 "beat": "rules-w",
 "word": "because",
-"start": 318.85,
-"end": 319.1
+"start": 318.65,
+"end": 318.9
 },
 {
 "line": 39,
 "beat": "rules-w",
 "word": "it",
-"start": 319.1,
-"end": 319.2
+"start": 318.9,
+"end": 319.0
 },
 {
 "line": 39,
 "beat": "rules-w",
 "word": "never",
-"start": 319.2,
-"end": 319.5
+"start": 319.0,
+"end": 319.3
 },
 {
 "line": 39,
 "beat": "rules-w",
 "word": "closes",
-"start": 319.5,
-"end": 319.925
+"start": 319.3,
+"end": 319.725
 },
 {
 "line": 39,
 "beat": "rules-w",
 "word": "issues",
-"start": 319.925,
-"end": 320.725
+"start": 319.725,
+"end": 320.525
 },
 {
 "line": 40,
 "beat": "rules-w",
 "word": "Labels",
-"start": 321.95,
-"end": 322.325
+"start": 321.75,
+"end": 322.125
 },
 {
 "line": 40,
 "beat": "rules-w",
 "word": "are",
-"start": 322.325,
-"end": 322.45
+"start": 322.125,
+"end": 322.25
 },
 {
 "line": 40,
 "beat": "rules-w",
 "word": "allowed",
-"start": 322.45,
-"end": 322.9
+"start": 322.25,
+"end": 322.7
 },
 {
 "line": 40,
 "beat": "rules-w",
 "word": "for",
-"start": 322.95,
-"end": 323.063
+"start": 322.75,
+"end": 322.863
 },
 {
 "line": 40,
 "beat": "rules-w",
 "word": "the",
-"start": 323.063,
-"end": 323.15
+"start": 322.863,
+"end": 322.95
 },
 {
 "line": 40,
 "beat": "rules-w",
 "word": "hand-over",
-"start": 323.15,
-"end": 324.125
+"start": 322.95,
+"end": 323.925
 },
 {
 "line": 40,
 "beat": "rules-w",
 "word": "Alice",
-"start": 324.313,
-"end": 324.65
+"start": 324.113,
+"end": 324.45
 },
 {
 "line": 40,
 "beat": "rules-w",
 "word": "can",
-"start": 324.65,
-"end": 324.8
+"start": 324.45,
+"end": 324.6
 },
 {
 "line": 40,
 "beat": "rules-w",
 "word": "change",
-"start": 324.8,
+"start": 324.6,
+"end": 324.925
+},
+{
+"line": 40,
+"beat": "rules-w",
+"word": "any",
+"start": 324.925,
 "end": 325.125
 },
 {
 "line": 40,
 "beat": "rules-w",
-"word": "any",
-"start": 325.125,
-"end": 325.325
-},
-{
-"line": 40,
-"beat": "rules-w",
 "word": "rule",
-"start": 325.325,
-"end": 325.8
+"start": 325.125,
+"end": 325.6
 },
 {
 "line": 40,
 "beat": "rules-w",
 "word": "and",
-"start": 325.875,
-"end": 325.988
+"start": 325.675,
+"end": 325.788
 },
 {
 "line": 40,
 "beat": "rules-w",
 "word": "a",
-"start": 325.988,
-"end": 326.088
+"start": 325.788,
+"end": 325.888
 },
 {
 "line": 40,
 "beat": "rules-w",
 "word": "rule",
-"start": 326.088,
-"end": 326.4
+"start": 325.888,
+"end": 326.2
 },
 {
 "line": 40,
 "beat": "rules-w",
 "word": "she",
-"start": 326.4,
-"end": 326.55
+"start": 326.2,
+"end": 326.35
 },
 {
 "line": 40,
 "beat": "rules-w",
 "word": "sets",
-"start": 326.55,
-"end": 326.788
+"start": 326.35,
+"end": 326.588
 },
 {
 "line": 40,
 "beat": "rules-w",
 "word": "stays",
-"start": 326.788,
-"end": 327.15
+"start": 326.588,
+"end": 326.95
 },
 {
 "line": 40,
 "beat": "rules-w",
 "word": "hers",
-"start": 327.15,
-"end": 327.825
+"start": 326.95,
+"end": 327.625
 },
 {
 "line": 41,
 "beat": "defaults",
 "word": "Every",
-"start": 329.95,
-"end": 330.238
+"start": 329.75,
+"end": 330.038
 },
 {
 "line": 41,
 "beat": "defaults",
 "word": "tool",
-"start": 330.238,
-"end": 330.513
+"start": 330.038,
+"end": 330.313
 },
 {
 "line": 41,
 "beat": "defaults",
 "word": "the",
-"start": 330.513,
-"end": 330.6
+"start": 330.313,
+"end": 330.4
 },
 {
 "line": 41,
 "beat": "defaults",
 "word": "description",
-"start": 330.6,
-"end": 331.175
+"start": 330.4,
+"end": 330.975
 },
 {
 "line": 41,
 "beat": "defaults",
 "word": "doesn't",
-"start": 331.175,
-"end": 331.45
+"start": 330.975,
+"end": 331.25
 },
 {
 "line": 41,
 "beat": "defaults",
 "word": "name",
-"start": 331.45,
-"end": 331.763
+"start": 331.25,
+"end": 331.563
 },
 {
 "line": 41,
 "beat": "defaults",
 "word": "follows",
-"start": 331.763,
-"end": 332.15
+"start": 331.563,
+"end": 331.95
 },
 {
 "line": 41,
 "beat": "defaults",
 "word": "the",
-"start": 332.15,
-"end": 332.25
+"start": 331.95,
+"end": 332.05
 },
 {
 "line": 41,
 "beat": "defaults",
 "word": "default",
-"start": 332.25,
-"end": 332.675
+"start": 332.05,
+"end": 332.475
 },
 {
 "line": 41,
 "beat": "defaults",
 "word": "for",
-"start": 332.675,
-"end": 332.788
+"start": 332.475,
+"end": 332.588
 },
 {
 "line": 41,
 "beat": "defaults",
 "word": "its",
-"start": 332.788,
-"end": 332.975
+"start": 332.588,
+"end": 332.775
 },
 {
 "line": 41,
 "beat": "defaults",
 "word": "group",
-"start": 332.975,
-"end": 333.525
+"start": 332.775,
+"end": 333.325
 },
 {
 "line": 41,
 "beat": "defaults",
 "word": "and",
-"start": 333.625,
-"end": 333.763
+"start": 333.425,
+"end": 333.563
 },
 {
 "line": 41,
 "beat": "defaults",
 "word": "Alice",
-"start": 333.763,
-"end": 334.113
+"start": 333.563,
+"end": 333.913
 },
 {
 "line": 41,
 "beat": "defaults",
 "word": "had",
-"start": 334.113,
-"end": 334.275
+"start": 333.913,
+"end": 334.075
 },
 {
 "line": 41,
 "beat": "defaults",
 "word": "left",
-"start": 334.275,
-"end": 334.525
+"start": 334.075,
+"end": 334.325
 },
 {
 "line": 41,
 "beat": "defaults",
 "word": "those",
-"start": 334.525,
-"end": 334.788
+"start": 334.325,
+"end": 334.588
 },
 {
 "line": 41,
 "beat": "defaults",
 "word": "on",
-"start": 334.788,
-"end": 334.925
+"start": 334.588,
+"end": 334.725
 },
 {
 "line": 41,
 "beat": "defaults",
 "word": "allow",
-"start": 334.925,
-"end": 335.725
+"start": 334.725,
+"end": 335.525
 },
 {
 "line": 41,
 "beat": "defaults",
 "word": "Reading",
-"start": 335.925,
-"end": 336.35
+"start": 335.725,
+"end": 336.15
 },
 {
 "line": 41,
 "beat": "defaults",
 "word": "is",
-"start": 336.35,
-"end": 336.475
+"start": 336.15,
+"end": 336.275
 },
 {
 "line": 41,
 "beat": "defaults",
 "word": "harmless",
-"start": 336.475,
-"end": 337.175
+"start": 336.275,
+"end": 336.975
 },
 {
 "line": 41,
 "beat": "defaults",
 "word": "so",
-"start": 337.288,
-"end": 337.513
+"start": 337.088,
+"end": 337.313
 },
 {
 "line": 41,
 "beat": "defaults",
 "word": "reads",
-"start": 337.513,
-"end": 337.875
+"start": 337.313,
+"end": 337.675
 },
 {
 "line": 41,
 "beat": "defaults",
 "word": "stay",
-"start": 337.875,
-"end": 338.175
+"start": 337.675,
+"end": 337.975
 },
 {
 "line": 41,
 "beat": "defaults",
 "word": "allowed",
-"start": 338.175,
-"end": 339.0
+"start": 337.975,
+"end": 338.8
 },
 {
 "line": 41,
 "beat": "defaults",
 "word": "But",
-"start": 339.1,
-"end": 339.25
+"start": 338.9,
+"end": 339.05
 },
 {
 "line": 41,
 "beat": "defaults",
 "word": "she",
-"start": 339.25,
-"end": 339.4
+"start": 339.05,
+"end": 339.2
 },
 {
 "line": 41,
 "beat": "defaults",
 "word": "wants",
-"start": 339.4,
-"end": 339.613
+"start": 339.2,
+"end": 339.413
 },
 {
 "line": 41,
 "beat": "defaults",
 "word": "stricter",
-"start": 339.613,
-"end": 339.95
+"start": 339.413,
+"end": 339.75
 },
 {
 "line": 41,
 "beat": "defaults",
 "word": "control",
-"start": 339.95,
-"end": 340.45
+"start": 339.75,
+"end": 340.25
 },
 {
 "line": 41,
 "beat": "defaults",
 "word": "over",
-"start": 340.45,
+"start": 340.25,
+"end": 340.463
+},
+{
+"line": 41,
+"beat": "defaults",
+"word": "any",
+"start": 340.463,
 "end": 340.663
 },
 {
 "line": 41,
 "beat": "defaults",
-"word": "any",
-"start": 340.663,
-"end": 340.863
-},
-{
-"line": 41,
-"beat": "defaults",
 "word": "change",
-"start": 340.863,
-"end": 341.275
+"start": 340.663,
+"end": 341.075
 },
 {
 "line": 41,
 "beat": "defaults",
 "word": "the",
-"start": 341.275,
-"end": 341.438
+"start": 341.075,
+"end": 341.238
 },
 {
 "line": 41,
 "beat": "defaults",
 "word": "agents",
-"start": 341.438,
-"end": 341.85
+"start": 341.238,
+"end": 341.65
 },
 {
 "line": 41,
 "beat": "defaults",
 "word": "make",
-"start": 341.85,
-"end": 342.075
+"start": 341.65,
+"end": 341.875
 },
 {
 "line": 41,
 "beat": "defaults",
 "word": "beyond",
-"start": 342.075,
-"end": 342.463
+"start": 341.875,
+"end": 342.263
 },
 {
 "line": 41,
 "beat": "defaults",
 "word": "their",
-"start": 342.463,
-"end": 342.625
+"start": 342.263,
+"end": 342.425
 },
 {
 "line": 41,
 "beat": "defaults",
 "word": "jobs",
-"start": 342.625,
-"end": 343.3
+"start": 342.425,
+"end": 343.1
 },
 {
 "line": 41,
 "beat": "defaults",
 "word": "so",
-"start": 343.4,
-"end": 343.713
+"start": 343.2,
+"end": 343.513
 },
 {
 "line": 41,
 "beat": "defaults",
 "word": "she",
-"start": 343.713,
-"end": 343.888
+"start": 343.513,
+"end": 343.688
 },
 {
 "line": 41,
 "beat": "defaults",
 "word": "sets",
-"start": 343.888,
-"end": 344.2
+"start": 343.688,
+"end": 344.0
 },
 {
 "line": 41,
 "beat": "defaults",
 "word": "the",
-"start": 344.2,
-"end": 344.3
+"start": 344.0,
+"end": 344.1
 },
 {
 "line": 41,
 "beat": "defaults",
 "word": "default",
-"start": 344.3,
-"end": 344.75
+"start": 344.1,
+"end": 344.55
 },
 {
 "line": 41,
 "beat": "defaults",
 "word": "for",
-"start": 344.75,
-"end": 344.913
+"start": 344.55,
+"end": 344.713
 },
 {
 "line": 41,
 "beat": "defaults",
 "word": "tools",
-"start": 344.913,
-"end": 345.35
+"start": 344.713,
+"end": 345.15
 },
 {
 "line": 41,
 "beat": "defaults",
 "word": "that",
-"start": 345.35,
-"end": 345.563
+"start": 345.15,
+"end": 345.363
 },
 {
 "line": 41,
 "beat": "defaults",
 "word": "post",
-"start": 345.563,
-"end": 346.0
+"start": 345.363,
+"end": 345.8
 },
 {
 "line": 41,
 "beat": "defaults",
 "word": "or",
-"start": 346.0,
-"end": 346.163
+"start": 345.8,
+"end": 345.963
 },
 {
 "line": 41,
 "beat": "defaults",
 "word": "change",
-"start": 346.163,
-"end": 346.525
+"start": 345.963,
+"end": 346.325
 },
 {
 "line": 41,
 "beat": "defaults",
 "word": "to",
-"start": 346.525,
-"end": 346.65
+"start": 346.325,
+"end": 346.45
 },
 {
 "line": 41,
 "beat": "defaults",
 "word": "ask",
-"start": 346.65,
-"end": 346.925
+"start": 346.45,
+"end": 346.725
 },
 {
 "line": 41,
 "beat": "defaults",
 "word": "once",
-"start": 346.925,
-"end": 347.325
+"start": 346.725,
+"end": 347.125
 },
 {
 "line": 41,
 "beat": "defaults",
 "word": "on",
-"start": 347.4,
-"end": 347.575
+"start": 347.2,
+"end": 347.375
 },
 {
 "line": 41,
 "beat": "defaults",
 "word": "both",
-"start": 347.575,
-"end": 347.85
+"start": 347.375,
+"end": 347.65
 },
 {
 "line": 41,
 "beat": "defaults",
 "word": "agents",
-"start": 347.85,
-"end": 348.775
+"start": 347.65,
+"end": 348.575
 },
 {
 "line": 41,
 "beat": "defaults",
 "word": "such",
-"start": 348.925,
-"end": 349.188
+"start": 348.725,
+"end": 348.988
 },
 {
 "line": 41,
 "beat": "defaults",
 "word": "a",
-"start": 349.188,
-"end": 349.288
+"start": 348.988,
+"end": 349.088
 },
 {
 "line": 41,
 "beat": "defaults",
 "word": "tool",
-"start": 349.288,
-"end": 349.638
+"start": 349.088,
+"end": 349.438
 },
 {
 "line": 41,
 "beat": "defaults",
 "word": "asks",
-"start": 349.638,
-"end": 349.963
+"start": 349.438,
+"end": 349.763
 },
 {
 "line": 41,
 "beat": "defaults",
 "word": "her",
-"start": 349.963,
-"end": 350.1
+"start": 349.763,
+"end": 349.9
 },
 {
 "line": 41,
 "beat": "defaults",
 "word": "the",
-"start": 350.1,
-"end": 350.213
+"start": 349.9,
+"end": 350.013
 },
 {
 "line": 41,
 "beat": "defaults",
 "word": "first",
-"start": 350.213,
-"end": 350.5
+"start": 350.013,
+"end": 350.3
 },
 {
 "line": 41,
 "beat": "defaults",
 "word": "time",
-"start": 350.5,
-"end": 351.05
+"start": 350.3,
+"end": 350.85
 },
 {
 "line": 41,
 "beat": "defaults",
 "word": "and",
-"start": 351.15,
-"end": 351.263
+"start": 350.95,
+"end": 351.063
 },
 {
 "line": 41,
 "beat": "defaults",
 "word": "her",
-"start": 351.263,
-"end": 351.413
+"start": 351.063,
+"end": 351.213
 },
 {
 "line": 41,
 "beat": "defaults",
 "word": "answer",
-"start": 351.413,
-"end": 351.875
+"start": 351.213,
+"end": 351.675
 },
 {
 "line": 41,
 "beat": "defaults",
 "word": "is",
-"start": 351.875,
-"end": 352.025
+"start": 351.675,
+"end": 351.825
 },
 {
 "line": 41,
 "beat": "defaults",
 "word": "remembered",
-"start": 352.025,
-"end": 352.825
+"start": 351.825,
+"end": 352.625
 },
 {
 "line": 42,
 "beat": "act2",
 "word": "Act",
-"start": 354.975,
-"end": 355.225
+"start": 354.775,
+"end": 355.025
 },
 {
 "line": 42,
 "beat": "act2",
 "word": "two",
-"start": 355.225,
-"end": 355.625
+"start": 355.025,
+"end": 355.425
 },
 {
 "line": 42,
 "beat": "act2",
 "word": "Sentry",
-"start": 355.75,
-"end": 356.35
+"start": 355.55,
+"end": 356.15
 },
 {
 "line": 42,
 "beat": "act2",
 "word": "from",
-"start": 356.45,
-"end": 356.65
+"start": 356.25,
+"end": 356.45
 },
 {
 "line": 42,
 "beat": "act2",
 "word": "each",
-"start": 356.65,
-"end": 356.875
+"start": 356.45,
+"end": 356.675
 },
 {
 "line": 42,
 "beat": "act2",
 "word": "agent's",
-"start": 356.875,
-"end": 357.225
+"start": 356.675,
+"end": 357.025
 },
 {
 "line": 42,
 "beat": "act2",
 "word": "description",
-"start": 357.225,
-"end": 358.0
+"start": 357.025,
+"end": 357.8
 },
 {
 "line": 42,
 "beat": "act2",
 "word": "starting",
-"start": 358.113,
-"end": 358.5
+"start": 357.913,
+"end": 358.3
 },
 {
 "line": 42,
 "beat": "act2",
 "word": "again",
-"start": 358.5,
-"end": 358.825
+"start": 358.3,
+"end": 358.625
 },
 {
 "line": 42,
 "beat": "act2",
 "word": "from",
-"start": 358.825,
-"end": 358.963
+"start": 358.625,
+"end": 358.763
 },
 {
 "line": 42,
 "beat": "act2",
 "word": "the",
-"start": 358.963,
-"end": 359.075
+"start": 358.763,
+"end": 358.875
 },
 {
 "line": 42,
 "beat": "act2",
 "word": "open",
-"start": 359.075,
-"end": 359.375
+"start": 358.875,
+"end": 359.175
 },
 {
 "line": 42,
 "beat": "act2",
 "word": "issue",
-"start": 359.375,
-"end": 360.05
+"start": 359.175,
+"end": 359.85
 },
 {
 "line": 43,
 "beat": "a2-handover",
 "word": "Alice",
-"start": 361.2,
-"end": 361.588
+"start": 361.0,
+"end": 361.388
 },
 {
 "line": 43,
 "beat": "a2-handover",
 "word": "asks",
-"start": 361.588,
-"end": 361.975
+"start": 361.388,
+"end": 361.775
 },
 {
 "line": 43,
 "beat": "a2-handover",
 "word": "for",
-"start": 361.975,
-"end": 362.088
+"start": 361.775,
+"end": 361.888
 },
 {
 "line": 43,
 "beat": "a2-handover",
 "word": "the",
-"start": 362.088,
-"end": 362.213
+"start": 361.888,
+"end": 362.013
 },
 {
 "line": 43,
 "beat": "a2-handover",
 "word": "same",
-"start": 362.213,
-"end": 362.475
+"start": 362.013,
+"end": 362.275
 },
 {
 "line": 43,
 "beat": "a2-handover",
 "word": "hand-over",
-"start": 362.475,
-"end": 363.35
+"start": 362.275,
+"end": 363.15
 },
 {
 "line": 43,
 "beat": "a2-handover",
 "word": "comment",
-"start": 363.513,
-"end": 364.025
+"start": 363.313,
+"end": 363.825
 },
 {
 "line": 43,
 "beat": "a2-handover",
 "word": "that",
-"start": 364.025,
-"end": 364.163
+"start": 363.825,
+"end": 363.963
 },
 {
 "line": 43,
 "beat": "a2-handover",
 "word": "the",
-"start": 364.163,
-"end": 364.3
+"start": 363.963,
+"end": 364.1
 },
 {
 "line": 43,
 "beat": "a2-handover",
 "word": "fix",
-"start": 364.3,
-"end": 364.65
+"start": 364.1,
+"end": 364.45
 },
 {
 "line": 43,
 "beat": "a2-handover",
 "word": "is",
-"start": 364.65,
-"end": 364.8
+"start": 364.45,
+"end": 364.6
 },
 {
 "line": 43,
 "beat": "a2-handover",
 "word": "in",
-"start": 364.8,
-"end": 364.95
+"start": 364.6,
+"end": 364.75
 },
 {
 "line": 43,
 "beat": "a2-handover",
 "word": "P-R",
-"start": 364.95,
-"end": 365.325
+"start": 364.75,
+"end": 365.125
 },
 {
 "line": 43,
 "beat": "a2-handover",
 "word": "twelve",
-"start": 365.325,
-"end": 366.0
+"start": 365.125,
+"end": 365.8
 },
 {
 "line": 43,
 "beat": "a2-handover",
 "word": "and",
-"start": 366.1,
-"end": 366.225
+"start": 365.9,
+"end": 366.025
 },
 {
 "line": 43,
 "beat": "a2-handover",
 "word": "label",
-"start": 366.225,
-"end": 366.538
+"start": 366.025,
+"end": 366.338
 },
 {
 "line": 43,
 "beat": "a2-handover",
 "word": "the",
-"start": 366.538,
-"end": 366.675
+"start": 366.338,
+"end": 366.475
 },
 {
 "line": 43,
 "beat": "a2-handover",
 "word": "issue",
-"start": 366.675,
-"end": 367.0
+"start": 366.475,
+"end": 366.8
 },
 {
 "line": 43,
 "beat": "a2-handover",
 "word": "ready",
-"start": 367.0,
-"end": 367.275
+"start": 366.8,
+"end": 367.075
 },
 {
 "line": 43,
 "beat": "a2-handover",
 "word": "for",
-"start": 367.275,
-"end": 367.4
+"start": 367.075,
+"end": 367.2
 },
 {
 "line": 43,
 "beat": "a2-handover",
 "word": "testing",
-"start": 367.4,
-"end": 368.15
+"start": 367.2,
+"end": 367.95
 },
 {
 "line": 44,
 "beat": "a2-handover",
 "word": "Both",
-"start": 372.35,
-"end": 372.625
+"start": 372.05,
+"end": 372.325
 },
 {
 "line": 44,
 "beat": "a2-handover",
 "word": "calls",
-"start": 372.625,
-"end": 372.913
+"start": 372.325,
+"end": 372.613
 },
 {
 "line": 44,
 "beat": "a2-handover",
 "word": "are",
-"start": 372.913,
-"end": 373.0
+"start": 372.613,
+"end": 372.7
 },
 {
 "line": 44,
 "beat": "a2-handover",
 "word": "allowed",
-"start": 373.0,
-"end": 373.575
+"start": 372.7,
+"end": 373.275
 },
 {
 "line": 44,
 "beat": "a2-handover",
 "word": "they",
-"start": 373.675,
-"end": 373.825
+"start": 373.375,
+"end": 373.525
 },
 {
 "line": 44,
 "beat": "a2-handover",
 "word": "are",
-"start": 373.825,
-"end": 373.913
+"start": 373.525,
+"end": 373.613
 },
 {
 "line": 44,
 "beat": "a2-handover",
 "word": "the",
-"start": 373.913,
-"end": 374.0
+"start": 373.613,
+"end": 373.7
 },
 {
 "line": 44,
 "beat": "a2-handover",
 "word": "workbench's",
-"start": 374.0,
-"end": 374.588
+"start": 373.7,
+"end": 374.288
 },
 {
 "line": 44,
 "beat": "a2-handover",
 "word": "job",
-"start": 374.588,
-"end": 375.175
+"start": 374.288,
+"end": 374.875
 },
 {
 "line": 45,
 "beat": "a2-sendback",
 "word": "Bob",
-"start": 377.85,
-"end": 378.138
+"start": 377.55,
+"end": 377.838
 },
 {
 "line": 45,
 "beat": "a2-sendback",
 "word": "sends",
-"start": 378.138,
-"end": 378.463
+"start": 377.838,
+"end": 378.163
 },
 {
 "line": 45,
 "beat": "a2-sendback",
 "word": "the",
-"start": 378.463,
+"start": 378.163,
+"end": 378.275
+},
+{
+"line": 45,
+"beat": "a2-sendback",
+"word": "issue",
+"start": 378.275,
 "end": 378.575
 },
 {
 "line": 45,
 "beat": "a2-sendback",
-"word": "issue",
-"start": 378.575,
-"end": 378.875
-},
-{
-"line": 45,
-"beat": "a2-sendback",
 "word": "back",
-"start": 378.875,
-"end": 379.15
+"start": 378.575,
+"end": 378.85
 },
 {
 "line": 45,
 "beat": "a2-sendback",
 "word": "the",
-"start": 379.15,
-"end": 379.288
+"start": 378.85,
+"end": 378.988
 },
 {
 "line": 45,
 "beat": "a2-sendback",
 "word": "same",
-"start": 379.288,
-"end": 379.625
+"start": 378.988,
+"end": 379.325
 },
 {
 "line": 45,
 "beat": "a2-sendback",
 "word": "way",
-"start": 379.625,
+"start": 379.325,
+"end": 379.925
+},
+{
+"line": 45,
+"beat": "a2-sendback",
+"word": "it",
+"start": 380.088,
 "end": 380.225
 },
 {
 "line": 45,
 "beat": "a2-sendback",
-"word": "it",
-"start": 380.388,
-"end": 380.525
-},
-{
-"line": 45,
-"beat": "a2-sendback",
 "word": "still",
-"start": 380.525,
-"end": 380.813
+"start": 380.225,
+"end": 380.513
 },
 {
 "line": 45,
 "beat": "a2-sendback",
 "word": "fails",
-"start": 380.813,
-"end": 381.238
+"start": 380.513,
+"end": 380.938
 },
 {
 "line": 45,
 "beat": "a2-sendback",
 "word": "on",
-"start": 381.238,
-"end": 381.4
+"start": 380.938,
+"end": 381.1
 },
 {
 "line": 45,
 "beat": "a2-sendback",
 "word": "Safari",
-"start": 381.4,
-"end": 381.85
+"start": 381.1,
+"end": 381.55
 },
 {
 "line": 45,
 "beat": "a2-sendback",
 "word": "seventeen",
-"start": 381.85,
-"end": 382.675
+"start": 381.55,
+"end": 382.375
 },
 {
 "line": 45,
 "beat": "a2-sendback",
 "word": "so",
-"start": 382.775,
-"end": 382.913
+"start": 382.475,
+"end": 382.613
 },
 {
 "line": 45,
 "beat": "a2-sendback",
 "word": "the",
-"start": 382.913,
-"end": 383.0
+"start": 382.613,
+"end": 382.7
 },
 {
 "line": 45,
 "beat": "a2-sendback",
 "word": "label",
-"start": 383.0,
-"end": 383.4
+"start": 382.7,
+"end": 383.1
 },
 {
 "line": 45,
 "beat": "a2-sendback",
 "word": "is",
-"start": 383.4,
-"end": 383.55
+"start": 383.1,
+"end": 383.25
 },
 {
 "line": 45,
 "beat": "a2-sendback",
 "word": "needs",
-"start": 383.55,
-"end": 383.788
+"start": 383.25,
+"end": 383.488
 },
 {
 "line": 45,
 "beat": "a2-sendback",
 "word": "a",
-"start": 383.788,
-"end": 383.888
+"start": 383.488,
+"end": 383.588
 },
 {
 "line": 45,
 "beat": "a2-sendback",
 "word": "fix",
-"start": 383.888,
-"end": 384.55
+"start": 383.588,
+"end": 384.25
 },
 {
 "line": 46,
 "beat": "a2-sendback",
 "word": "That",
-"start": 387.925,
-"end": 388.113
+"start": 387.725,
+"end": 387.913
 },
 {
 "line": 46,
 "beat": "a2-sendback",
 "word": "is",
-"start": 388.113,
-"end": 388.225
+"start": 387.913,
+"end": 388.025
 },
 {
 "line": 46,
 "beat": "a2-sendback",
 "word": "allowed",
-"start": 388.225,
-"end": 388.563
+"start": 388.025,
+"end": 388.363
 },
 {
 "line": 46,
 "beat": "a2-sendback",
 "word": "too",
-"start": 388.563,
-"end": 389.125
+"start": 388.363,
+"end": 388.925
 },
 {
 "line": 47,
 "beat": "a2-closehere",
 "word": "Again",
-"start": 391.775,
-"end": 392.2
+"start": 391.575,
+"end": 392.0
 },
 {
 "line": 47,
 "beat": "a2-closehere",
 "word": "after",
-"start": 392.275,
-"end": 392.538
+"start": 392.075,
+"end": 392.338
 },
 {
 "line": 47,
 "beat": "a2-closehere",
 "word": "another",
-"start": 392.538,
-"end": 392.913
+"start": 392.338,
+"end": 392.713
 },
 {
 "line": 47,
 "beat": "a2-closehere",
 "word": "fix",
-"start": 392.913,
-"end": 393.525
+"start": 392.713,
+"end": 393.325
 },
 {
 "line": 47,
 "beat": "a2-closehere",
 "word": "Bob",
-"start": 393.65,
-"end": 393.963
+"start": 393.45,
+"end": 393.763
 },
 {
 "line": 47,
 "beat": "a2-closehere",
 "word": "asks",
-"start": 393.963,
-"end": 394.325
+"start": 393.763,
+"end": 394.125
 },
 {
 "line": 47,
 "beat": "a2-closehere",
 "word": "the",
-"start": 394.325,
-"end": 394.425
+"start": 394.125,
+"end": 394.225
 },
 {
 "line": 47,
 "beat": "a2-closehere",
 "word": "workbench",
-"start": 394.425,
-"end": 394.9
+"start": 394.225,
+"end": 394.7
 },
 {
 "line": 47,
 "beat": "a2-closehere",
 "word": "to",
-"start": 394.9,
-"end": 395.025
+"start": 394.7,
+"end": 394.825
 },
 {
 "line": 47,
 "beat": "a2-closehere",
 "word": "close",
-"start": 395.025,
-"end": 395.338
+"start": 394.825,
+"end": 395.138
 },
 {
 "line": 47,
 "beat": "a2-closehere",
 "word": "the",
-"start": 395.338,
-"end": 395.475
+"start": 395.138,
+"end": 395.275
 },
 {
 "line": 47,
 "beat": "a2-closehere",
 "word": "issue",
-"start": 395.475,
-"end": 395.875
+"start": 395.275,
+"end": 395.675
 },
 {
 "line": 47,
 "beat": "a2-closehere",
 "word": "as",
-"start": 395.875,
-"end": 396.025
+"start": 395.675,
+"end": 395.825
 },
 {
 "line": 47,
 "beat": "a2-closehere",
 "word": "completed",
-"start": 396.025,
-"end": 396.825
+"start": 395.825,
+"end": 396.625
 },
 {
 "line": 47,
 "beat": "a2-closehere",
 "word": "because",
-"start": 396.925,
-"end": 397.188
+"start": 396.725,
+"end": 396.988
 },
 {
 "line": 47,
 "beat": "a2-closehere",
 "word": "it",
-"start": 397.188,
-"end": 397.275
+"start": 396.988,
+"end": 397.075
 },
 {
 "line": 47,
 "beat": "a2-closehere",
 "word": "works",
-"start": 397.275,
-"end": 397.575
+"start": 397.075,
+"end": 397.375
 },
 {
 "line": 47,
 "beat": "a2-closehere",
 "word": "now",
-"start": 397.575,
-"end": 398.15
+"start": 397.375,
+"end": 397.95
 },
 {
 "line": 48,
 "beat": "a2-closehere",
 "word": "This",
-"start": 399.775,
-"end": 399.95
+"start": 399.575,
+"end": 399.75
 },
 {
 "line": 48,
 "beat": "a2-closehere",
 "word": "time",
-"start": 399.95,
-"end": 400.325
+"start": 399.75,
+"end": 400.125
 },
 {
 "line": 48,
 "beat": "a2-closehere",
 "word": "it",
-"start": 400.375,
-"end": 400.5
+"start": 400.175,
+"end": 400.3
 },
 {
 "line": 48,
 "beat": "a2-closehere",
 "word": "is",
-"start": 400.5,
-"end": 400.65
+"start": 400.3,
+"end": 400.45
 },
 {
 "line": 48,
 "beat": "a2-closehere",
 "word": "denied",
-"start": 400.65,
-"end": 401.45
+"start": 400.45,
+"end": 401.25
 },
 {
 "line": 48,
 "beat": "a2-closehere",
 "word": "The",
-"start": 401.575,
-"end": 401.7
+"start": 401.375,
+"end": 401.5
 },
 {
 "line": 48,
 "beat": "a2-closehere",
 "word": "reason",
-"start": 401.7,
-"end": 402.125
+"start": 401.5,
+"end": 401.925
 },
 {
 "line": 48,
 "beat": "a2-closehere",
 "word": "quotes",
-"start": 402.125,
-"end": 402.438
+"start": 401.925,
+"end": 402.238
 },
 {
 "line": 48,
 "beat": "a2-closehere",
 "word": "the",
-"start": 402.438,
-"end": 402.588
+"start": 402.238,
+"end": 402.388
 },
 {
 "line": 48,
 "beat": "a2-closehere",
 "word": "agent's",
-"start": 402.588,
-"end": 403.05
+"start": 402.388,
+"end": 402.85
 },
 {
 "line": 48,
 "beat": "a2-closehere",
 "word": "own",
-"start": 403.05,
-"end": 403.213
+"start": 402.85,
+"end": 403.013
 },
 {
 "line": 48,
 "beat": "a2-closehere",
 "word": "description",
-"start": 403.213,
-"end": 404.05
+"start": 403.013,
+"end": 403.85
 },
 {
 "line": 48,
 "beat": "a2-closehere",
 "word": "it",
-"start": 404.163,
-"end": 404.3
+"start": 403.963,
+"end": 404.1
 },
 {
 "line": 48,
 "beat": "a2-closehere",
 "word": "never",
-"start": 404.3,
-"end": 404.6
+"start": 404.1,
+"end": 404.4
 },
 {
 "line": 48,
 "beat": "a2-closehere",
 "word": "closes",
-"start": 404.6,
-"end": 405.05
+"start": 404.4,
+"end": 404.85
 },
 {
 "line": 48,
 "beat": "a2-closehere",
 "word": "issues",
-"start": 405.05,
-"end": 405.825
+"start": 404.85,
+"end": 405.625
 },
 {
 "line": 49,
 "beat": "override",
 "word": "Some",
-"start": 408.975,
-"end": 409.213
+"start": 408.775,
+"end": 409.013
 },
 {
 "line": 49,
 "beat": "override",
 "word": "calls",
-"start": 409.213,
-"end": 409.625
+"start": 409.013,
+"end": 409.425
 },
 {
 "line": 49,
 "beat": "override",
 "word": "should",
-"start": 409.625,
-"end": 409.838
+"start": 409.425,
+"end": 409.638
 },
 {
 "line": 49,
 "beat": "override",
 "word": "neither",
-"start": 409.838,
-"end": 410.188
+"start": 409.638,
+"end": 409.988
 },
 {
 "line": 49,
 "beat": "override",
 "word": "run",
-"start": 410.188,
-"end": 410.55
+"start": 409.988,
+"end": 410.35
 },
 {
 "line": 49,
 "beat": "override",
 "word": "unattended",
-"start": 410.55,
-"end": 411.275
+"start": 410.35,
+"end": 411.075
 },
 {
 "line": 49,
 "beat": "override",
 "word": "nor",
-"start": 411.275,
-"end": 411.525
+"start": 411.075,
+"end": 411.325
 },
 {
 "line": 49,
 "beat": "override",
 "word": "be",
-"start": 411.525,
-"end": 411.7
+"start": 411.325,
+"end": 411.5
 },
 {
 "line": 49,
 "beat": "override",
 "word": "refused",
-"start": 411.7,
-"end": 412.325
+"start": 411.5,
+"end": 412.125
 },
 {
 "line": 49,
 "beat": "override",
 "word": "outright",
-"start": 412.325,
-"end": 413.225
+"start": 412.125,
+"end": 413.025
 },
 {
 "line": 49,
 "beat": "override",
 "word": "a",
-"start": 413.363,
-"end": 413.475
+"start": 413.163,
+"end": 413.275
 },
 {
 "line": 49,
 "beat": "override",
 "word": "person",
-"start": 413.475,
-"end": 413.925
+"start": 413.275,
+"end": 413.725
 },
 {
 "line": 49,
 "beat": "override",
 "word": "has",
-"start": 413.925,
-"end": 414.175
+"start": 413.725,
+"end": 413.975
 },
 {
 "line": 49,
 "beat": "override",
 "word": "to",
-"start": 414.175,
-"end": 414.275
+"start": 413.975,
+"end": 414.075
 },
 {
 "line": 49,
 "beat": "override",
 "word": "consent",
-"start": 414.275,
-"end": 414.7
+"start": 414.075,
+"end": 414.5
 },
 {
 "line": 49,
 "beat": "override",
 "word": "to",
-"start": 414.7,
-"end": 414.8
+"start": 414.5,
+"end": 414.6
 },
 {
 "line": 49,
 "beat": "override",
 "word": "them",
-"start": 414.8,
-"end": 415.188
+"start": 414.6,
+"end": 414.988
 },
 {
 "line": 49,
 "beat": "override",
 "word": "and",
-"start": 415.188,
-"end": 415.338
+"start": 414.988,
+"end": 415.138
 },
 {
 "line": 49,
 "beat": "override",
 "word": "take",
-"start": 415.338,
-"end": 415.6
+"start": 415.138,
+"end": 415.4
 },
 {
 "line": 49,
 "beat": "override",
 "word": "responsibility",
-"start": 415.6,
-"end": 416.9
+"start": 415.4,
+"end": 416.7
 },
 {
 "line": 49,
 "beat": "override",
 "word": "Closing",
-"start": 417.075,
-"end": 417.6
+"start": 416.875,
+"end": 417.4
 },
 {
 "line": 49,
 "beat": "override",
 "word": "from",
-"start": 417.6,
-"end": 417.738
+"start": 417.4,
+"end": 417.538
 },
 {
 "line": 49,
 "beat": "override",
 "word": "the",
-"start": 417.738,
-"end": 417.825
+"start": 417.538,
+"end": 417.625
 },
 {
 "line": 49,
 "beat": "override",
 "word": "workbench",
-"start": 417.825,
-"end": 418.388
+"start": 417.625,
+"end": 418.188
 },
 {
 "line": 49,
 "beat": "override",
 "word": "is",
-"start": 418.388,
-"end": 418.563
+"start": 418.188,
+"end": 418.363
 },
 {
 "line": 49,
 "beat": "override",
 "word": "one",
-"start": 418.563,
-"end": 419.3
+"start": 418.363,
+"end": 419.1
 },
 {
 "line": 49,
 "beat": "override",
 "word": "So",
-"start": 419.45,
-"end": 419.663
+"start": 419.25,
+"end": 419.463
 },
 {
 "line": 49,
 "beat": "override",
 "word": "Alice",
-"start": 419.663,
-"end": 420.025
+"start": 419.463,
+"end": 419.825
 },
 {
 "line": 49,
 "beat": "override",
 "word": "takes",
-"start": 420.025,
-"end": 420.3
+"start": 419.825,
+"end": 420.1
 },
 {
 "line": 49,
 "beat": "override",
 "word": "the",
-"start": 420.3,
-"end": 420.438
+"start": 420.1,
+"end": 420.238
 },
 {
 "line": 49,
 "beat": "override",
 "word": "rule",
-"start": 420.438,
-"end": 420.725
+"start": 420.238,
+"end": 420.525
 },
 {
 "line": 49,
 "beat": "override",
 "word": "over",
-"start": 420.725,
-"end": 421.275
+"start": 420.525,
+"end": 421.075
 },
 {
 "line": 49,
 "beat": "override",
 "word": "and",
-"start": 421.375,
-"end": 421.513
+"start": 421.175,
+"end": 421.313
 },
 {
 "line": 49,
 "beat": "override",
 "word": "sets",
-"start": 421.513,
-"end": 421.825
+"start": 421.313,
+"end": 421.625
 },
 {
 "line": 49,
 "beat": "override",
 "word": "the",
-"start": 421.825,
-"end": 421.925
+"start": 421.625,
+"end": 421.725
 },
 {
 "line": 49,
 "beat": "override",
 "word": "workbench's",
-"start": 421.925,
-"end": 422.475
+"start": 421.725,
+"end": 422.275
 },
 {
 "line": 49,
 "beat": "override",
 "word": "close",
-"start": 422.475,
-"end": 422.8
+"start": 422.275,
+"end": 422.6
 },
 {
 "line": 49,
 "beat": "override",
 "word": "to",
-"start": 422.8,
-"end": 422.938
+"start": 422.6,
+"end": 422.738
 },
 {
 "line": 49,
 "beat": "override",
 "word": "ask",
-"start": 422.938,
-"end": 423.225
+"start": 422.738,
+"end": 423.025
 },
 {
 "line": 49,
 "beat": "override",
 "word": "always",
-"start": 423.225,
-"end": 424.05
+"start": 423.025,
+"end": 423.85
 },
 {
 "line": 50,
 "beat": "override-ask",
 "word": "Bob",
-"start": 426.175,
-"end": 426.513
+"start": 425.975,
+"end": 426.313
 },
 {
 "line": 50,
 "beat": "override-ask",
 "word": "asks",
-"start": 426.513,
-"end": 426.875
+"start": 426.313,
+"end": 426.675
 },
 {
 "line": 50,
 "beat": "override-ask",
 "word": "the",
-"start": 426.875,
-"end": 426.975
+"start": 426.675,
+"end": 426.775
 },
 {
 "line": 50,
 "beat": "override-ask",
 "word": "workbench",
-"start": 426.975,
-"end": 427.388
+"start": 426.775,
+"end": 427.188
 },
 {
 "line": 50,
 "beat": "override-ask",
 "word": "again",
-"start": 427.388,
-"end": 427.7
+"start": 427.188,
+"end": 427.5
 },
 {
 "line": 50,
 "beat": "override-ask",
 "word": "to",
-"start": 427.7,
-"end": 427.825
+"start": 427.5,
+"end": 427.625
 },
 {
 "line": 50,
 "beat": "override-ask",
 "word": "close",
-"start": 427.825,
-"end": 428.163
+"start": 427.625,
+"end": 427.963
 },
 {
 "line": 50,
 "beat": "override-ask",
 "word": "the",
-"start": 428.163,
-"end": 428.3
+"start": 427.963,
+"end": 428.1
 },
 {
 "line": 50,
 "beat": "override-ask",
 "word": "issue",
-"start": 428.3,
-"end": 429.025
+"start": 428.1,
+"end": 428.825
 },
 {
 "line": 50,
 "beat": "override-ask",
 "word": "he",
-"start": 429.188,
-"end": 429.338
+"start": 428.988,
+"end": 429.138
 },
 {
 "line": 50,
 "beat": "override-ask",
 "word": "has",
-"start": 429.338,
-"end": 429.5
+"start": 429.138,
+"end": 429.3
 },
 {
 "line": 50,
 "beat": "override-ask",
 "word": "verified",
-"start": 429.5,
-"end": 429.988
+"start": 429.3,
+"end": 429.788
 },
 {
 "line": 50,
 "beat": "override-ask",
 "word": "the",
-"start": 429.988,
-"end": 430.088
+"start": 429.788,
+"end": 429.888
 },
 {
 "line": 50,
 "beat": "override-ask",
 "word": "fix",
-"start": 430.088,
-"end": 430.65
+"start": 429.888,
+"end": 430.45
 },
 {
 "line": 50,
 "beat": "override-ask",
 "word": "and",
-"start": 430.75,
-"end": 430.863
+"start": 430.55,
+"end": 430.663
 },
 {
 "line": 50,
 "beat": "override-ask",
 "word": "the",
-"start": 430.863,
-"end": 430.95
+"start": 430.663,
+"end": 430.75
 },
 {
 "line": 50,
 "beat": "override-ask",
 "word": "release",
-"start": 430.95,
-"end": 431.425
+"start": 430.75,
+"end": 431.225
 },
 {
 "line": 50,
 "beat": "override-ask",
 "word": "is",
-"start": 431.425,
-"end": 431.588
+"start": 431.225,
+"end": 431.388
 },
 {
 "line": 50,
 "beat": "override-ask",
 "word": "waiting",
-"start": 431.588,
-"end": 431.925
+"start": 431.388,
+"end": 431.725
 },
 {
 "line": 50,
 "beat": "override-ask",
 "word": "on",
-"start": 431.925,
-"end": 432.1
+"start": 431.725,
+"end": 431.9
 },
 {
 "line": 50,
 "beat": "override-ask",
 "word": "it",
-"start": 432.1,
-"end": 432.525
+"start": 431.9,
+"end": 432.325
 },
 {
 "line": 51,
 "beat": "override-ask",
 "word": "The",
-"start": 436.225,
-"end": 436.35
+"start": 435.925,
+"end": 436.05
 },
 {
 "line": 51,
 "beat": "override-ask",
 "word": "approval",
-"start": 436.35,
-"end": 436.825
+"start": 436.05,
+"end": 436.525
 },
 {
 "line": 51,
 "beat": "override-ask",
 "word": "comes",
-"start": 436.825,
-"end": 437.113
+"start": 436.525,
+"end": 436.813
 },
 {
 "line": 51,
 "beat": "override-ask",
 "word": "up",
-"start": 437.113,
-"end": 437.3
+"start": 436.813,
+"end": 437.0
 },
 {
 "line": 51,
 "beat": "override-ask",
 "word": "in",
-"start": 437.3,
-"end": 437.425
+"start": 437.0,
+"end": 437.125
 },
 {
 "line": 51,
 "beat": "override-ask",
 "word": "Bob's",
-"start": 437.425,
-"end": 437.813
+"start": 437.125,
+"end": 437.513
 },
 {
 "line": 51,
 "beat": "override-ask",
 "word": "chat",
-"start": 437.813,
-"end": 438.55
+"start": 437.513,
+"end": 438.25
 },
 {
 "line": 51,
 "beat": "override-ask",
 "word": "By",
-"start": 438.688,
-"end": 438.875
+"start": 438.388,
+"end": 438.575
 },
 {
 "line": 51,
 "beat": "override-ask",
 "word": "allowing",
-"start": 438.875,
-"end": 439.325
+"start": 438.575,
+"end": 439.025
 },
 {
 "line": 51,
 "beat": "override-ask",
 "word": "it",
-"start": 439.325,
-"end": 439.6
+"start": 439.025,
+"end": 439.3
 },
 {
 "line": 51,
 "beat": "override-ask",
 "word": "Bob",
-"start": 439.7,
-"end": 440.013
+"start": 439.4,
+"end": 439.713
 },
 {
 "line": 51,
 "beat": "override-ask",
 "word": "signs",
-"start": 440.013,
-"end": 440.35
+"start": 439.713,
+"end": 440.05
 },
 {
 "line": 51,
 "beat": "override-ask",
 "word": "off",
-"start": 440.35,
-"end": 440.538
+"start": 440.05,
+"end": 440.238
 },
 {
 "line": 51,
 "beat": "override-ask",
 "word": "on",
-"start": 440.538,
-"end": 440.663
+"start": 440.238,
+"end": 440.363
 },
 {
 "line": 51,
 "beat": "override-ask",
 "word": "this",
-"start": 440.663,
-"end": 440.825
+"start": 440.363,
+"end": 440.525
 },
 {
 "line": 51,
 "beat": "override-ask",
 "word": "close",
-"start": 440.825,
-"end": 441.325
+"start": 440.525,
+"end": 441.025
 },
 {
 "line": 51,
 "beat": "override-ask",
 "word": "and",
-"start": 441.325,
-"end": 441.45
+"start": 441.025,
+"end": 441.15
 },
 {
 "line": 51,
 "beat": "override-ask",
 "word": "takes",
-"start": 441.45,
-"end": 441.738
+"start": 441.15,
+"end": 441.438
 },
 {
 "line": 51,
 "beat": "override-ask",
 "word": "responsibility",
-"start": 441.738,
-"end": 442.575
+"start": 441.438,
+"end": 442.275
 },
 {
 "line": 51,
 "beat": "override-ask",
 "word": "for",
-"start": 442.575,
-"end": 442.8
+"start": 442.275,
+"end": 442.5
 },
 {
 "line": 51,
 "beat": "override-ask",
 "word": "it",
-"start": 442.8,
-"end": 443.2
+"start": 442.5,
+"end": 442.9
 },
 {
 "line": 51,
 "beat": "override-ask",
 "word": "and",
-"start": 443.3,
-"end": 443.425
+"start": 443.0,
+"end": 443.125
 },
 {
 "line": 51,
 "beat": "override-ask",
 "word": "Dam's",
-"start": 443.425,
-"end": 443.8
+"start": 443.125,
+"end": 443.5
 },
 {
 "line": 51,
 "beat": "override-ask",
 "word": "security",
-"start": 443.8,
-"end": 444.4
+"start": 443.5,
+"end": 444.1
 },
 {
 "line": 51,
 "beat": "override-ask",
 "word": "log",
-"start": 444.4,
-"end": 444.725
+"start": 444.1,
+"end": 444.425
 },
 {
 "line": 51,
 "beat": "override-ask",
 "word": "records",
-"start": 444.725,
-"end": 445.175
+"start": 444.425,
+"end": 444.875
 },
 {
 "line": 51,
 "beat": "override-ask",
 "word": "that",
-"start": 445.175,
-"end": 445.313
+"start": 444.875,
+"end": 445.013
 },
 {
 "line": 51,
 "beat": "override-ask",
 "word": "it",
-"start": 445.313,
-"end": 445.388
+"start": 445.013,
+"end": 445.088
 },
 {
 "line": 51,
 "beat": "override-ask",
 "word": "was",
-"start": 445.388,
-"end": 445.563
+"start": 445.088,
+"end": 445.263
 },
 {
 "line": 51,
 "beat": "override-ask",
 "word": "Bob",
-"start": 445.563,
-"end": 445.913
+"start": 445.263,
+"end": 445.613
 },
 {
 "line": 51,
 "beat": "override-ask",
 "word": "who",
-"start": 445.913,
-"end": 446.05
+"start": 445.613,
+"end": 445.75
 },
 {
 "line": 51,
 "beat": "override-ask",
 "word": "answered",
-"start": 446.05,
-"end": 446.95
+"start": 445.75,
+"end": 446.65
 },
 {
 "line": 51,
 "beat": "override-ask",
 "word": "He",
-"start": 447.113,
-"end": 447.3
+"start": 446.813,
+"end": 447.0
 },
 {
 "line": 51,
 "beat": "override-ask",
 "word": "allows",
-"start": 447.3,
-"end": 447.7
+"start": 447.0,
+"end": 447.4
 },
 {
 "line": 51,
 "beat": "override-ask",
 "word": "it",
-"start": 447.7,
-"end": 447.875
+"start": 447.4,
+"end": 447.575
 },
 {
 "line": 51,
 "beat": "override-ask",
 "word": "this",
-"start": 447.925,
-"end": 448.125
+"start": 447.625,
+"end": 447.825
 },
 {
 "line": 51,
 "beat": "override-ask",
 "word": "once",
-"start": 448.125,
-"end": 448.725
+"start": 447.825,
+"end": 448.425
 },
 {
 "line": 52,
 "beat": "override-ask",
 "word": "The",
-"start": 450.525,
+"start": 450.225,
+"end": 450.35
+},
+{
+"line": 52,
+"beat": "override-ask",
+"word": "issue",
+"start": 450.35,
 "end": 450.65
 },
 {
 "line": 52,
 "beat": "override-ask",
-"word": "issue",
-"start": 450.65,
-"end": 450.95
-},
-{
-"line": 52,
-"beat": "override-ask",
 "word": "closes",
-"start": 450.95,
-"end": 451.775
+"start": 450.65,
+"end": 451.475
 },
 {
 "line": 52,
 "beat": "override-ask",
 "word": "His",
-"start": 451.875,
-"end": 452.075
+"start": 451.575,
+"end": 451.775
 },
 {
 "line": 52,
 "beat": "override-ask",
 "word": "answer",
-"start": 452.075,
-"end": 452.475
+"start": 451.775,
+"end": 452.175
 },
 {
 "line": 52,
 "beat": "override-ask",
 "word": "counts",
-"start": 452.475,
-"end": 452.8
+"start": 452.175,
+"end": 452.5
 },
 {
 "line": 52,
 "beat": "override-ask",
 "word": "for",
-"start": 452.8,
-"end": 452.913
+"start": 452.5,
+"end": 452.613
 },
 {
 "line": 52,
 "beat": "override-ask",
 "word": "this",
-"start": 452.913,
-"end": 453.063
+"start": 452.613,
+"end": 452.763
 },
 {
 "line": 52,
 "beat": "override-ask",
 "word": "one",
-"start": 453.063,
-"end": 453.225
+"start": 452.763,
+"end": 452.925
 },
 {
 "line": 52,
 "beat": "override-ask",
 "word": "call",
-"start": 453.225,
-"end": 453.5
+"start": 452.925,
+"end": 453.2
 },
 {
 "line": 52,
 "beat": "override-ask",
 "word": "only",
-"start": 453.5,
-"end": 454.075
+"start": 453.2,
+"end": 453.775
 },
 {
 "line": 52,
 "beat": "override-ask",
 "word": "the",
-"start": 454.2,
-"end": 454.3
+"start": 453.9,
+"end": 454.0
 },
 {
 "line": 52,
 "beat": "override-ask",
 "word": "next",
-"start": 454.3,
-"end": 454.6
+"start": 454.0,
+"end": 454.3
 },
 {
 "line": 52,
 "beat": "override-ask",
 "word": "close",
-"start": 454.6,
-"end": 454.963
+"start": 454.3,
+"end": 454.663
 },
 {
 "line": 52,
 "beat": "override-ask",
 "word": "asks",
-"start": 454.963,
-"end": 455.288
+"start": 454.663,
+"end": 454.988
 },
 {
 "line": 52,
 "beat": "override-ask",
 "word": "again",
-"start": 455.288,
-"end": 455.925
+"start": 454.988,
+"end": 455.625
 },
 {
 "line": 53,
 "beat": "block",
 "word": "Alice",
-"start": 458.575,
-"end": 458.9
+"start": 458.275,
+"end": 458.6
 },
 {
 "line": 53,
 "beat": "block",
 "word": "can",
-"start": 458.9,
-"end": 459.013
+"start": 458.6,
+"end": 458.713
 },
 {
 "line": 53,
 "beat": "block",
 "word": "make",
-"start": 459.013,
-"end": 459.225
+"start": 458.713,
+"end": 458.925
 },
 {
 "line": 53,
 "beat": "block",
 "word": "the",
-"start": 459.225,
-"end": 459.325
+"start": 458.925,
+"end": 459.025
 },
 {
 "line": 53,
 "beat": "block",
 "word": "workbench",
-"start": 459.325,
-"end": 459.725
+"start": 459.025,
+"end": 459.425
 },
 {
 "line": 53,
 "beat": "block",
 "word": "stricter",
-"start": 459.725,
-"end": 460.163
+"start": 459.425,
+"end": 459.863
 },
 {
 "line": 53,
 "beat": "block",
 "word": "too",
-"start": 460.163,
-"end": 460.775
+"start": 459.863,
+"end": 460.475
 },
 {
 "line": 53,
 "beat": "block",
 "word": "She",
-"start": 460.963,
-"end": 461.1
+"start": 460.663,
+"end": 460.8
 },
 {
 "line": 53,
 "beat": "block",
 "word": "blocks",
-"start": 461.1,
-"end": 461.438
+"start": 460.8,
+"end": 461.138
 },
 {
 "line": 53,
 "beat": "block",
 "word": "its",
-"start": 461.438,
-"end": 461.575
+"start": 461.138,
+"end": 461.275
 },
 {
 "line": 53,
 "beat": "block",
 "word": "comments",
-"start": 461.575,
-"end": 462.175
+"start": 461.275,
+"end": 461.875
 },
 {
 "line": 53,
 "beat": "block",
 "word": "which",
-"start": 462.25,
-"end": 462.438
+"start": 461.95,
+"end": 462.138
 },
 {
 "line": 53,
 "beat": "block",
 "word": "its",
-"start": 462.438,
-"end": 462.6
+"start": 462.138,
+"end": 462.3
 },
 {
 "line": 53,
 "beat": "block",
 "word": "description",
-"start": 462.6,
-"end": 463.15
+"start": 462.3,
+"end": 462.85
 },
 {
 "line": 53,
 "beat": "block",
 "word": "allowed",
-"start": 463.15,
-"end": 463.875
+"start": 462.85,
+"end": 463.575
 },
 {
 "line": 54,
 "beat": "block-ask",
 "word": "Then",
-"start": 466.35,
-"end": 466.563
+"start": 466.05,
+"end": 466.263
 },
 {
 "line": 54,
 "beat": "block-ask",
 "word": "she",
-"start": 466.563,
+"start": 466.263,
+"end": 466.438
+},
+{
+"line": 54,
+"beat": "block-ask",
+"word": "asks",
+"start": 466.438,
 "end": 466.738
 },
 {
 "line": 54,
 "beat": "block-ask",
-"word": "asks",
-"start": 466.738,
-"end": 467.038
-},
-{
-"line": 54,
-"beat": "block-ask",
 "word": "it",
-"start": 467.038,
-"end": 467.125
+"start": 466.738,
+"end": 466.825
 },
 {
 "line": 54,
 "beat": "block-ask",
 "word": "to",
-"start": 467.125,
-"end": 467.25
+"start": 466.825,
+"end": 466.95
 },
 {
 "line": 54,
 "beat": "block-ask",
 "word": "comment",
-"start": 467.25,
-"end": 467.913
+"start": 466.95,
+"end": 467.613
 },
 {
 "line": 54,
 "beat": "block-ask",
 "word": "that",
-"start": 467.913,
-"end": 468.038
+"start": 467.613,
+"end": 467.738
 },
 {
 "line": 54,
 "beat": "block-ask",
 "word": "a",
-"start": 468.038,
-"end": 468.1
+"start": 467.738,
+"end": 467.8
 },
 {
 "line": 54,
 "beat": "block-ask",
 "word": "retest",
-"start": 468.1,
-"end": 468.6
+"start": 467.8,
+"end": 468.3
 },
 {
 "line": 54,
 "beat": "block-ask",
 "word": "is",
-"start": 468.6,
-"end": 468.738
+"start": 468.3,
+"end": 468.438
 },
 {
 "line": 54,
 "beat": "block-ask",
 "word": "scheduled",
-"start": 468.738,
-"end": 469.25
+"start": 468.438,
+"end": 468.95
 },
 {
 "line": 54,
 "beat": "block-ask",
 "word": "for",
-"start": 469.25,
-"end": 469.375
+"start": 468.95,
+"end": 469.075
 },
 {
 "line": 54,
 "beat": "block-ask",
 "word": "Monday",
-"start": 469.375,
-"end": 470.075
+"start": 469.075,
+"end": 469.775
 },
 {
 "line": 55,
 "beat": "block-ask",
 "word": "Refused",
-"start": 474.125,
-"end": 474.825
+"start": 473.825,
+"end": 474.525
 },
 {
 "line": 55,
 "beat": "block-ask",
 "word": "and",
-"start": 474.9,
-"end": 475.013
+"start": 474.6,
+"end": 474.713
 },
 {
 "line": 55,
 "beat": "block-ask",
 "word": "the",
-"start": 475.013,
-"end": 475.1
+"start": 474.713,
+"end": 474.8
 },
 {
 "line": 55,
 "beat": "block-ask",
 "word": "reason",
-"start": 475.1,
-"end": 475.525
+"start": 474.8,
+"end": 475.225
 },
 {
 "line": 55,
 "beat": "block-ask",
 "word": "names",
-"start": 475.525,
-"end": 475.838
+"start": 475.225,
+"end": 475.538
 },
 {
 "line": 55,
 "beat": "block-ask",
 "word": "Alice's",
-"start": 475.838,
-"end": 476.35
+"start": 475.538,
+"end": 476.05
 },
 {
 "line": 55,
 "beat": "block-ask",
 "word": "own",
-"start": 476.35,
-"end": 476.563
+"start": 476.05,
+"end": 476.263
 },
 {
 "line": 55,
 "beat": "block-ask",
 "word": "setting",
-"start": 476.563,
-"end": 477.15
+"start": 476.263,
+"end": 476.85
 },
 {
 "line": 55,
 "beat": "block-ask",
 "word": "not",
-"start": 477.25,
-"end": 477.438
+"start": 476.95,
+"end": 477.138
 },
 {
 "line": 55,
 "beat": "block-ask",
 "word": "the",
-"start": 477.438,
-"end": 477.513
+"start": 477.138,
+"end": 477.213
 },
 {
 "line": 55,
 "beat": "block-ask",
 "word": "description",
-"start": 477.513,
-"end": 478.375
+"start": 477.213,
+"end": 478.075
 },
 {
 "line": 56,
 "beat": "a2-relabel",
 "word": "Reopening",
-"start": 481.0,
-"end": 481.488
+"start": 480.7,
+"end": 481.188
 },
 {
 "line": 56,
 "beat": "a2-relabel",
 "word": "the",
-"start": 481.488,
-"end": 481.625
+"start": 481.188,
+"end": 481.325
 },
 {
 "line": 56,
 "beat": "a2-relabel",
 "word": "issue",
-"start": 481.625,
-"end": 482.275
+"start": 481.325,
+"end": 481.975
 },
 {
 "line": 56,
 "beat": "a2-relabel",
 "word": "Bob",
-"start": 482.438,
-"end": 482.725
+"start": 482.138,
+"end": 482.425
 },
 {
 "line": 56,
 "beat": "a2-relabel",
 "word": "then",
-"start": 482.725,
-"end": 482.95
+"start": 482.425,
+"end": 482.65
 },
 {
 "line": 56,
 "beat": "a2-relabel",
 "word": "tries",
-"start": 482.95,
-"end": 483.275
+"start": 482.65,
+"end": 482.975
 },
 {
 "line": 56,
 "beat": "a2-relabel",
 "word": "to",
-"start": 483.275,
-"end": 483.413
+"start": 482.975,
+"end": 483.113
 },
 {
 "line": 56,
 "beat": "a2-relabel",
 "word": "send",
-"start": 483.413,
-"end": 483.638
+"start": 483.113,
+"end": 483.338
 },
 {
 "line": 56,
 "beat": "a2-relabel",
 "word": "it",
-"start": 483.638,
-"end": 483.725
+"start": 483.338,
+"end": 483.425
 },
 {
 "line": 56,
 "beat": "a2-relabel",
 "word": "back",
-"start": 483.725,
-"end": 484.05
+"start": 483.425,
+"end": 483.75
 },
 {
 "line": 56,
 "beat": "a2-relabel",
 "word": "through",
-"start": 484.05,
-"end": 484.263
+"start": 483.75,
+"end": 483.963
 },
 {
 "line": 56,
 "beat": "a2-relabel",
 "word": "Q-A",
-"start": 484.263,
-"end": 484.625
+"start": 483.963,
+"end": 484.325
 },
 {
 "line": 56,
 "beat": "a2-relabel",
 "word": "sign-off",
-"start": 484.625,
-"end": 485.125
+"start": 484.325,
+"end": 484.825
 },
 {
 "line": 56,
 "beat": "a2-relabel",
 "word": "instead",
-"start": 485.125,
-"end": 485.925
+"start": 484.825,
+"end": 485.625
 },
 {
 "line": 56,
 "beat": "a2-relabel",
 "word": "setting",
-"start": 486.088,
-"end": 486.413
+"start": 485.788,
+"end": 486.113
 },
 {
 "line": 56,
 "beat": "a2-relabel",
 "word": "the",
-"start": 486.413,
-"end": 486.5
+"start": 486.113,
+"end": 486.2
 },
 {
 "line": 56,
 "beat": "a2-relabel",
 "word": "label",
-"start": 486.5,
+"start": 486.2,
+"end": 486.525
+},
+{
+"line": 56,
+"beat": "a2-relabel",
+"word": "back",
+"start": 486.525,
 "end": 486.825
 },
 {
 "line": 56,
 "beat": "a2-relabel",
-"word": "back",
-"start": 486.825,
-"end": 487.125
-},
-{
-"line": 56,
-"beat": "a2-relabel",
 "word": "to",
-"start": 487.125,
-"end": 487.213
+"start": 486.825,
+"end": 486.913
 },
 {
 "line": 56,
 "beat": "a2-relabel",
 "word": "needs",
-"start": 487.213,
-"end": 487.438
+"start": 486.913,
+"end": 487.138
 },
 {
 "line": 56,
 "beat": "a2-relabel",
 "word": "a",
-"start": 487.438,
-"end": 487.538
+"start": 487.138,
+"end": 487.238
 },
 {
 "line": 56,
 "beat": "a2-relabel",
 "word": "fix",
-"start": 487.538,
-"end": 488.2
+"start": 487.238,
+"end": 487.9
 },
 {
 "line": 57,
 "beat": "a2-relabel",
 "word": "This",
-"start": 489.025,
-"end": 489.225
+"start": 488.725,
+"end": 488.925
 },
 {
 "line": 57,
 "beat": "a2-relabel",
 "word": "is",
-"start": 489.225,
-"end": 489.375
+"start": 488.925,
+"end": 489.075
 },
 {
 "line": 57,
 "beat": "a2-relabel",
 "word": "denied",
-"start": 489.375,
-"end": 489.8
+"start": 489.075,
+"end": 489.5
 },
 {
 "line": 57,
 "beat": "a2-relabel",
 "word": "as",
-"start": 489.8,
-"end": 489.95
+"start": 489.5,
+"end": 489.65
 },
 {
 "line": 57,
 "beat": "a2-relabel",
 "word": "well",
-"start": 489.95,
-"end": 490.425
+"start": 489.65,
+"end": 490.125
 },
 {
 "line": 57,
 "beat": "a2-relabel",
 "word": "Q-A",
-"start": 490.563,
-"end": 490.9
+"start": 490.263,
+"end": 490.6
 },
 {
 "line": 57,
 "beat": "a2-relabel",
 "word": "sign-off",
-"start": 490.9,
-"end": 491.45
+"start": 490.6,
+"end": 491.15
 },
 {
 "line": 57,
 "beat": "a2-relabel",
 "word": "never",
-"start": 491.45,
-"end": 491.725
+"start": 491.15,
+"end": 491.425
 },
 {
 "line": 57,
 "beat": "a2-relabel",
 "word": "relabels",
-"start": 491.725,
-"end": 492.25
+"start": 491.425,
+"end": 491.95
 },
 {
 "line": 57,
 "beat": "a2-relabel",
 "word": "issues",
-"start": 492.25,
-"end": 493.0
+"start": 491.95,
+"end": 492.7
 },
 {
 "line": 58,
 "beat": "a2-close",
 "word": "Then",
-"start": 496.125,
-"end": 496.288
+"start": 495.825,
+"end": 495.988
 },
 {
 "line": 58,
 "beat": "a2-close",
 "word": "Alice",
-"start": 496.288,
-"end": 496.625
+"start": 495.988,
+"end": 496.325
 },
 {
 "line": 58,
 "beat": "a2-close",
 "word": "asks",
-"start": 496.625,
-"end": 496.95
+"start": 496.325,
+"end": 496.65
 },
 {
 "line": 58,
 "beat": "a2-close",
 "word": "Q-A",
-"start": 496.95,
-"end": 497.275
+"start": 496.65,
+"end": 496.975
 },
 {
 "line": 58,
 "beat": "a2-close",
 "word": "sign-off",
-"start": 497.275,
-"end": 498.013
+"start": 496.975,
+"end": 497.713
 },
 {
 "line": 58,
 "beat": "a2-close",
 "word": "to",
-"start": 498.013,
-"end": 498.15
+"start": 497.713,
+"end": 497.85
 },
 {
 "line": 58,
 "beat": "a2-close",
 "word": "close",
-"start": 498.15,
-"end": 498.463
+"start": 497.85,
+"end": 498.163
 },
 {
 "line": 58,
 "beat": "a2-close",
 "word": "the",
-"start": 498.463,
-"end": 498.575
+"start": 498.163,
+"end": 498.275
 },
 {
 "line": 58,
 "beat": "a2-close",
 "word": "issue",
-"start": 498.575,
-"end": 498.963
+"start": 498.275,
+"end": 498.663
 },
 {
 "line": 58,
 "beat": "a2-close",
 "word": "as",
-"start": 498.963,
-"end": 499.125
+"start": 498.663,
+"end": 498.825
 },
 {
 "line": 58,
 "beat": "a2-close",
 "word": "completed",
-"start": 499.125,
-"end": 499.9
+"start": 498.825,
+"end": 499.6
 },
 {
 "line": 59,
 "beat": "a2-close",
 "word": "This",
-"start": 503.45,
-"end": 503.625
+"start": 503.15,
+"end": 503.325
 },
 {
 "line": 59,
 "beat": "a2-close",
 "word": "is",
-"start": 503.625,
-"end": 503.75
+"start": 503.325,
+"end": 503.45
 },
 {
 "line": 59,
 "beat": "a2-close",
 "word": "allowed",
-"start": 503.75,
+"start": 503.45,
+"end": 503.925
+},
+{
+"line": 59,
+"beat": "a2-close",
+"word": "but",
+"start": 503.975,
+"end": 504.125
+},
+{
+"line": 59,
+"beat": "a2-close",
+"word": "it",
+"start": 504.125,
 "end": 504.225
 },
 {
 "line": 59,
 "beat": "a2-close",
-"word": "but",
-"start": 504.275,
-"end": 504.425
-},
-{
-"line": 59,
-"beat": "a2-close",
-"word": "it",
-"start": 504.425,
-"end": 504.525
-},
-{
-"line": 59,
-"beat": "a2-close",
 "word": "is",
-"start": 504.525,
-"end": 504.663
+"start": 504.225,
+"end": 504.363
 },
 {
 "line": 59,
 "beat": "a2-close",
 "word": "still",
-"start": 504.663,
-"end": 504.95
+"start": 504.363,
+"end": 504.65
 },
 {
 "line": 59,
 "beat": "a2-close",
 "word": "yellow",
-"start": 504.95,
-"end": 505.675
+"start": 504.65,
+"end": 505.375
 },
 {
 "line": 59,
 "beat": "a2-close",
 "word": "Proper",
-"start": 505.863,
-"end": 506.25
+"start": 505.563,
+"end": 505.95
 },
 {
 "line": 59,
 "beat": "a2-close",
 "word": "procedure",
-"start": 506.25,
-"end": 506.75
+"start": 505.95,
+"end": 506.45
 },
 {
 "line": 59,
 "beat": "a2-close",
 "word": "has",
-"start": 506.75,
-"end": 506.938
+"start": 506.45,
+"end": 506.638
 },
 {
 "line": 59,
 "beat": "a2-close",
 "word": "the",
-"start": 506.938,
-"end": 507.025
+"start": 506.638,
+"end": 506.725
 },
 {
 "line": 59,
 "beat": "a2-close",
 "word": "tester",
-"start": 507.025,
-"end": 507.425
+"start": 506.725,
+"end": 507.125
 },
 {
 "line": 59,
 "beat": "a2-close",
 "word": "verify",
-"start": 507.425,
-"end": 507.925
+"start": 507.125,
+"end": 507.625
 },
 {
 "line": 59,
 "beat": "a2-close",
 "word": "a",
-"start": 507.925,
-"end": 508.05
+"start": 507.625,
+"end": 507.75
 },
 {
 "line": 59,
 "beat": "a2-close",
 "word": "fix",
-"start": 508.05,
-"end": 508.563
+"start": 507.75,
+"end": 508.263
 },
 {
 "line": 59,
 "beat": "a2-close",
 "word": "and",
-"start": 508.563,
-"end": 508.713
+"start": 508.263,
+"end": 508.413
 },
 {
 "line": 59,
 "beat": "a2-close",
 "word": "close",
-"start": 508.713,
-"end": 509.038
+"start": 508.413,
+"end": 508.738
 },
 {
 "line": 59,
 "beat": "a2-close",
 "word": "the",
-"start": 509.038,
-"end": 509.15
+"start": 508.738,
+"end": 508.85
 },
 {
 "line": 59,
 "beat": "a2-close",
 "word": "issue",
-"start": 509.15,
-"end": 509.7
+"start": 508.85,
+"end": 509.4
 },
 {
 "line": 59,
 "beat": "a2-close",
 "word": "not",
-"start": 509.825,
-"end": 510.038
+"start": 509.525,
+"end": 509.738
 },
 {
 "line": 59,
 "beat": "a2-close",
 "word": "the",
-"start": 510.038,
-"end": 510.125
+"start": 509.738,
+"end": 509.825
 },
 {
 "line": 59,
 "beat": "a2-close",
 "word": "developer",
-"start": 510.125,
-"end": 511.025
+"start": 509.825,
+"end": 510.725
 },
 {
 "line": 59,
 "beat": "a2-close",
 "word": "That",
-"start": 511.2,
-"end": 511.45
+"start": 510.9,
+"end": 511.15
 },
 {
 "line": 59,
 "beat": "a2-close",
 "word": "is",
-"start": 511.45,
-"end": 511.6
+"start": 511.15,
+"end": 511.3
 },
 {
 "line": 59,
 "beat": "a2-close",
 "word": "company",
-"start": 511.6,
-"end": 511.95
+"start": 511.3,
+"end": 511.65
 },
 {
 "line": 59,
 "beat": "a2-close",
 "word": "procedure",
-"start": 511.95,
+"start": 511.65,
+"end": 512.35
+},
+{
+"line": 59,
+"beat": "a2-close",
+"word": "and",
+"start": 512.45,
+"end": 512.563
+},
+{
+"line": 59,
+"beat": "a2-close",
+"word": "it",
+"start": 512.563,
 "end": 512.65
 },
 {
 "line": 59,
 "beat": "a2-close",
-"word": "and",
-"start": 512.75,
-"end": 512.863
-},
-{
-"line": 59,
-"beat": "a2-close",
-"word": "it",
-"start": 512.863,
-"end": 512.95
-},
-{
-"line": 59,
-"beat": "a2-close",
 "word": "has",
-"start": 512.95,
-"end": 513.2
+"start": 512.65,
+"end": 512.9
 },
 {
 "line": 59,
 "beat": "a2-close",
 "word": "to",
-"start": 513.2,
-"end": 513.288
+"start": 512.9,
+"end": 512.988
 },
 {
 "line": 59,
 "beat": "a2-close",
 "word": "be",
-"start": 513.288,
-"end": 513.425
+"start": 512.988,
+"end": 513.125
 },
 {
 "line": 59,
 "beat": "a2-close",
 "word": "enforced",
-"start": 513.425,
-"end": 513.938
+"start": 513.125,
+"end": 513.638
 },
 {
 "line": 59,
 "beat": "a2-close",
 "word": "on",
-"start": 513.938,
-"end": 514.038
+"start": 513.638,
+"end": 513.738
 },
 {
 "line": 59,
 "beat": "a2-close",
 "word": "the",
-"start": 514.038,
-"end": 514.15
+"start": 513.738,
+"end": 513.85
 },
 {
 "line": 59,
 "beat": "a2-close",
 "word": "agent",
-"start": 514.15,
-"end": 514.875
+"start": 513.85,
+"end": 514.575
 },
 {
 "line": 60,
 "beat": "a2-signoff",
 "word": "With",
-"start": 517.475,
-"end": 517.613
+"start": 517.175,
+"end": 517.313
 },
 {
 "line": 60,
 "beat": "a2-signoff",
 "word": "the",
-"start": 517.613,
+"start": 517.313,
+"end": 517.425
+},
+{
+"line": 60,
+"beat": "a2-signoff",
+"word": "issue",
+"start": 517.425,
 "end": 517.725
 },
 {
 "line": 60,
 "beat": "a2-signoff",
-"word": "issue",
-"start": 517.725,
-"end": 518.025
-},
-{
-"line": 60,
-"beat": "a2-signoff",
 "word": "reopened",
-"start": 518.025,
-"end": 518.625
+"start": 517.725,
+"end": 518.325
 },
 {
 "line": 60,
 "beat": "a2-signoff",
 "word": "Bob",
-"start": 518.7,
-"end": 519.0
+"start": 518.4,
+"end": 518.7
 },
 {
 "line": 60,
 "beat": "a2-signoff",
 "word": "posts",
-"start": 519.0,
-"end": 519.388
+"start": 518.7,
+"end": 519.088
 },
 {
 "line": 60,
 "beat": "a2-signoff",
 "word": "the",
-"start": 519.388,
-"end": 519.488
+"start": 519.088,
+"end": 519.188
 },
 {
 "line": 60,
 "beat": "a2-signoff",
 "word": "same",
-"start": 519.488,
-"end": 519.813
+"start": 519.188,
+"end": 519.513
 },
 {
 "line": 60,
 "beat": "a2-signoff",
 "word": "sign-off",
-"start": 519.813,
-"end": 520.625
+"start": 519.513,
+"end": 520.325
 },
 {
 "line": 60,
 "beat": "a2-signoff",
 "word": "verified",
-"start": 520.763,
-"end": 521.55
+"start": 520.463,
+"end": 521.25
 },
 {
 "line": 60,
 "beat": "a2-signoff",
 "word": "Alice",
-"start": 521.688,
-"end": 522.05
+"start": 521.388,
+"end": 521.75
 },
 {
 "line": 60,
 "beat": "a2-signoff",
 "word": "resolved",
-"start": 522.05,
+"start": 521.75,
+"end": 522.25
+},
+{
+"line": 60,
+"beat": "a2-signoff",
+"word": "it",
+"start": 522.25,
 "end": 522.55
 },
 {
 "line": 60,
 "beat": "a2-signoff",
-"word": "it",
-"start": 522.55,
-"end": 522.85
-},
-{
-"line": 60,
-"beat": "a2-signoff",
 "word": "for",
-"start": 522.925,
-"end": 523.05
+"start": 522.625,
+"end": 522.75
 },
 {
 "line": 60,
 "beat": "a2-signoff",
 "word": "any",
-"start": 523.05,
-"end": 523.25
+"start": 522.75,
+"end": 522.95
 },
 {
 "line": 60,
 "beat": "a2-signoff",
 "word": "questions",
-"start": 523.25,
-"end": 523.875
+"start": 522.95,
+"end": 523.575
 },
 {
 "line": 60,
 "beat": "a2-signoff",
 "word": "reach",
-"start": 523.95,
-"end": 524.2
+"start": 523.65,
+"end": 523.9
 },
 {
 "line": 60,
 "beat": "a2-signoff",
 "word": "Alice",
-"start": 524.2,
-"end": 524.575
+"start": 523.9,
+"end": 524.275
 },
 {
 "line": 60,
 "beat": "a2-signoff",
 "word": "at",
-"start": 524.575,
-"end": 524.663
+"start": 524.275,
+"end": 524.363
 },
 {
 "line": 60,
 "beat": "a2-signoff",
 "word": "her",
-"start": 524.663,
-"end": 524.775
+"start": 524.363,
+"end": 524.475
 },
 {
 "line": 60,
 "beat": "a2-signoff",
 "word": "email",
-"start": 524.775,
-"end": 525.6
+"start": 524.475,
+"end": 525.3
 },
 {
 "line": 60,
 "beat": "a2-signoff",
 "word": "And",
-"start": 525.7,
-"end": 525.838
+"start": 525.4,
+"end": 525.538
 },
 {
 "line": 60,
 "beat": "a2-signoff",
 "word": "then",
-"start": 525.838,
-"end": 526.038
+"start": 525.538,
+"end": 525.738
 },
 {
 "line": 60,
 "beat": "a2-signoff",
 "word": "Q-A",
-"start": 526.038,
-"end": 526.413
+"start": 525.738,
+"end": 526.113
 },
 {
 "line": 60,
 "beat": "a2-signoff",
 "word": "sign-off",
-"start": 526.413,
-"end": 526.925
+"start": 526.113,
+"end": 526.625
 },
 {
 "line": 60,
 "beat": "a2-signoff",
 "word": "should",
-"start": 526.925,
-"end": 527.1
+"start": 526.625,
+"end": 526.8
 },
 {
 "line": 60,
 "beat": "a2-signoff",
 "word": "close",
-"start": 527.1,
-"end": 527.413
+"start": 526.8,
+"end": 527.113
 },
 {
 "line": 60,
 "beat": "a2-signoff",
 "word": "the",
-"start": 527.413,
-"end": 527.55
+"start": 527.113,
+"end": 527.25
 },
 {
 "line": 60,
 "beat": "a2-signoff",
 "word": "issue",
-"start": 527.55,
-"end": 528.225
+"start": 527.25,
+"end": 527.925
 },
 {
 "line": 61,
 "beat": "a2-signoff",
 "word": "This",
-"start": 531.875,
-"end": 532.05
+"start": 531.575,
+"end": 531.75
 },
 {
 "line": 61,
 "beat": "a2-signoff",
 "word": "is",
-"start": 532.05,
-"end": 532.175
+"start": 531.75,
+"end": 531.875
 },
 {
 "line": 61,
 "beat": "a2-signoff",
 "word": "allowed",
-"start": 532.175,
-"end": 532.6
+"start": 531.875,
+"end": 532.3
 },
 {
 "line": 61,
 "beat": "a2-signoff",
 "word": "too",
-"start": 532.6,
-"end": 533.05
+"start": 532.3,
+"end": 532.75
 },
 {
 "line": 61,
 "beat": "a2-signoff",
 "word": "and",
-"start": 533.163,
-"end": 533.338
+"start": 532.863,
+"end": 533.038
 },
 {
 "line": 61,
 "beat": "a2-signoff",
 "word": "still",
-"start": 533.338,
-"end": 533.625
+"start": 533.038,
+"end": 533.325
 },
 {
 "line": 61,
 "beat": "a2-signoff",
 "word": "yellow",
-"start": 533.625,
-"end": 534.425
+"start": 533.325,
+"end": 534.125
 },
 {
 "line": 61,
 "beat": "a2-signoff",
 "word": "The",
-"start": 534.588,
-"end": 534.763
+"start": 534.288,
+"end": 534.463
 },
 {
 "line": 61,
 "beat": "a2-signoff",
 "word": "agent",
-"start": 534.763,
-"end": 535.2
+"start": 534.463,
+"end": 534.9
 },
 {
 "line": 61,
 "beat": "a2-signoff",
 "word": "is",
-"start": 535.2,
-"end": 535.363
+"start": 534.9,
+"end": 535.063
 },
 {
 "line": 61,
 "beat": "a2-signoff",
 "word": "only",
-"start": 535.363,
-"end": 535.675
+"start": 535.063,
+"end": 535.375
 },
 {
 "line": 61,
 "beat": "a2-signoff",
 "word": "concerned",
-"start": 535.675,
-"end": 536.213
+"start": 535.375,
+"end": 535.913
 },
 {
 "line": 61,
 "beat": "a2-signoff",
 "word": "with",
-"start": 536.213,
-"end": 536.338
+"start": 535.913,
+"end": 536.038
 },
 {
 "line": 61,
 "beat": "a2-signoff",
 "word": "its",
-"start": 536.338,
-"end": 536.525
+"start": 536.038,
+"end": 536.225
 },
 {
 "line": 61,
 "beat": "a2-signoff",
 "word": "own",
-"start": 536.525,
-"end": 536.788
+"start": 536.225,
+"end": 536.488
 },
 {
 "line": 61,
 "beat": "a2-signoff",
 "word": "job",
-"start": 536.788,
-"end": 537.425
+"start": 536.488,
+"end": 537.125
 },
 {
 "line": 61,
 "beat": "a2-signoff",
 "word": "data",
-"start": 537.563,
-"end": 537.9
+"start": 537.263,
+"end": 537.6
 },
 {
 "line": 61,
 "beat": "a2-signoff",
 "word": "governance",
-"start": 537.9,
-"end": 538.375
+"start": 537.6,
+"end": 538.075
 },
 {
 "line": 61,
 "beat": "a2-signoff",
 "word": "and",
-"start": 538.375,
-"end": 538.5
+"start": 538.075,
+"end": 538.2
 },
 {
 "line": 61,
 "beat": "a2-signoff",
 "word": "company",
-"start": 538.5,
-"end": 538.875
+"start": 538.2,
+"end": 538.575
 },
 {
 "line": 61,
 "beat": "a2-signoff",
 "word": "policy",
-"start": 538.875,
-"end": 539.575
+"start": 538.575,
+"end": 539.275
 },
 {
 "line": 61,
 "beat": "a2-signoff",
 "word": "have",
-"start": 539.575,
-"end": 539.775
+"start": 539.275,
+"end": 539.475
 },
 {
 "line": 61,
 "beat": "a2-signoff",
 "word": "to",
-"start": 539.775,
-"end": 539.863
+"start": 539.475,
+"end": 539.563
 },
 {
 "line": 61,
 "beat": "a2-signoff",
 "word": "be",
-"start": 539.863,
-"end": 540.0
+"start": 539.563,
+"end": 539.7
 },
 {
 "line": 61,
 "beat": "a2-signoff",
 "word": "enforced",
-"start": 540.0,
-"end": 540.513
+"start": 539.7,
+"end": 540.213
 },
 {
 "line": 61,
 "beat": "a2-signoff",
 "word": "on",
-"start": 540.513,
-"end": 540.613
+"start": 540.213,
+"end": 540.313
 },
 {
 "line": 61,
 "beat": "a2-signoff",
 "word": "the",
-"start": 540.613,
-"end": 540.725
+"start": 540.313,
+"end": 540.425
 },
 {
 "line": 61,
 "beat": "a2-signoff",
 "word": "agent",
-"start": 540.725,
-"end": 541.45
+"start": 540.425,
+"end": 541.15
 },
 {
 "line": 62,
 "beat": "act2end",
 "word": "Now",
-"start": 544.125,
-"end": 544.438
+"start": 543.825,
+"end": 544.138
 },
 {
 "line": 62,
 "beat": "act2end",
 "word": "let's",
-"start": 544.438,
-"end": 544.688
+"start": 544.138,
+"end": 544.388
 },
 {
 "line": 62,
 "beat": "act2end",
 "word": "address",
-"start": 544.688,
-"end": 545.063
+"start": 544.388,
+"end": 544.763
 },
 {
 "line": 62,
 "beat": "act2end",
 "word": "access",
-"start": 545.063,
-"end": 545.525
+"start": 544.763,
+"end": 545.225
 },
 {
 "line": 62,
 "beat": "act2end",
 "word": "control",
-"start": 545.525,
-"end": 546.275
+"start": 545.225,
+"end": 545.975
 },
 {
 "line": 62,
 "beat": "act2end",
 "word": "and",
-"start": 546.275,
-"end": 546.425
+"start": 545.975,
+"end": 546.125
 },
 {
 "line": 62,
 "beat": "act2end",
 "word": "data",
-"start": 546.425,
-"end": 546.75
+"start": 546.125,
+"end": 546.45
 },
 {
 "line": 62,
 "beat": "act2end",
 "word": "governance",
-"start": 546.75,
-"end": 547.363
+"start": 546.45,
+"end": 547.063
 },
 {
 "line": 62,
 "beat": "act2end",
 "word": "in",
-"start": 547.363,
-"end": 547.463
+"start": 547.063,
+"end": 547.163
 },
 {
 "line": 62,
 "beat": "act2end",
 "word": "a",
-"start": 547.463,
-"end": 547.55
+"start": 547.163,
+"end": 547.25
 },
 {
 "line": 62,
 "beat": "act2end",
 "word": "company",
-"start": 547.55,
-"end": 547.95
+"start": 547.25,
+"end": 547.65
 },
 {
 "line": 62,
 "beat": "act2end",
 "word": "policy",
-"start": 547.95,
-"end": 548.8
+"start": 547.65,
+"end": 548.5
 },
 {
 "line": 62,
 "beat": "act2end",
 "word": "that",
-"start": 548.8,
-"end": 548.963
+"start": 548.5,
+"end": 548.663
 },
 {
 "line": 62,
 "beat": "act2end",
 "word": "applies",
-"start": 548.963,
-"end": 549.425
+"start": 548.663,
+"end": 549.125
 },
 {
 "line": 62,
 "beat": "act2end",
 "word": "to",
-"start": 549.425,
-"end": 549.563
+"start": 549.125,
+"end": 549.263
 },
 {
 "line": 62,
 "beat": "act2end",
 "word": "all",
-"start": 549.563,
-"end": 549.825
+"start": 549.263,
+"end": 549.525
 },
 {
 "line": 62,
 "beat": "act2end",
 "word": "agents",
-"start": 549.825,
-"end": 550.325
+"start": 549.525,
+"end": 550.025
 },
 {
 "line": 62,
 "beat": "act2end",
 "word": "in",
-"start": 550.325,
-"end": 550.413
+"start": 550.025,
+"end": 550.113
 },
 {
 "line": 62,
 "beat": "act2end",
 "word": "the",
-"start": 550.413,
-"end": 550.5
+"start": 550.113,
+"end": 550.2
 },
 {
 "line": 62,
 "beat": "act2end",
 "word": "system",
-"start": 550.5,
-"end": 551.225
+"start": 550.2,
+"end": 550.925
 },
 {
 "line": 63,
 "beat": "policy",
 "word": "An",
-"start": 552.825,
-"end": 552.963
+"start": 552.525,
+"end": 552.663
 },
 {
 "line": 63,
 "beat": "policy",
 "word": "operator",
-"start": 552.963,
+"start": 552.663,
+"end": 553.275
+},
+{
+"line": 63,
+"beat": "policy",
+"word": "writes",
+"start": 553.275,
 "end": 553.575
 },
 {
 "line": 63,
 "beat": "policy",
-"word": "writes",
-"start": 553.575,
-"end": 553.875
-},
-{
-"line": 63,
-"beat": "policy",
 "word": "the",
-"start": 553.875,
-"end": 553.975
+"start": 553.575,
+"end": 553.675
 },
 {
 "line": 63,
 "beat": "policy",
 "word": "company",
-"start": 553.975,
-"end": 554.375
+"start": 553.675,
+"end": 554.075
 },
 {
 "line": 63,
 "beat": "policy",
 "word": "security",
-"start": 554.375,
-"end": 554.85
+"start": 554.075,
+"end": 554.55
 },
 {
 "line": 63,
 "beat": "policy",
 "word": "policy",
-"start": 554.85,
-"end": 555.338
+"start": 554.55,
+"end": 555.038
 },
 {
 "line": 63,
 "beat": "policy",
 "word": "once",
-"start": 555.338,
-"end": 555.975
+"start": 555.038,
+"end": 555.675
 },
 {
 "line": 63,
 "beat": "policy",
 "word": "in",
-"start": 556.1,
-"end": 556.25
+"start": 555.8,
+"end": 555.95
 },
 {
 "line": 63,
 "beat": "policy",
 "word": "plain",
-"start": 556.25,
-"end": 556.575
+"start": 555.95,
+"end": 556.275
 },
 {
 "line": 63,
 "beat": "policy",
 "word": "language",
-"start": 556.575,
-"end": 557.25
+"start": 556.275,
+"end": 556.95
 },
 {
 "line": 63,
 "beat": "policy",
 "word": "on",
-"start": 557.35,
-"end": 557.563
+"start": 557.05,
+"end": 557.263
 },
 {
 "line": 63,
 "beat": "policy",
 "word": "Dam's",
-"start": 557.563,
-"end": 557.988
+"start": 557.263,
+"end": 557.688
 },
 {
 "line": 63,
 "beat": "policy",
 "word": "operator",
-"start": 557.988,
-"end": 558.525
+"start": 557.688,
+"end": 558.225
 },
 {
 "line": 63,
 "beat": "policy",
 "word": "page",
-"start": 558.525,
-"end": 559.175
+"start": 558.225,
+"end": 558.875
 },
 {
 "line": 64,
 "beat": "policy-text",
 "word": "Developers",
-"start": 560.325,
-"end": 561.0
+"start": 560.025,
+"end": 560.7
 },
 {
 "line": 64,
 "beat": "policy-text",
 "word": "and",
-"start": 561.0,
-"end": 561.125
+"start": 560.7,
+"end": 560.825
 },
 {
 "line": 64,
 "beat": "policy-text",
 "word": "testers",
-"start": 561.125,
-"end": 561.688
+"start": 560.825,
+"end": 561.388
 },
 {
 "line": 64,
 "beat": "policy-text",
 "word": "may",
-"start": 561.688,
-"end": 561.938
+"start": 561.388,
+"end": 561.638
 },
 {
 "line": 64,
 "beat": "policy-text",
 "word": "read",
-"start": 561.938,
-"end": 562.2
+"start": 561.638,
+"end": 561.9
 },
 {
 "line": 64,
 "beat": "policy-text",
 "word": "issues",
-"start": 562.2,
-"end": 562.9
+"start": 561.9,
+"end": 562.6
 },
 {
 "line": 64,
 "beat": "policy-text",
 "word": "comment",
-"start": 563.013,
-"end": 563.413
+"start": 562.713,
+"end": 563.113
 },
 {
 "line": 64,
 "beat": "policy-text",
 "word": "on",
-"start": 563.413,
+"start": 563.113,
+"end": 563.263
+},
+{
+"line": 64,
+"beat": "policy-text",
+"word": "them",
+"start": 563.263,
 "end": 563.563
 },
 {
 "line": 64,
 "beat": "policy-text",
-"word": "them",
-"start": 563.563,
-"end": 563.863
-},
-{
-"line": 64,
-"beat": "policy-text",
 "word": "and",
-"start": 563.863,
-"end": 564.025
+"start": 563.563,
+"end": 563.725
 },
 {
 "line": 64,
 "beat": "policy-text",
 "word": "label",
-"start": 564.025,
-"end": 564.4
+"start": 563.725,
+"end": 564.1
 },
 {
 "line": 64,
 "beat": "policy-text",
 "word": "them",
-"start": 564.4,
-"end": 565.075
+"start": 564.1,
+"end": 564.775
 },
 {
 "line": 64,
 "beat": "policy-text",
 "word": "Only",
-"start": 565.238,
-"end": 565.588
+"start": 564.938,
+"end": 565.288
 },
 {
 "line": 64,
 "beat": "policy-text",
 "word": "testers",
-"start": 565.588,
-"end": 566.1
+"start": 565.288,
+"end": 565.8
 },
 {
 "line": 64,
 "beat": "policy-text",
 "word": "close",
-"start": 566.1,
-"end": 566.413
+"start": 565.8,
+"end": 566.113
 },
 {
 "line": 64,
 "beat": "policy-text",
 "word": "an",
-"start": 566.413,
-"end": 566.5
+"start": 566.113,
+"end": 566.2
 },
 {
 "line": 64,
 "beat": "policy-text",
 "word": "issue",
-"start": 566.5,
-"end": 567.225
+"start": 566.2,
+"end": 566.925
 },
 {
 "line": 64,
 "beat": "policy-text",
 "word": "Personal",
-"start": 567.388,
-"end": 567.9
+"start": 567.088,
+"end": 567.6
 },
 {
 "line": 64,
 "beat": "policy-text",
 "word": "data",
-"start": 567.9,
-"end": 568.313
+"start": 567.6,
+"end": 568.013
 },
 {
 "line": 64,
 "beat": "policy-text",
 "word": "and",
-"start": 568.313,
-"end": 568.438
+"start": 568.013,
+"end": 568.138
 },
 {
 "line": 64,
 "beat": "policy-text",
 "word": "restricted",
-"start": 568.438,
-"end": 568.95
+"start": 568.138,
+"end": 568.65
 },
 {
 "line": 64,
 "beat": "policy-text",
 "word": "data",
-"start": 568.95,
+"start": 568.65,
+"end": 569.175
+},
+{
+"line": 64,
+"beat": "policy-text",
+"word": "must",
+"start": 569.175,
 "end": 569.475
 },
 {
 "line": 64,
 "beat": "policy-text",
-"word": "must",
-"start": 569.475,
-"end": 569.775
-},
-{
-"line": 64,
-"beat": "policy-text",
 "word": "not",
-"start": 569.775,
-"end": 569.988
+"start": 569.475,
+"end": 569.688
 },
 {
 "line": 64,
 "beat": "policy-text",
 "word": "be",
-"start": 569.988,
-"end": 570.138
+"start": 569.688,
+"end": 569.838
 },
 {
 "line": 64,
 "beat": "policy-text",
 "word": "sent",
-"start": 570.138,
-"end": 570.45
+"start": 569.838,
+"end": 570.15
 },
 {
 "line": 64,
 "beat": "policy-text",
 "word": "to",
-"start": 570.45,
-"end": 570.575
+"start": 570.15,
+"end": 570.275
 },
 {
 "line": 64,
 "beat": "policy-text",
 "word": "an",
-"start": 570.575,
-"end": 570.725
+"start": 570.275,
+"end": 570.425
 },
 {
 "line": 64,
 "beat": "policy-text",
 "word": "untrusted",
-"start": 570.725,
-"end": 571.425
+"start": 570.425,
+"end": 571.125
 },
 {
 "line": 64,
 "beat": "policy-text",
 "word": "external",
-"start": 571.425,
-"end": 571.975
+"start": 571.125,
+"end": 571.675
 },
 {
 "line": 64,
 "beat": "policy-text",
 "word": "destination",
-"start": 571.975,
-"end": 573.025
+"start": 571.675,
+"end": 572.725
 },
 {
 "line": 65,
 "beat": "split",
 "word": "Sentry",
-"start": 574.175,
-"end": 574.525
+"start": 573.875,
+"end": 574.225
 },
 {
 "line": 65,
 "beat": "split",
 "word": "takes",
-"start": 574.525,
-"end": 574.813
+"start": 574.225,
+"end": 574.513
 },
 {
 "line": 65,
 "beat": "split",
 "word": "in",
-"start": 574.813,
-"end": 574.913
+"start": 574.513,
+"end": 574.613
 },
 {
 "line": 65,
 "beat": "split",
 "word": "the",
-"start": 574.913,
-"end": 575.0
+"start": 574.613,
+"end": 574.7
 },
 {
 "line": 65,
 "beat": "split",
 "word": "security",
-"start": 575.0,
-"end": 575.475
+"start": 574.7,
+"end": 575.175
 },
 {
 "line": 65,
 "beat": "split",
 "word": "policy",
-"start": 575.475,
-"end": 576.038
+"start": 575.175,
+"end": 575.738
 },
 {
 "line": 65,
 "beat": "split",
 "word": "and",
-"start": 576.038,
-"end": 576.175
+"start": 575.738,
+"end": 575.875
 },
 {
 "line": 65,
 "beat": "split",
 "word": "builds",
-"start": 576.175,
-"end": 576.525
+"start": 575.875,
+"end": 576.225
 },
 {
 "line": 65,
 "beat": "split",
 "word": "the",
-"start": 576.525,
-"end": 576.625
+"start": 576.225,
+"end": 576.325
 },
 {
 "line": 65,
 "beat": "split",
 "word": "corresponding",
-"start": 576.625,
-"end": 577.4
+"start": 576.325,
+"end": 577.1
 },
 {
 "line": 65,
 "beat": "split",
 "word": "rules",
-"start": 577.4,
-"end": 578.25
+"start": 577.1,
+"end": 577.95
 },
 {
 "line": 65,
 "beat": "split",
 "word": "Some",
-"start": 578.425,
-"end": 578.675
+"start": 578.125,
+"end": 578.375
 },
 {
 "line": 65,
 "beat": "split",
 "word": "grant",
-"start": 578.675,
-"end": 579.25
+"start": 578.375,
+"end": 578.95
 },
 {
 "line": 65,
 "beat": "split",
 "word": "developers",
-"start": 579.35,
-"end": 580.025
+"start": 579.05,
+"end": 579.725
 },
 {
 "line": 65,
 "beat": "split",
 "word": "and",
-"start": 580.025,
-"end": 580.163
+"start": 579.725,
+"end": 579.863
 },
 {
 "line": 65,
 "beat": "split",
 "word": "testers",
-"start": 580.163,
-"end": 580.688
+"start": 579.863,
+"end": 580.388
 },
 {
 "line": 65,
 "beat": "split",
 "word": "may",
-"start": 580.688,
-"end": 580.95
+"start": 580.388,
+"end": 580.65
 },
 {
 "line": 65,
 "beat": "split",
 "word": "read",
-"start": 580.95,
-"end": 581.4
+"start": 580.65,
+"end": 581.1
 },
 {
 "line": 65,
 "beat": "split",
 "word": "comment",
-"start": 581.513,
-"end": 582.038
+"start": 581.213,
+"end": 581.738
 },
 {
 "line": 65,
 "beat": "split",
 "word": "and",
-"start": 582.038,
-"end": 582.175
+"start": 581.738,
+"end": 581.875
 },
 {
 "line": 65,
 "beat": "split",
 "word": "label",
-"start": 582.175,
-"end": 582.925
+"start": 581.875,
+"end": 582.625
 },
 {
 "line": 65,
 "beat": "split",
 "word": "Some",
-"start": 583.075,
-"end": 583.35
+"start": 582.775,
+"end": 583.05
 },
 {
 "line": 65,
 "beat": "split",
 "word": "restrict",
-"start": 583.35,
-"end": 584.075
+"start": 583.05,
+"end": 583.775
 },
 {
 "line": 65,
 "beat": "split",
 "word": "only",
-"start": 584.175,
-"end": 584.475
+"start": 583.875,
+"end": 584.175
 },
 {
 "line": 65,
 "beat": "split",
 "word": "testers",
-"start": 584.475,
-"end": 584.95
+"start": 584.175,
+"end": 584.65
 },
 {
 "line": 65,
 "beat": "split",
 "word": "close",
-"start": 584.95,
-"end": 585.238
+"start": 584.65,
+"end": 584.938
 },
 {
 "line": 65,
 "beat": "split",
 "word": "an",
-"start": 585.238,
-"end": 585.325
+"start": 584.938,
+"end": 585.025
 },
 {
 "line": 65,
 "beat": "split",
 "word": "issue",
-"start": 585.325,
-"end": 586.1
+"start": 585.025,
+"end": 585.8
 },
 {
 "line": 65,
 "beat": "split",
 "word": "And",
-"start": 586.225,
-"end": 586.363
+"start": 585.925,
+"end": 586.063
 },
 {
 "line": 65,
 "beat": "split",
 "word": "a",
-"start": 586.363,
-"end": 586.438
+"start": 586.063,
+"end": 586.138
 },
 {
 "line": 65,
 "beat": "split",
 "word": "data",
-"start": 586.438,
-"end": 586.85
+"start": 586.138,
+"end": 586.55
 },
 {
 "line": 65,
 "beat": "split",
 "word": "governance",
-"start": 586.85,
-"end": 587.3
+"start": 586.55,
+"end": 587.0
 },
 {
 "line": 65,
 "beat": "split",
 "word": "rule",
-"start": 587.3,
-"end": 587.7
+"start": 587.0,
+"end": 587.4
 },
 {
 "line": 65,
 "beat": "split",
 "word": "for",
-"start": 587.775,
-"end": 587.925
+"start": 587.475,
+"end": 587.625
 },
 {
 "line": 65,
 "beat": "split",
 "word": "personal",
-"start": 587.925,
-"end": 588.4
+"start": 587.625,
+"end": 588.1
 },
 {
 "line": 65,
 "beat": "split",
 "word": "data",
-"start": 588.4,
-"end": 589.0
+"start": 588.1,
+"end": 588.7
 },
 {
 "line": 66,
 "beat": "split",
 "word": "The",
-"start": 589.825,
-"end": 589.963
+"start": 589.525,
+"end": 589.663
 },
 {
 "line": 66,
 "beat": "split",
 "word": "access",
-"start": 589.963,
-"end": 590.425
+"start": 589.663,
+"end": 590.125
 },
 {
 "line": 66,
 "beat": "split",
 "word": "control",
-"start": 590.425,
-"end": 590.875
+"start": 590.125,
+"end": 590.575
 },
 {
 "line": 66,
 "beat": "split",
 "word": "rules",
-"start": 590.875,
-"end": 591.275
+"start": 590.575,
+"end": 590.975
 },
 {
 "line": 66,
 "beat": "split",
 "word": "are",
-"start": 591.275,
-"end": 591.438
+"start": 590.975,
+"end": 591.138
 },
 {
 "line": 66,
 "beat": "split",
 "word": "data",
-"start": 591.438,
-"end": 591.825
+"start": 591.138,
+"end": 591.525
 },
 {
 "line": 66,
 "beat": "split",
 "word": "in",
-"start": 591.825,
-"end": 591.975
+"start": 591.525,
+"end": 591.675
 },
 {
 "line": 66,
 "beat": "split",
 "word": "Dam's",
-"start": 591.975,
-"end": 592.375
+"start": 591.675,
+"end": 592.075
 },
 {
 "line": 66,
 "beat": "split",
 "word": "database",
-"start": 592.375,
-"end": 592.988
+"start": 592.075,
+"end": 592.688
 },
 {
 "line": 66,
 "beat": "split",
 "word": "too",
-"start": 592.988,
-"end": 593.5
+"start": 592.688,
+"end": 593.2
 },
 {
 "line": 66,
 "beat": "split",
 "word": "decided",
-"start": 593.625,
+"start": 593.325,
+"end": 593.8
+},
+{
+"line": 66,
+"beat": "split",
+"word": "by",
+"start": 593.8,
+"end": 593.95
+},
+{
+"line": 66,
+"beat": "split",
+"word": "the",
+"start": 593.95,
 "end": 594.1
 },
 {
 "line": 66,
 "beat": "split",
-"word": "by",
-"start": 594.1,
-"end": 594.25
-},
-{
-"line": 66,
-"beat": "split",
-"word": "the",
-"start": 594.25,
-"end": 594.4
-},
-{
-"line": 66,
-"beat": "split",
 "word": "same",
-"start": 594.4,
-"end": 594.775
+"start": 594.1,
+"end": 594.475
 },
 {
 "line": 66,
 "beat": "split",
 "word": "fixed",
-"start": 594.775,
-"end": 595.125
+"start": 594.475,
+"end": 594.825
 },
 {
 "line": 66,
 "beat": "split",
 "word": "policy",
-"start": 595.125,
-"end": 595.9
+"start": 594.825,
+"end": 595.6
 },
 {
 "line": 66,
 "beat": "split",
 "word": "for",
-"start": 596.0,
-"end": 596.125
+"start": 595.7,
+"end": 595.825
 },
 {
 "line": 66,
 "beat": "split",
 "word": "the",
-"start": 596.125,
-"end": 596.263
+"start": 595.825,
+"end": 595.963
 },
 {
 "line": 66,
 "beat": "split",
 "word": "user",
-"start": 596.263,
-"end": 596.763
+"start": 595.963,
+"end": 596.463
 },
 {
 "line": 66,
 "beat": "split",
 "word": "and",
-"start": 596.763,
-"end": 596.938
+"start": 596.463,
+"end": 596.638
 },
 {
 "line": 66,
 "beat": "split",
 "word": "role",
-"start": 596.938,
-"end": 597.288
+"start": 596.638,
+"end": 596.988
 },
 {
 "line": 66,
 "beat": "split",
 "word": "of",
-"start": 597.288,
-"end": 597.363
+"start": 596.988,
+"end": 597.063
 },
 {
 "line": 66,
 "beat": "split",
 "word": "the",
-"start": 597.363,
-"end": 597.45
+"start": 597.063,
+"end": 597.15
 },
 {
 "line": 66,
 "beat": "split",
 "word": "person",
-"start": 597.45,
-"end": 597.9
+"start": 597.15,
+"end": 597.6
 },
 {
 "line": 66,
 "beat": "split",
 "word": "the",
-"start": 597.9,
-"end": 598.063
+"start": 597.6,
+"end": 597.763
 },
 {
 "line": 66,
 "beat": "split",
 "word": "agent",
-"start": 598.063,
-"end": 598.488
+"start": 597.763,
+"end": 598.188
 },
 {
 "line": 66,
 "beat": "split",
 "word": "acts",
-"start": 598.488,
-"end": 598.825
+"start": 598.188,
+"end": 598.525
 },
 {
 "line": 66,
 "beat": "split",
 "word": "for",
-"start": 598.825,
-"end": 599.475
+"start": 598.525,
+"end": 599.175
 },
 {
 "line": 66,
 "beat": "split",
 "word": "The",
-"start": 599.663,
-"end": 599.813
+"start": 599.363,
+"end": 599.513
 },
 {
 "line": 66,
 "beat": "split",
 "word": "roles",
-"start": 599.813,
-"end": 600.225
+"start": 599.513,
+"end": 599.925
 },
 {
 "line": 66,
 "beat": "split",
 "word": "come",
-"start": 600.225,
-"end": 600.475
+"start": 599.925,
+"end": 600.175
 },
 {
 "line": 66,
 "beat": "split",
 "word": "from",
-"start": 600.475,
-"end": 600.675
+"start": 600.175,
+"end": 600.375
 },
 {
 "line": 66,
 "beat": "split",
 "word": "Key-cloak",
-"start": 600.675,
-"end": 601.5
+"start": 600.375,
+"end": 601.2
 },
 {
 "line": 67,
 "beat": "split-rego",
 "word": "And",
-"start": 603.6,
-"end": 603.75
+"start": 603.3,
+"end": 603.45
 },
 {
 "line": 67,
 "beat": "split-rego",
 "word": "this",
-"start": 603.75,
-"end": 604.025
+"start": 603.45,
+"end": 603.725
 },
 {
 "line": 67,
 "beat": "split-rego",
 "word": "is",
-"start": 604.025,
-"end": 604.175
+"start": 603.725,
+"end": 603.875
 },
 {
 "line": 67,
 "beat": "split-rego",
 "word": "the",
-"start": 604.175,
-"end": 604.288
+"start": 603.875,
+"end": 603.988
 },
 {
 "line": 67,
 "beat": "split-rego",
 "word": "part",
-"start": 604.288,
-"end": 604.563
+"start": 603.988,
+"end": 604.263
 },
 {
 "line": 67,
 "beat": "split-rego",
 "word": "of",
-"start": 604.563,
-"end": 604.638
+"start": 604.263,
+"end": 604.338
 },
 {
 "line": 67,
 "beat": "split-rego",
 "word": "the",
-"start": 604.638,
-"end": 604.775
+"start": 604.338,
+"end": 604.475
 },
 {
 "line": 67,
 "beat": "split-rego",
 "word": "fixed",
-"start": 604.775,
-"end": 605.1
+"start": 604.475,
+"end": 604.8
 },
 {
 "line": 67,
 "beat": "split-rego",
 "word": "policy",
-"start": 605.1,
-"end": 605.6
+"start": 604.8,
+"end": 605.3
 },
 {
 "line": 67,
 "beat": "split-rego",
 "word": "that",
-"start": 605.6,
-"end": 605.75
+"start": 605.3,
+"end": 605.45
 },
 {
 "line": 67,
 "beat": "split-rego",
 "word": "decides",
-"start": 605.75,
-"end": 606.25
+"start": 605.45,
+"end": 605.95
 },
 {
 "line": 67,
 "beat": "split-rego",
 "word": "them",
-"start": 606.25,
-"end": 606.675
+"start": 605.95,
+"end": 606.375
 },
 {
 "line": 67,
 "beat": "split-rego",
 "word": "in",
-"start": 606.788,
-"end": 606.925
+"start": 606.488,
+"end": 606.625
 },
 {
 "line": 67,
 "beat": "split-rego",
 "word": "Rego",
-"start": 606.925,
-"end": 607.75
+"start": 606.625,
+"end": 607.45
 },
 {
 "line": 67,
 "beat": "split-rego",
 "word": "Every",
-"start": 607.938,
-"end": 608.25
+"start": 607.638,
+"end": 607.95
 },
 {
 "line": 67,
 "beat": "split-rego",
 "word": "grant",
-"start": 608.25,
-"end": 608.638
+"start": 607.95,
+"end": 608.338
 },
 {
 "line": 67,
 "beat": "split-rego",
 "word": "opens",
-"start": 608.638,
-"end": 609.025
+"start": 608.338,
+"end": 608.725
 },
 {
 "line": 67,
 "beat": "split-rego",
 "word": "the",
-"start": 609.025,
+"start": 608.725,
+"end": 608.825
+},
+{
+"line": 67,
+"beat": "split-rego",
+"word": "call",
+"start": 608.825,
 "end": 609.125
 },
 {
 "line": 67,
 "beat": "split-rego",
-"word": "call",
-"start": 609.125,
-"end": 609.425
-},
-{
-"line": 67,
-"beat": "split-rego",
 "word": "for",
-"start": 609.425,
-"end": 609.538
+"start": 609.125,
+"end": 609.238
 },
 {
 "line": 67,
 "beat": "split-rego",
 "word": "a",
-"start": 609.538,
-"end": 609.6
+"start": 609.238,
+"end": 609.3
 },
 {
 "line": 67,
 "beat": "split-rego",
 "word": "person",
-"start": 609.6,
-"end": 610.125
+"start": 609.3,
+"end": 609.825
 },
 {
 "line": 67,
 "beat": "split-rego",
 "word": "who",
-"start": 610.125,
-"end": 610.275
+"start": 609.825,
+"end": 609.975
 },
 {
 "line": 67,
 "beat": "split-rego",
 "word": "holds",
-"start": 610.275,
-"end": 610.625
+"start": 609.975,
+"end": 610.325
 },
 {
 "line": 67,
 "beat": "split-rego",
 "word": "one",
-"start": 610.625,
-"end": 610.763
+"start": 610.325,
+"end": 610.463
 },
 {
 "line": 67,
 "beat": "split-rego",
 "word": "of",
-"start": 610.763,
-"end": 610.838
+"start": 610.463,
+"end": 610.538
 },
 {
 "line": 67,
 "beat": "split-rego",
 "word": "its",
-"start": 610.838,
-"end": 611.025
+"start": 610.538,
+"end": 610.725
 },
 {
 "line": 67,
 "beat": "split-rego",
 "word": "roles",
-"start": 611.025,
-"end": 611.85
+"start": 610.725,
+"end": 611.55
 },
 {
 "line": 67,
 "beat": "split-rego",
 "word": "Every",
-"start": 612.013,
-"end": 612.35
+"start": 611.713,
+"end": 612.05
 },
 {
 "line": 67,
 "beat": "split-rego",
 "word": "restriction",
-"start": 612.35,
-"end": 612.95
+"start": 612.05,
+"end": 612.65
 },
 {
 "line": 67,
 "beat": "split-rego",
 "word": "refuses",
-"start": 612.95,
-"end": 613.525
+"start": 612.65,
+"end": 613.225
 },
 {
 "line": 67,
 "beat": "split-rego",
 "word": "it",
-"start": 613.525,
-"end": 613.675
+"start": 613.225,
+"end": 613.375
 },
 {
 "line": 67,
 "beat": "split-rego",
 "word": "for",
-"start": 613.675,
-"end": 613.788
+"start": 613.375,
+"end": 613.488
 },
 {
 "line": 67,
 "beat": "split-rego",
 "word": "a",
-"start": 613.788,
-"end": 613.85
+"start": 613.488,
+"end": 613.55
 },
 {
 "line": 67,
 "beat": "split-rego",
 "word": "person",
-"start": 613.85,
-"end": 614.3
+"start": 613.55,
+"end": 614.0
 },
 {
 "line": 67,
 "beat": "split-rego",
 "word": "who",
-"start": 614.3,
-"end": 614.45
+"start": 614.0,
+"end": 614.15
 },
 {
 "line": 67,
 "beat": "split-rego",
 "word": "holds",
-"start": 614.45,
-"end": 614.775
+"start": 614.15,
+"end": 614.475
 },
 {
 "line": 67,
 "beat": "split-rego",
 "word": "none",
-"start": 614.775,
-"end": 615.5
+"start": 614.475,
+"end": 615.2
 },
 {
 "line": 67,
 "beat": "split-rego",
 "word": "A",
-"start": 615.638,
-"end": 615.75
+"start": 615.338,
+"end": 615.45
 },
 {
 "line": 67,
 "beat": "split-rego",
 "word": "restriction",
-"start": 615.75,
-"end": 616.425
+"start": 615.45,
+"end": 616.125
 },
 {
 "line": 67,
 "beat": "split-rego",
 "word": "always",
-"start": 616.425,
+"start": 616.125,
+"end": 616.575
+},
+{
+"line": 67,
+"beat": "split-rego",
+"word": "beats",
+"start": 616.575,
+"end": 616.813
+},
+{
+"line": 67,
+"beat": "split-rego",
+"word": "a",
+"start": 616.813,
 "end": 616.875
 },
 {
 "line": 67,
 "beat": "split-rego",
-"word": "beats",
-"start": 616.875,
-"end": 617.113
-},
-{
-"line": 67,
-"beat": "split-rego",
-"word": "a",
-"start": 617.113,
-"end": 617.175
-},
-{
-"line": 67,
-"beat": "split-rego",
 "word": "grant",
-"start": 617.175,
-"end": 617.775
+"start": 616.875,
+"end": 617.475
 },
 {
 "line": 67,
 "beat": "split-rego",
 "word": "and",
-"start": 617.875,
-"end": 618.0
+"start": 617.575,
+"end": 617.7
 },
 {
 "line": 67,
 "beat": "split-rego",
 "word": "both",
-"start": 618.0,
-"end": 618.375
+"start": 617.7,
+"end": 618.075
 },
 {
 "line": 67,
 "beat": "split-rego",
 "word": "beat",
-"start": 618.375,
-"end": 618.65
+"start": 618.075,
+"end": 618.35
 },
 {
 "line": 67,
 "beat": "split-rego",
 "word": "the",
-"start": 618.65,
-"end": 618.813
+"start": 618.35,
+"end": 618.513
 },
 {
 "line": 67,
 "beat": "split-rego",
 "word": "agent's",
-"start": 618.813,
-"end": 619.25
+"start": 618.513,
+"end": 618.95
 },
 {
 "line": 67,
 "beat": "split-rego",
 "word": "description",
-"start": 619.25,
-"end": 620.15
+"start": 618.95,
+"end": 619.85
 },
 {
 "line": 68,
 "beat": "listed",
 "word": "The",
-"start": 622.225,
-"end": 622.363
+"start": 621.925,
+"end": 622.063
 },
 {
 "line": 68,
 "beat": "listed",
 "word": "operator",
-"start": 622.363,
-"end": 622.85
+"start": 622.063,
+"end": 622.55
 },
 {
 "line": 68,
 "beat": "listed",
 "word": "page",
-"start": 622.85,
-"end": 623.225
+"start": 622.55,
+"end": 622.925
 },
 {
 "line": 68,
 "beat": "listed",
 "word": "lists",
-"start": 623.225,
-"end": 623.513
+"start": 622.925,
+"end": 623.213
 },
 {
 "line": 68,
 "beat": "listed",
 "word": "them",
-"start": 623.513,
-"end": 623.7
+"start": 623.213,
+"end": 623.4
 },
 {
 "line": 68,
 "beat": "listed",
 "word": "under",
-"start": 623.7,
-"end": 623.913
+"start": 623.4,
+"end": 623.613
 },
 {
 "line": 68,
 "beat": "listed",
 "word": "the",
-"start": 623.913,
-"end": 624.0
+"start": 623.613,
+"end": 623.7
 },
 {
 "line": 68,
 "beat": "listed",
 "word": "policy",
-"start": 624.0,
-"end": 624.675
+"start": 623.7,
+"end": 624.375
 },
 {
 "line": 68,
 "beat": "listed",
 "word": "read-only",
-"start": 624.813,
-"end": 625.7
+"start": 624.513,
+"end": 625.4
 },
 {
 "line": 68,
 "beat": "listed",
 "word": "they",
-"start": 625.825,
-"end": 625.988
+"start": 625.525,
+"end": 625.688
 },
 {
 "line": 68,
 "beat": "listed",
 "word": "change",
-"start": 625.988,
+"start": 625.688,
+"end": 626.188
+},
+{
+"line": 68,
+"beat": "listed",
+"word": "only",
+"start": 626.188,
 "end": 626.488
 },
 {
 "line": 68,
 "beat": "listed",
-"word": "only",
-"start": 626.488,
-"end": 626.788
-},
-{
-"line": 68,
-"beat": "listed",
 "word": "when",
-"start": 626.788,
-"end": 626.913
+"start": 626.488,
+"end": 626.613
 },
 {
 "line": 68,
 "beat": "listed",
 "word": "the",
-"start": 626.913,
-"end": 627.0
+"start": 626.613,
+"end": 626.7
 },
 {
 "line": 68,
 "beat": "listed",
 "word": "policy's",
-"start": 627.0,
-"end": 627.525
+"start": 626.7,
+"end": 627.225
 },
 {
 "line": 68,
 "beat": "listed",
 "word": "text",
-"start": 627.525,
-"end": 627.85
+"start": 627.225,
+"end": 627.55
 },
 {
 "line": 68,
 "beat": "listed",
 "word": "changes",
-"start": 627.85,
-"end": 628.8
+"start": 627.55,
+"end": 628.5
 },
 {
 "line": 68,
 "beat": "listed",
 "word": "The",
-"start": 628.938,
-"end": 629.05
+"start": 628.638,
+"end": 628.75
 },
 {
 "line": 68,
 "beat": "listed",
 "word": "data",
-"start": 629.05,
-"end": 629.388
+"start": 628.75,
+"end": 629.088
 },
 {
 "line": 68,
 "beat": "listed",
 "word": "rules",
-"start": 629.388,
-"end": 629.725
+"start": 629.088,
+"end": 629.425
 },
 {
 "line": 68,
 "beat": "listed",
 "word": "stay",
-"start": 629.725,
-"end": 630.1
+"start": 629.425,
+"end": 629.8
 },
 {
 "line": 68,
 "beat": "listed",
 "word": "with",
-"start": 630.1,
-"end": 630.275
+"start": 629.8,
+"end": 629.975
 },
 {
 "line": 68,
 "beat": "listed",
 "word": "Sentry's",
-"start": 630.275,
-"end": 630.775
+"start": 629.975,
+"end": 630.475
 },
 {
 "line": 68,
 "beat": "listed",
 "word": "data",
-"start": 630.775,
-"end": 631.088
+"start": 630.475,
+"end": 630.788
 },
 {
 "line": 68,
 "beat": "listed",
 "word": "check",
-"start": 631.088,
-"end": 631.675
+"start": 630.788,
+"end": 631.375
 },
 {
 "line": 69,
 "beat": "agentpolicy",
 "word": "Rules",
-"start": 633.85,
-"end": 634.225
+"start": 633.55,
+"end": 633.925
 },
 {
 "line": 69,
 "beat": "agentpolicy",
 "word": "for",
-"start": 634.225,
-"end": 634.35
+"start": 633.925,
+"end": 634.05
 },
 {
 "line": 69,
 "beat": "agentpolicy",
 "word": "a",
-"start": 634.35,
-"end": 634.463
+"start": 634.05,
+"end": 634.163
 },
 {
 "line": 69,
 "beat": "agentpolicy",
 "word": "single",
-"start": 634.463,
-"end": 634.8
+"start": 634.163,
+"end": 634.5
 },
 {
 "line": 69,
 "beat": "agentpolicy",
 "word": "agent",
-"start": 634.8,
-"end": 635.175
+"start": 634.5,
+"end": 634.875
 },
 {
 "line": 69,
 "beat": "agentpolicy",
 "word": "belong",
-"start": 635.175,
-"end": 635.55
+"start": 634.875,
+"end": 635.25
 },
 {
 "line": 69,
 "beat": "agentpolicy",
 "word": "to",
-"start": 635.55,
-"end": 635.638
+"start": 635.25,
+"end": 635.338
 },
 {
 "line": 69,
 "beat": "agentpolicy",
 "word": "that",
-"start": 635.638,
-"end": 635.825
+"start": 635.338,
+"end": 635.525
 },
 {
 "line": 69,
 "beat": "agentpolicy",
 "word": "agent",
-"start": 635.825,
-"end": 636.625
+"start": 635.525,
+"end": 636.325
 },
 {
 "line": 69,
 "beat": "agentpolicy",
 "word": "Alice",
-"start": 636.8,
-"end": 637.325
+"start": 636.5,
+"end": 637.025
 },
 {
 "line": 69,
 "beat": "agentpolicy",
 "word": "Q-A",
-"start": 637.438,
-"end": 637.813
+"start": 637.138,
+"end": 637.513
 },
 {
 "line": 69,
 "beat": "agentpolicy",
 "word": "sign-off's",
-"start": 637.813,
-"end": 638.325
+"start": 637.513,
+"end": 638.025
 },
 {
 "line": 69,
 "beat": "agentpolicy",
 "word": "owner",
-"start": 638.325,
-"end": 638.85
+"start": 638.025,
+"end": 638.55
 },
 {
 "line": 69,
 "beat": "agentpolicy",
 "word": "writes",
-"start": 638.988,
-"end": 639.238
+"start": 638.688,
+"end": 638.938
 },
 {
 "line": 69,
 "beat": "agentpolicy",
 "word": "its",
-"start": 639.238,
-"end": 639.413
+"start": 638.938,
+"end": 639.113
 },
 {
 "line": 69,
 "beat": "agentpolicy",
 "word": "own",
-"start": 639.413,
-"end": 639.675
+"start": 639.113,
+"end": 639.375
 },
 {
 "line": 69,
 "beat": "agentpolicy",
 "word": "policy",
-"start": 639.675,
-"end": 640.175
+"start": 639.375,
+"end": 639.875
 },
 {
 "line": 69,
 "beat": "agentpolicy",
 "word": "in",
-"start": 640.175,
-"end": 640.263
+"start": 639.875,
+"end": 639.963
 },
 {
 "line": 69,
 "beat": "agentpolicy",
 "word": "its",
-"start": 640.263,
-"end": 640.375
+"start": 639.963,
+"end": 640.075
 },
 {
 "line": 69,
 "beat": "agentpolicy",
 "word": "settings",
-"start": 640.375,
-"end": 641.15
+"start": 640.075,
+"end": 640.85
 },
 {
 "line": 70,
 "beat": "agentpolicy-text",
 "word": "This",
-"start": 642.275,
-"end": 642.513
+"start": 641.975,
+"end": 642.213
 },
 {
 "line": 70,
 "beat": "agentpolicy-text",
 "word": "agent",
-"start": 642.513,
-"end": 643.038
+"start": 642.213,
+"end": 642.738
 },
 {
 "line": 70,
 "beat": "agentpolicy-text",
 "word": "is",
-"start": 643.038,
-"end": 643.175
+"start": 642.738,
+"end": 642.875
 },
 {
 "line": 70,
 "beat": "agentpolicy-text",
 "word": "used",
-"start": 643.175,
-"end": 643.425
+"start": 642.875,
+"end": 643.125
 },
 {
 "line": 70,
 "beat": "agentpolicy-text",
 "word": "by",
-"start": 643.425,
-"end": 643.6
+"start": 643.125,
+"end": 643.3
 },
 {
 "line": 70,
 "beat": "agentpolicy-text",
 "word": "testers",
-"start": 643.6,
-"end": 644.05
+"start": 643.3,
+"end": 643.75
 },
 {
 "line": 70,
 "beat": "agentpolicy-text",
 "word": "only",
-"start": 644.05,
-"end": 644.7
+"start": 643.75,
+"end": 644.4
 },
 {
 "line": 71,
 "beat": "agentpolicy",
 "word": "Sentry",
-"start": 645.85,
-"end": 646.238
+"start": 645.55,
+"end": 645.938
 },
 {
 "line": 71,
 "beat": "agentpolicy",
 "word": "splits",
-"start": 646.238,
-"end": 646.588
+"start": 645.938,
+"end": 646.288
 },
 {
 "line": 71,
 "beat": "agentpolicy",
 "word": "it",
-"start": 646.588,
-"end": 646.663
+"start": 646.288,
+"end": 646.363
 },
 {
 "line": 71,
 "beat": "agentpolicy",
 "word": "into",
-"start": 646.663,
-"end": 646.925
+"start": 646.363,
+"end": 646.625
 },
 {
 "line": 71,
 "beat": "agentpolicy",
 "word": "a",
-"start": 646.925,
-"end": 647.038
+"start": 646.625,
+"end": 646.738
 },
 {
 "line": 71,
 "beat": "agentpolicy",
 "word": "rule",
-"start": 647.038,
-"end": 647.425
+"start": 646.738,
+"end": 647.125
 },
 {
 "line": 71,
 "beat": "agentpolicy",
 "word": "for",
-"start": 647.425,
-"end": 647.6
+"start": 647.125,
+"end": 647.3
 },
 {
 "line": 71,
 "beat": "agentpolicy",
 "word": "Q-A",
-"start": 647.6,
-"end": 648.063
+"start": 647.3,
+"end": 647.763
 },
 {
 "line": 71,
 "beat": "agentpolicy",
 "word": "sign-off",
-"start": 648.063,
-"end": 648.525
+"start": 647.763,
+"end": 648.225
 },
 {
 "line": 71,
 "beat": "agentpolicy",
 "word": "alone",
-"start": 648.525,
-"end": 649.375
+"start": 648.225,
+"end": 649.075
 },
 {
 "line": 71,
 "beat": "agentpolicy",
 "word": "An",
-"start": 649.513,
-"end": 649.688
+"start": 649.213,
+"end": 649.388
 },
 {
 "line": 71,
 "beat": "agentpolicy",
 "word": "agent's",
-"start": 649.688,
-"end": 650.15
+"start": 649.388,
+"end": 649.85
 },
 {
 "line": 71,
 "beat": "agentpolicy",
 "word": "policy",
-"start": 650.15,
-"end": 650.825
+"start": 649.85,
+"end": 650.525
 },
 {
 "line": 71,
 "beat": "agentpolicy",
 "word": "can",
-"start": 650.825,
-"end": 650.988
+"start": 650.525,
+"end": 650.688
 },
 {
 "line": 71,
 "beat": "agentpolicy",
 "word": "make",
-"start": 650.988,
-"end": 651.188
+"start": 650.688,
+"end": 650.888
 },
 {
 "line": 71,
 "beat": "agentpolicy",
 "word": "the",
-"start": 651.188,
-"end": 651.275
+"start": 650.888,
+"end": 650.975
 },
 {
 "line": 71,
 "beat": "agentpolicy",
 "word": "company's",
-"start": 651.275,
-"end": 651.825
+"start": 650.975,
+"end": 651.525
 },
 {
 "line": 71,
 "beat": "agentpolicy",
 "word": "grants",
-"start": 651.825,
-"end": 652.15
+"start": 651.525,
+"end": 651.85
 },
 {
 "line": 71,
 "beat": "agentpolicy",
 "word": "stricter",
-"start": 652.15,
-"end": 652.6
+"start": 651.85,
+"end": 652.3
 },
 {
 "line": 71,
 "beat": "agentpolicy",
 "word": "for",
-"start": 652.6,
-"end": 652.713
+"start": 652.3,
+"end": 652.413
 },
 {
 "line": 71,
 "beat": "agentpolicy",
 "word": "its",
-"start": 652.713,
-"end": 652.85
+"start": 652.413,
+"end": 652.55
 },
 {
 "line": 71,
 "beat": "agentpolicy",
 "word": "own",
-"start": 652.85,
-"end": 653.1
+"start": 652.55,
+"end": 652.8
 },
 {
 "line": 71,
 "beat": "agentpolicy",
 "word": "agent",
-"start": 653.1,
-"end": 653.775
+"start": 652.8,
+"end": 653.475
 },
 {
 "line": 71,
 "beat": "agentpolicy",
 "word": "but",
-"start": 653.875,
-"end": 654.038
+"start": 653.575,
+"end": 653.738
 },
 {
 "line": 71,
 "beat": "agentpolicy",
 "word": "never",
-"start": 654.038,
-"end": 654.375
+"start": 653.738,
+"end": 654.075
 },
 {
 "line": 71,
 "beat": "agentpolicy",
 "word": "looser",
-"start": 654.375,
-"end": 655.05
+"start": 654.075,
+"end": 654.75
 },
 {
 "line": 72,
 "beat": "locked",
 "word": "On",
-"start": 657.175,
-"end": 657.363
+"start": 656.875,
+"end": 657.063
 },
 {
 "line": 72,
 "beat": "locked",
 "word": "Q-A",
-"start": 657.363,
-"end": 657.75
+"start": 657.063,
+"end": 657.45
 },
 {
 "line": 72,
 "beat": "locked",
 "word": "sign-off's",
-"start": 657.75,
-"end": 658.25
+"start": 657.45,
+"end": 657.95
 },
 {
 "line": 72,
 "beat": "locked",
 "word": "tool",
-"start": 658.25,
-"end": 658.525
+"start": 657.95,
+"end": 658.225
 },
 {
 "line": 72,
 "beat": "locked",
 "word": "access",
-"start": 658.525,
-"end": 659.175
+"start": 658.225,
+"end": 658.875
 },
 {
 "line": 72,
 "beat": "locked",
 "word": "the",
-"start": 659.275,
-"end": 659.413
+"start": 658.975,
+"end": 659.113
 },
 {
 "line": 72,
 "beat": "locked",
 "word": "rule",
-"start": 659.413,
-"end": 659.725
+"start": 659.113,
+"end": 659.425
 },
 {
 "line": 72,
 "beat": "locked",
 "word": "shows",
-"start": 659.725,
-"end": 660.088
+"start": 659.425,
+"end": 659.788
 },
 {
 "line": 72,
 "beat": "locked",
 "word": "with",
-"start": 660.088,
-"end": 660.213
+"start": 659.788,
+"end": 659.913
 },
 {
 "line": 72,
 "beat": "locked",
 "word": "a",
-"start": 660.213,
-"end": 660.3
+"start": 659.913,
+"end": 660.0
 },
 {
 "line": 72,
 "beat": "locked",
 "word": "lock",
-"start": 660.3,
-"end": 660.925
+"start": 660.0,
+"end": 660.625
 },
 {
 "line": 72,
 "beat": "locked",
 "word": "only",
-"start": 661.063,
-"end": 661.375
+"start": 660.763,
+"end": 661.075
 },
 {
 "line": 72,
 "beat": "locked",
 "word": "testers",
-"start": 661.375,
-"end": 661.85
+"start": 661.075,
+"end": 661.55
 },
 {
 "line": 72,
 "beat": "locked",
 "word": "use",
-"start": 661.85,
-"end": 662.063
+"start": 661.55,
+"end": 661.763
 },
 {
 "line": 72,
 "beat": "locked",
 "word": "this",
-"start": 662.063,
-"end": 662.25
+"start": 661.763,
+"end": 661.95
 },
 {
 "line": 72,
 "beat": "locked",
 "word": "agent",
-"start": 662.25,
-"end": 662.925
+"start": 661.95,
+"end": 662.625
 },
 {
 "line": 73,
 "beat": "covered-w",
 "word": "Alice",
-"start": 665.575,
-"end": 665.9
+"start": 665.275,
+"end": 665.6
 },
 {
 "line": 73,
 "beat": "covered-w",
 "word": "can",
-"start": 665.9,
-"end": 666.075
+"start": 665.6,
+"end": 665.775
 },
 {
 "line": 73,
 "beat": "covered-w",
 "word": "still",
-"start": 666.075,
-"end": 666.35
+"start": 665.775,
+"end": 666.05
 },
 {
 "line": 73,
 "beat": "covered-w",
 "word": "make",
-"start": 666.35,
-"end": 666.538
+"start": 666.05,
+"end": 666.238
 },
 {
 "line": 73,
 "beat": "covered-w",
 "word": "a",
-"start": 666.538,
-"end": 666.638
+"start": 666.238,
+"end": 666.338
 },
 {
 "line": 73,
 "beat": "covered-w",
 "word": "rule",
-"start": 666.638,
-"end": 666.975
+"start": 666.338,
+"end": 666.675
 },
 {
 "line": 73,
 "beat": "covered-w",
 "word": "the",
-"start": 666.975,
-"end": 667.075
+"start": 666.675,
+"end": 666.775
 },
 {
 "line": 73,
 "beat": "covered-w",
 "word": "policy",
-"start": 667.075,
-"end": 667.575
+"start": 666.775,
+"end": 667.275
 },
 {
 "line": 73,
 "beat": "covered-w",
 "word": "covers",
-"start": 667.575,
-"end": 667.95
+"start": 667.275,
+"end": 667.65
 },
 {
 "line": 73,
 "beat": "covered-w",
 "word": "stricter",
-"start": 667.95,
-"end": 668.625
+"start": 667.65,
+"end": 668.325
 },
 {
 "line": 73,
 "beat": "covered-w",
 "word": "never",
-"start": 668.763,
-"end": 669.1
+"start": 668.463,
+"end": 668.8
 },
 {
 "line": 73,
 "beat": "covered-w",
 "word": "looser",
-"start": 669.1,
-"end": 669.775
+"start": 668.8,
+"end": 669.475
 },
 {
 "line": 73,
 "beat": "covered-w",
 "word": "the",
-"start": 669.875,
-"end": 669.975
+"start": 669.575,
+"end": 669.675
 },
 {
 "line": 73,
 "beat": "covered-w",
 "word": "policy's",
-"start": 669.975,
-"end": 670.513
+"start": 669.675,
+"end": 670.213
 },
 {
 "line": 73,
 "beat": "covered-w",
 "word": "rule",
-"start": 670.513,
-"end": 670.888
+"start": 670.213,
+"end": 670.588
 },
 {
 "line": 73,
 "beat": "covered-w",
 "word": "always",
-"start": 670.888,
-"end": 671.25
+"start": 670.588,
+"end": 670.95
 },
 {
 "line": 73,
 "beat": "covered-w",
 "word": "applies",
-"start": 671.25,
-"end": 671.738
+"start": 670.95,
+"end": 671.438
 },
 {
 "line": 73,
 "beat": "covered-w",
 "word": "too",
-"start": 671.738,
-"end": 672.35
+"start": 671.438,
+"end": 672.05
 },
 {
 "line": 73,
 "beat": "covered-w",
 "word": "Her",
-"start": 672.5,
-"end": 672.65
+"start": 672.2,
+"end": 672.35
 },
 {
 "line": 73,
 "beat": "covered-w",
 "word": "block",
-"start": 672.65,
-"end": 672.938
+"start": 672.35,
+"end": 672.638
 },
 {
 "line": 73,
 "beat": "covered-w",
 "word": "on",
-"start": 672.938,
-"end": 673.038
+"start": 672.638,
+"end": 672.738
 },
 {
 "line": 73,
 "beat": "covered-w",
 "word": "the",
-"start": 673.038,
-"end": 673.125
+"start": 672.738,
+"end": 672.825
 },
 {
 "line": 73,
 "beat": "covered-w",
 "word": "workbench's",
-"start": 673.125,
-"end": 673.738
+"start": 672.825,
+"end": 673.438
 },
 {
 "line": 73,
 "beat": "covered-w",
 "word": "comments",
-"start": 673.738,
-"end": 674.175
+"start": 673.438,
+"end": 673.875
 },
 {
 "line": 73,
 "beat": "covered-w",
 "word": "still",
-"start": 674.175,
-"end": 674.45
+"start": 673.875,
+"end": 674.15
 },
 {
 "line": 73,
 "beat": "covered-w",
 "word": "counts",
-"start": 674.45,
-"end": 675.125
+"start": 674.15,
+"end": 674.825
 },
 {
 "line": 74,
 "beat": "covered-w",
 "word": "She",
-"start": 676.325,
-"end": 676.463
+"start": 676.025,
+"end": 676.163
 },
 {
 "line": 74,
 "beat": "covered-w",
 "word": "changes",
-"start": 676.463,
-"end": 676.875
+"start": 676.163,
+"end": 676.575
 },
 {
 "line": 74,
 "beat": "covered-w",
 "word": "it",
-"start": 676.875,
-"end": 676.975
+"start": 676.575,
+"end": 676.675
 },
 {
 "line": 74,
 "beat": "covered-w",
 "word": "to",
-"start": 676.975,
-"end": 677.1
+"start": 676.675,
+"end": 676.8
 },
 {
 "line": 74,
 "beat": "covered-w",
 "word": "ask",
-"start": 677.1,
-"end": 677.375
+"start": 676.8,
+"end": 677.075
 },
 {
 "line": 74,
 "beat": "covered-w",
 "word": "always",
-"start": 677.375,
-"end": 678.1
+"start": 677.075,
+"end": 677.8
 },
 {
 "line": 74,
 "beat": "covered-w",
 "word": "then",
-"start": 678.175,
-"end": 678.388
+"start": 677.875,
+"end": 678.088
 },
 {
 "line": 74,
 "beat": "covered-w",
 "word": "changes",
-"start": 678.388,
-"end": 678.788
+"start": 678.088,
+"end": 678.488
 },
 {
 "line": 74,
 "beat": "covered-w",
 "word": "her",
-"start": 678.788,
-"end": 678.925
+"start": 678.488,
+"end": 678.625
 },
 {
 "line": 74,
 "beat": "covered-w",
 "word": "mind",
-"start": 678.925,
-"end": 679.375
+"start": 678.625,
+"end": 679.075
 },
 {
 "line": 74,
 "beat": "covered-w",
 "word": "and",
-"start": 679.45,
-"end": 679.588
+"start": 679.15,
+"end": 679.288
 },
 {
 "line": 74,
 "beat": "covered-w",
 "word": "sets",
-"start": 679.588,
-"end": 679.9
+"start": 679.288,
+"end": 679.6
 },
 {
 "line": 74,
 "beat": "covered-w",
 "word": "ask",
-"start": 679.9,
-"end": 680.2
+"start": 679.6,
+"end": 679.9
 },
 {
 "line": 74,
 "beat": "covered-w",
 "word": "once",
-"start": 680.2,
-"end": 681.0
+"start": 679.9,
+"end": 680.7
 },
 {
 "line": 74,
 "beat": "covered-w",
 "word": "Each",
-"start": 681.163,
-"end": 681.45
+"start": 680.863,
+"end": 681.15
 },
 {
 "line": 74,
 "beat": "covered-w",
 "word": "is",
-"start": 681.45,
-"end": 681.575
+"start": 681.15,
+"end": 681.275
 },
 {
 "line": 74,
 "beat": "covered-w",
 "word": "stricter",
-"start": 681.575,
-"end": 682.013
+"start": 681.275,
+"end": 681.713
 },
 {
 "line": 74,
 "beat": "covered-w",
 "word": "than",
-"start": 682.013,
-"end": 682.113
+"start": 681.713,
+"end": 681.813
 },
 {
 "line": 74,
 "beat": "covered-w",
 "word": "the",
-"start": 682.113,
-"end": 682.2
+"start": 681.813,
+"end": 681.9
 },
 {
 "line": 74,
 "beat": "covered-w",
 "word": "policy",
-"start": 682.2,
-"end": 682.8
+"start": 681.9,
+"end": 682.5
 },
 {
 "line": 74,
 "beat": "covered-w",
 "word": "so",
-"start": 682.875,
-"end": 683.088
+"start": 682.575,
+"end": 682.788
 },
 {
 "line": 74,
 "beat": "covered-w",
 "word": "each",
-"start": 683.088,
-"end": 683.375
+"start": 682.788,
+"end": 683.075
 },
 {
 "line": 74,
 "beat": "covered-w",
 "word": "is",
-"start": 683.375,
-"end": 683.5
+"start": 683.075,
+"end": 683.2
 },
 {
 "line": 74,
 "beat": "covered-w",
 "word": "hers",
-"start": 683.5,
-"end": 683.75
+"start": 683.2,
+"end": 683.45
 },
 {
 "line": 74,
 "beat": "covered-w",
 "word": "to",
-"start": 683.75,
-"end": 683.888
+"start": 683.45,
+"end": 683.588
 },
 {
 "line": 74,
 "beat": "covered-w",
 "word": "choose",
-"start": 683.888,
-"end": 684.3
+"start": 683.588,
+"end": 684.0
 },
 {
 "line": 74,
 "beat": "covered-w",
 "word": "in",
-"start": 684.35,
-"end": 684.5
+"start": 684.05,
+"end": 684.2
 },
 {
 "line": 74,
 "beat": "covered-w",
 "word": "any",
-"start": 684.5,
-"end": 684.75
+"start": 684.2,
+"end": 684.45
 },
 {
 "line": 74,
 "beat": "covered-w",
 "word": "order",
-"start": 684.75,
-"end": 685.5
+"start": 684.45,
+"end": 685.2
 },
 {
 "line": 74,
 "beat": "covered-w",
 "word": "In",
-"start": 685.663,
-"end": 685.8
+"start": 685.363,
+"end": 685.5
 },
 {
 "line": 74,
 "beat": "covered-w",
 "word": "effect",
-"start": 685.8,
-"end": 686.55
+"start": 685.5,
+"end": 686.25
 },
 {
 "line": 74,
 "beat": "covered-w",
 "word": "a",
-"start": 686.65,
-"end": 686.725
+"start": 686.35,
+"end": 686.425
 },
 {
 "line": 74,
 "beat": "covered-w",
 "word": "developer",
-"start": 686.725,
-"end": 687.275
+"start": 686.425,
+"end": 686.975
 },
 {
 "line": 74,
 "beat": "covered-w",
 "word": "or",
-"start": 687.275,
-"end": 687.438
+"start": 686.975,
+"end": 687.138
 },
 {
 "line": 74,
 "beat": "covered-w",
 "word": "tester",
-"start": 687.438,
-"end": 688.025
+"start": 687.138,
+"end": 687.725
 },
 {
 "line": 74,
 "beat": "covered-w",
 "word": "and",
-"start": 688.1,
-"end": 688.225
+"start": 687.8,
+"end": 687.925
 },
 {
 "line": 74,
 "beat": "covered-w",
 "word": "she",
-"start": 688.225,
-"end": 688.375
+"start": 687.925,
+"end": 688.075
 },
 {
 "line": 74,
 "beat": "covered-w",
 "word": "is",
-"start": 688.375,
-"end": 688.538
+"start": 688.075,
+"end": 688.238
 },
 {
 "line": 74,
 "beat": "covered-w",
 "word": "asked",
-"start": 688.538,
-"end": 688.888
+"start": 688.238,
+"end": 688.588
 },
 {
 "line": 74,
 "beat": "covered-w",
 "word": "the",
-"start": 688.888,
-"end": 688.975
+"start": 688.588,
+"end": 688.675
 },
 {
 "line": 74,
 "beat": "covered-w",
 "word": "first",
-"start": 688.975,
-"end": 689.25
+"start": 688.675,
+"end": 688.95
 },
 {
 "line": 74,
 "beat": "covered-w",
 "word": "time",
-"start": 689.25,
-"end": 689.9
+"start": 688.95,
+"end": 689.6
 },
 {
 "line": 75,
 "beat": "act3",
 "word": "Act",
-"start": 692.55,
-"end": 692.8
+"start": 692.25,
+"end": 692.5
 },
 {
 "line": 75,
 "beat": "act3",
 "word": "three",
-"start": 692.8,
-"end": 693.25
+"start": 692.5,
+"end": 692.95
 },
 {
 "line": 75,
 "beat": "act3",
 "word": "Sentry",
-"start": 693.425,
+"start": 693.125,
+"end": 693.725
+},
+{
+"line": 75,
+"beat": "act3",
+"word": "with",
+"start": 693.8,
+"end": 693.938
+},
+{
+"line": 75,
+"beat": "act3",
+"word": "the",
+"start": 693.938,
 "end": 694.025
 },
 {
 "line": 75,
 "beat": "act3",
-"word": "with",
-"start": 694.1,
-"end": 694.238
-},
-{
-"line": 75,
-"beat": "act3",
-"word": "the",
-"start": 694.238,
-"end": 694.325
-},
-{
-"line": 75,
-"beat": "act3",
 "word": "company",
-"start": 694.325,
-"end": 694.675
+"start": 694.025,
+"end": 694.375
 },
 {
 "line": 75,
 "beat": "act3",
 "word": "security",
-"start": 694.675,
-"end": 695.1
+"start": 694.375,
+"end": 694.8
 },
 {
 "line": 75,
 "beat": "act3",
 "word": "policy",
-"start": 695.1,
-"end": 695.875
+"start": 694.8,
+"end": 695.575
 },
 {
 "line": 76,
 "beat": "a3-handover",
 "word": "Alice",
-"start": 697.025,
-"end": 697.35
+"start": 696.725,
+"end": 697.05
 },
 {
 "line": 76,
 "beat": "a3-handover",
 "word": "hands",
-"start": 697.35,
-"end": 697.613
+"start": 697.05,
+"end": 697.313
 },
 {
 "line": 76,
 "beat": "a3-handover",
 "word": "the",
-"start": 697.613,
-"end": 697.725
+"start": 697.313,
+"end": 697.425
 },
 {
 "line": 76,
 "beat": "a3-handover",
 "word": "issue",
-"start": 697.725,
-"end": 698.075
+"start": 697.425,
+"end": 697.775
 },
 {
 "line": 76,
 "beat": "a3-handover",
 "word": "over",
-"start": 698.075,
-"end": 698.3
+"start": 697.775,
+"end": 698.0
 },
 {
 "line": 76,
 "beat": "a3-handover",
 "word": "to",
-"start": 698.3,
-"end": 698.4
+"start": 698.0,
+"end": 698.1
 },
 {
 "line": 76,
 "beat": "a3-handover",
 "word": "Bob",
-"start": 698.4,
-"end": 698.663
+"start": 698.1,
+"end": 698.363
 },
 {
 "line": 76,
 "beat": "a3-handover",
 "word": "again",
-"start": 698.663,
-"end": 699.325
+"start": 698.363,
+"end": 699.025
 },
 {
 "line": 76,
 "beat": "a3-handover",
 "word": "the",
-"start": 699.45,
-"end": 699.6
+"start": 699.15,
+"end": 699.3
 },
 {
 "line": 76,
 "beat": "a3-handover",
 "word": "fix",
-"start": 699.6,
-"end": 699.975
+"start": 699.3,
+"end": 699.675
 },
 {
 "line": 76,
 "beat": "a3-handover",
 "word": "is",
-"start": 699.975,
-"end": 700.1
+"start": 699.675,
+"end": 699.8
 },
 {
 "line": 76,
 "beat": "a3-handover",
 "word": "in",
-"start": 700.1,
-"end": 700.25
+"start": 699.8,
+"end": 699.95
 },
 {
 "line": 76,
 "beat": "a3-handover",
 "word": "P-R",
-"start": 700.25,
-"end": 700.6
+"start": 699.95,
+"end": 700.3
 },
 {
 "line": 76,
 "beat": "a3-handover",
 "word": "twelve",
-"start": 700.6,
-"end": 701.15
+"start": 700.3,
+"end": 700.85
 },
 {
 "line": 76,
 "beat": "a3-handover",
 "word": "ready",
-"start": 701.25,
-"end": 701.5
+"start": 700.95,
+"end": 701.2
 },
 {
 "line": 76,
 "beat": "a3-handover",
 "word": "for",
-"start": 701.5,
-"end": 701.625
+"start": 701.2,
+"end": 701.325
 },
 {
 "line": 76,
 "beat": "a3-handover",
 "word": "testing",
-"start": 701.625,
-"end": 702.35
+"start": 701.325,
+"end": 702.05
 },
 {
 "line": 77,
 "beat": "a3-handover",
 "word": "The",
-"start": 708.125,
-"end": 708.2
+"start": 707.825,
+"end": 707.9
 },
 {
 "line": 77,
 "beat": "a3-handover",
 "word": "comment",
-"start": 708.2,
-"end": 708.613
+"start": 707.9,
+"end": 708.313
 },
 {
 "line": 77,
 "beat": "a3-handover",
 "word": "asks",
-"start": 708.613,
-"end": 708.938
+"start": 708.313,
+"end": 708.638
 },
 {
 "line": 77,
 "beat": "a3-handover",
 "word": "her",
-"start": 708.938,
-"end": 709.088
+"start": 708.638,
+"end": 708.788
 },
 {
 "line": 77,
 "beat": "a3-handover",
 "word": "first",
-"start": 709.088,
-"end": 709.625
+"start": 708.788,
+"end": 709.325
 },
 {
 "line": 77,
 "beat": "a3-handover",
 "word": "and",
-"start": 709.7,
-"end": 709.813
+"start": 709.4,
+"end": 709.513
 },
 {
 "line": 77,
 "beat": "a3-handover",
 "word": "the",
-"start": 709.813,
-"end": 709.9
+"start": 709.513,
+"end": 709.6
 },
 {
 "line": 77,
 "beat": "a3-handover",
 "word": "card",
-"start": 709.9,
-"end": 710.225
+"start": 709.6,
+"end": 709.925
 },
 {
 "line": 77,
 "beat": "a3-handover",
 "word": "says",
-"start": 710.225,
-"end": 710.413
+"start": 709.925,
+"end": 710.113
 },
 {
 "line": 77,
 "beat": "a3-handover",
 "word": "her",
-"start": 710.413,
-"end": 710.563
+"start": 710.113,
+"end": 710.263
 },
 {
 "line": 77,
 "beat": "a3-handover",
 "word": "answer",
-"start": 710.563,
-"end": 711.0
+"start": 710.263,
+"end": 710.7
 },
 {
 "line": 77,
 "beat": "a3-handover",
 "word": "will",
-"start": 711.0,
-"end": 711.113
+"start": 710.7,
+"end": 710.813
 },
 {
 "line": 77,
 "beat": "a3-handover",
 "word": "be",
-"start": 711.113,
-"end": 711.25
+"start": 710.813,
+"end": 710.95
 },
 {
 "line": 77,
 "beat": "a3-handover",
 "word": "remembered",
-"start": 711.25,
-"end": 712.175
+"start": 710.95,
+"end": 711.875
 },
 {
 "line": 77,
 "beat": "a3-handover",
 "word": "She",
-"start": 712.35,
-"end": 712.525
+"start": 712.05,
+"end": 712.225
 },
 {
 "line": 77,
 "beat": "a3-handover",
 "word": "allows",
-"start": 712.525,
-"end": 712.963
+"start": 712.225,
+"end": 712.663
 },
 {
 "line": 77,
 "beat": "a3-handover",
 "word": "it",
-"start": 712.963,
-"end": 713.2
+"start": 712.663,
+"end": 712.9
 },
 {
 "line": 77,
 "beat": "a3-handover",
 "word": "and",
-"start": 713.275,
-"end": 713.4
+"start": 712.975,
+"end": 713.1
 },
 {
 "line": 77,
 "beat": "a3-handover",
 "word": "both",
-"start": 713.4,
-"end": 713.675
+"start": 713.1,
+"end": 713.375
 },
 {
 "line": 77,
 "beat": "a3-handover",
 "word": "calls",
-"start": 713.675,
-"end": 714.05
+"start": 713.375,
+"end": 713.75
 },
 {
 "line": 77,
 "beat": "a3-handover",
 "word": "go",
-"start": 714.05,
-"end": 714.238
+"start": 713.75,
+"end": 713.938
 },
 {
 "line": 77,
 "beat": "a3-handover",
 "word": "through",
-"start": 714.238,
-"end": 714.8
+"start": 713.938,
+"end": 714.5
 },
 {
 "line": 78,
 "beat": "a3-sendback",
 "word": "And",
-"start": 716.925,
-"end": 717.075
+"start": 716.625,
+"end": 716.775
 },
 {
 "line": 78,
 "beat": "a3-sendback",
 "word": "Bob",
-"start": 717.075,
+"start": 716.775,
+"end": 717.113
+},
+{
+"line": 78,
+"beat": "a3-sendback",
+"word": "sends",
+"start": 717.113,
 "end": 717.413
 },
 {
 "line": 78,
 "beat": "a3-sendback",
-"word": "sends",
-"start": 717.413,
-"end": 717.713
-},
-{
-"line": 78,
-"beat": "a3-sendback",
 "word": "it",
-"start": 717.713,
-"end": 717.8
+"start": 717.413,
+"end": 717.5
 },
 {
 "line": 78,
 "beat": "a3-sendback",
 "word": "back",
-"start": 717.8,
-"end": 718.45
+"start": 717.5,
+"end": 718.15
 },
 {
 "line": 78,
 "beat": "a3-sendback",
 "word": "it",
-"start": 718.588,
-"end": 718.725
+"start": 718.288,
+"end": 718.425
 },
 {
 "line": 78,
 "beat": "a3-sendback",
 "word": "still",
-"start": 718.725,
-"end": 719.013
+"start": 718.425,
+"end": 718.713
 },
 {
 "line": 78,
 "beat": "a3-sendback",
 "word": "fails",
-"start": 719.013,
-"end": 719.413
+"start": 718.713,
+"end": 719.113
 },
 {
 "line": 78,
 "beat": "a3-sendback",
 "word": "on",
-"start": 719.413,
-"end": 719.575
+"start": 719.113,
+"end": 719.275
 },
 {
 "line": 78,
 "beat": "a3-sendback",
 "word": "Safari",
-"start": 719.575,
-"end": 720.025
+"start": 719.275,
+"end": 719.725
 },
 {
 "line": 78,
 "beat": "a3-sendback",
 "word": "seventeen",
-"start": 720.025,
-"end": 720.825
+"start": 719.725,
+"end": 720.525
 },
 {
 "line": 78,
 "beat": "a3-sendback",
 "word": "so",
-"start": 720.925,
-"end": 721.063
+"start": 720.625,
+"end": 720.763
 },
 {
 "line": 78,
 "beat": "a3-sendback",
 "word": "the",
-"start": 721.063,
-"end": 721.175
+"start": 720.763,
+"end": 720.875
 },
 {
 "line": 78,
 "beat": "a3-sendback",
 "word": "label",
-"start": 721.175,
-"end": 721.575
+"start": 720.875,
+"end": 721.275
 },
 {
 "line": 78,
 "beat": "a3-sendback",
 "word": "is",
-"start": 721.575,
-"end": 721.725
+"start": 721.275,
+"end": 721.425
 },
 {
 "line": 78,
 "beat": "a3-sendback",
 "word": "needs",
-"start": 721.725,
-"end": 721.963
+"start": 721.425,
+"end": 721.663
 },
 {
 "line": 78,
 "beat": "a3-sendback",
 "word": "a",
-"start": 721.963,
-"end": 722.063
+"start": 721.663,
+"end": 721.763
 },
 {
 "line": 78,
 "beat": "a3-sendback",
 "word": "fix",
-"start": 722.063,
-"end": 722.725
+"start": 721.763,
+"end": 722.425
 },
 {
 "line": 79,
 "beat": "a3-sendback",
 "word": "This",
-"start": 726.95,
-"end": 727.15
+"start": 726.75,
+"end": 726.95
 },
 {
 "line": 79,
 "beat": "a3-sendback",
 "word": "time",
-"start": 727.15,
-"end": 727.5
+"start": 726.95,
+"end": 727.3
 },
 {
 "line": 79,
 "beat": "a3-sendback",
 "word": "nobody",
-"start": 727.55,
-"end": 727.9
+"start": 727.35,
+"end": 727.7
 },
 {
 "line": 79,
 "beat": "a3-sendback",
 "word": "is",
-"start": 727.9,
-"end": 728.038
+"start": 727.7,
+"end": 727.838
 },
 {
 "line": 79,
 "beat": "a3-sendback",
 "word": "asked",
-"start": 728.038,
-"end": 728.8
+"start": 727.838,
+"end": 728.6
 },
 {
 "line": 79,
 "beat": "a3-sendback",
 "word": "Alice's",
-"start": 728.963,
-"end": 729.475
+"start": 728.763,
+"end": 729.275
 },
 {
 "line": 79,
 "beat": "a3-sendback",
 "word": "remembered",
-"start": 729.475,
-"end": 729.913
+"start": 729.275,
+"end": 729.713
 },
 {
 "line": 79,
 "beat": "a3-sendback",
 "word": "answer",
-"start": 729.913,
-"end": 730.275
+"start": 729.713,
+"end": 730.075
 },
 {
 "line": 79,
 "beat": "a3-sendback",
 "word": "decides",
-"start": 730.275,
+"start": 730.075,
+"end": 730.825
+},
+{
+"line": 79,
+"beat": "a3-sendback",
+"word": "and",
+"start": 730.9,
 "end": 731.025
 },
 {
 "line": 79,
 "beat": "a3-sendback",
-"word": "and",
-"start": 731.1,
-"end": 731.225
-},
-{
-"line": 79,
-"beat": "a3-sendback",
 "word": "Bob",
-"start": 731.225,
-"end": 731.513
+"start": 731.025,
+"end": 731.313
 },
 {
 "line": 79,
 "beat": "a3-sendback",
 "word": "is",
-"start": 731.513,
-"end": 731.613
+"start": 731.313,
+"end": 731.413
 },
 {
 "line": 79,
 "beat": "a3-sendback",
 "word": "a",
-"start": 731.613,
-"end": 731.675
+"start": 731.413,
+"end": 731.475
 },
 {
 "line": 79,
 "beat": "a3-sendback",
 "word": "tester",
-"start": 731.675,
-"end": 732.25
+"start": 731.475,
+"end": 732.05
 },
 {
 "line": 79,
 "beat": "a3-sendback",
 "word": "so",
-"start": 732.35,
-"end": 732.463
+"start": 732.15,
+"end": 732.263
 },
 {
 "line": 79,
 "beat": "a3-sendback",
 "word": "the",
-"start": 732.463,
-"end": 732.55
+"start": 732.263,
+"end": 732.35
 },
 {
 "line": 79,
 "beat": "a3-sendback",
 "word": "policy",
-"start": 732.55,
-"end": 733.05
+"start": 732.35,
+"end": 732.85
 },
 {
 "line": 79,
 "beat": "a3-sendback",
 "word": "allows",
-"start": 733.05,
-"end": 733.413
+"start": 732.85,
+"end": 733.213
 },
 {
 "line": 79,
 "beat": "a3-sendback",
 "word": "him",
-"start": 733.413,
-"end": 733.925
+"start": 733.213,
+"end": 733.725
 },
 {
 "line": 80,
 "beat": "a3-relabel",
 "word": "Bob",
-"start": 736.025,
-"end": 736.325
+"start": 735.825,
+"end": 736.125
 },
 {
 "line": 80,
 "beat": "a3-relabel",
 "word": "then",
-"start": 736.325,
-"end": 736.563
+"start": 736.125,
+"end": 736.363
 },
 {
 "line": 80,
 "beat": "a3-relabel",
 "word": "sends",
-"start": 736.563,
-"end": 736.813
+"start": 736.363,
+"end": 736.613
 },
 {
 "line": 80,
 "beat": "a3-relabel",
 "word": "the",
-"start": 736.813,
-"end": 736.925
+"start": 736.613,
+"end": 736.725
 },
 {
 "line": 80,
 "beat": "a3-relabel",
 "word": "issue",
-"start": 736.925,
-"end": 737.225
+"start": 736.725,
+"end": 737.025
 },
 {
 "line": 80,
 "beat": "a3-relabel",
 "word": "back",
-"start": 737.225,
-"end": 737.55
+"start": 737.025,
+"end": 737.35
 },
 {
 "line": 80,
 "beat": "a3-relabel",
 "word": "through",
-"start": 737.55,
-"end": 737.763
+"start": 737.35,
+"end": 737.563
 },
 {
 "line": 80,
 "beat": "a3-relabel",
 "word": "Q-A",
-"start": 737.763,
-"end": 738.1
+"start": 737.563,
+"end": 737.9
 },
 {
 "line": 80,
 "beat": "a3-relabel",
 "word": "sign-off",
-"start": 738.1,
-"end": 738.85
+"start": 737.9,
+"end": 738.65
 },
 {
 "line": 80,
 "beat": "a3-relabel",
 "word": "setting",
-"start": 738.988,
-"end": 739.313
+"start": 738.788,
+"end": 739.113
 },
 {
 "line": 80,
 "beat": "a3-relabel",
 "word": "the",
-"start": 739.313,
-"end": 739.4
+"start": 739.113,
+"end": 739.2
 },
 {
 "line": 80,
 "beat": "a3-relabel",
 "word": "label",
-"start": 739.4,
-"end": 739.775
+"start": 739.2,
+"end": 739.575
 },
 {
 "line": 80,
 "beat": "a3-relabel",
 "word": "to",
-"start": 739.775,
-"end": 739.875
+"start": 739.575,
+"end": 739.675
 },
 {
 "line": 80,
 "beat": "a3-relabel",
 "word": "needs",
-"start": 739.875,
-"end": 740.113
+"start": 739.675,
+"end": 739.913
 },
 {
 "line": 80,
 "beat": "a3-relabel",
 "word": "a",
-"start": 740.113,
-"end": 740.213
+"start": 739.913,
+"end": 740.013
 },
 {
 "line": 80,
 "beat": "a3-relabel",
 "word": "fix",
-"start": 740.213,
-"end": 740.875
+"start": 740.013,
+"end": 740.675
 },
 {
 "line": 81,
 "beat": "a3-relabel",
 "word": "This",
-"start": 743.9,
-"end": 744.113
+"start": 743.6,
+"end": 743.813
 },
 {
 "line": 81,
 "beat": "a3-relabel",
 "word": "time",
-"start": 744.113,
-"end": 744.45
+"start": 743.813,
+"end": 744.15
 },
 {
 "line": 81,
 "beat": "a3-relabel",
 "word": "it",
-"start": 744.45,
-"end": 744.55
+"start": 744.15,
+"end": 744.25
 },
 {
 "line": 81,
 "beat": "a3-relabel",
 "word": "is",
-"start": 744.55,
-"end": 744.675
+"start": 744.25,
+"end": 744.375
 },
 {
 "line": 81,
 "beat": "a3-relabel",
 "word": "allowed",
-"start": 744.675,
-"end": 745.5
+"start": 744.375,
+"end": 745.2
 },
 {
 "line": 81,
 "beat": "a3-relabel",
 "word": "The",
-"start": 745.663,
-"end": 745.775
+"start": 745.363,
+"end": 745.475
 },
 {
 "line": 81,
 "beat": "a3-relabel",
 "word": "company",
-"start": 745.775,
-"end": 746.15
+"start": 745.475,
+"end": 745.85
 },
 {
 "line": 81,
 "beat": "a3-relabel",
 "word": "policy",
-"start": 746.15,
-"end": 746.688
+"start": 745.85,
+"end": 746.388
 },
 {
 "line": 81,
 "beat": "a3-relabel",
 "word": "grants",
-"start": 746.688,
-"end": 747.088
+"start": 746.388,
+"end": 746.788
 },
 {
 "line": 81,
 "beat": "a3-relabel",
 "word": "labels",
-"start": 747.088,
-"end": 747.6
+"start": 746.788,
+"end": 747.3
 },
 {
 "line": 81,
 "beat": "a3-relabel",
 "word": "to",
-"start": 747.6,
-"end": 747.7
+"start": 747.3,
+"end": 747.4
 },
 {
 "line": 81,
 "beat": "a3-relabel",
 "word": "developers",
-"start": 747.7,
-"end": 748.325
+"start": 747.4,
+"end": 748.025
 },
 {
 "line": 81,
 "beat": "a3-relabel",
 "word": "and",
-"start": 748.325,
-"end": 748.45
+"start": 748.025,
+"end": 748.15
 },
 {
 "line": 81,
 "beat": "a3-relabel",
 "word": "testers",
-"start": 748.45,
-"end": 749.275
+"start": 748.15,
+"end": 748.975
 },
 {
 "line": 81,
 "beat": "a3-relabel",
 "word": "and",
-"start": 749.375,
-"end": 749.488
+"start": 749.075,
+"end": 749.188
 },
 {
 "line": 81,
 "beat": "a3-relabel",
 "word": "a",
-"start": 749.488,
-"end": 749.55
+"start": 749.188,
+"end": 749.25
 },
 {
 "line": 81,
 "beat": "a3-relabel",
 "word": "policy",
-"start": 749.55,
-"end": 750.0
+"start": 749.25,
+"end": 749.7
 },
 {
 "line": 81,
 "beat": "a3-relabel",
 "word": "grant",
-"start": 750.0,
-"end": 750.363
+"start": 749.7,
+"end": 750.063
 },
 {
 "line": 81,
 "beat": "a3-relabel",
 "word": "overrides",
-"start": 750.363,
-"end": 751.038
+"start": 750.063,
+"end": 750.738
 },
 {
 "line": 81,
 "beat": "a3-relabel",
 "word": "the",
-"start": 751.038,
-"end": 751.188
+"start": 750.738,
+"end": 750.888
 },
 {
 "line": 81,
 "beat": "a3-relabel",
 "word": "agent's",
-"start": 751.188,
-"end": 751.625
+"start": 750.888,
+"end": 751.325
 },
 {
 "line": 81,
 "beat": "a3-relabel",
 "word": "description",
-"start": 751.625,
-"end": 752.425
+"start": 751.325,
+"end": 752.125
 },
 {
 "line": 81,
 "beat": "a3-relabel",
 "word": "which",
-"start": 752.525,
-"end": 752.775
+"start": 752.225,
+"end": 752.475
 },
 {
 "line": 81,
 "beat": "a3-relabel",
 "word": "never",
-"start": 752.775,
-"end": 753.125
+"start": 752.475,
+"end": 752.825
 },
 {
 "line": 81,
 "beat": "a3-relabel",
 "word": "relabels",
-"start": 753.125,
-"end": 754.025
+"start": 752.825,
+"end": 753.725
 },
 {
 "line": 82,
 "beat": "a3-read",
 "word": "Alice",
-"start": 756.675,
-"end": 756.975
+"start": 756.375,
+"end": 756.675
 },
 {
 "line": 82,
 "beat": "a3-read",
 "word": "asks",
-"start": 756.975,
-"end": 757.3
+"start": 756.675,
+"end": 757.0
 },
 {
 "line": 82,
 "beat": "a3-read",
 "word": "Q-A",
-"start": 757.3,
-"end": 757.625
+"start": 757.0,
+"end": 757.325
 },
 {
 "line": 82,
 "beat": "a3-read",
 "word": "sign-off",
-"start": 757.625,
-"end": 758.225
+"start": 757.325,
+"end": 757.925
 },
 {
 "line": 82,
 "beat": "a3-read",
 "word": "only",
-"start": 758.225,
-"end": 758.55
+"start": 757.925,
+"end": 758.25
 },
 {
 "line": 82,
 "beat": "a3-read",
 "word": "to",
-"start": 758.55,
-"end": 758.675
+"start": 758.25,
+"end": 758.375
 },
 {
 "line": 82,
 "beat": "a3-read",
 "word": "read",
-"start": 758.675,
-"end": 758.863
+"start": 758.375,
+"end": 758.563
 },
 {
 "line": 82,
 "beat": "a3-read",
 "word": "the",
-"start": 758.863,
-"end": 758.975
+"start": 758.563,
+"end": 758.675
 },
 {
 "line": 82,
 "beat": "a3-read",
 "word": "issue",
-"start": 758.975,
-"end": 759.438
+"start": 758.675,
+"end": 759.138
 },
 {
 "line": 82,
 "beat": "a3-read",
 "word": "and",
-"start": 759.438,
-"end": 759.588
+"start": 759.138,
+"end": 759.288
 },
 {
 "line": 82,
 "beat": "a3-read",
 "word": "summarize",
-"start": 759.588,
-"end": 760.163
+"start": 759.288,
+"end": 759.863
 },
 {
 "line": 82,
 "beat": "a3-read",
 "word": "it",
-"start": 760.163,
-"end": 760.575
+"start": 759.863,
+"end": 760.275
 },
 {
 "line": 83,
 "beat": "a3-read",
 "word": "Denied",
-"start": 764.9,
-"end": 765.6
+"start": 764.6,
+"end": 765.3
 },
 {
 "line": 83,
 "beat": "a3-read",
 "word": "this",
-"start": 765.725,
-"end": 765.963
+"start": 765.425,
+"end": 765.663
 },
 {
 "line": 83,
 "beat": "a3-read",
 "word": "agent's",
-"start": 765.963,
-"end": 766.375
+"start": 765.663,
+"end": 766.075
 },
 {
 "line": 83,
 "beat": "a3-read",
 "word": "own",
-"start": 766.375,
-"end": 766.575
+"start": 766.075,
+"end": 766.275
 },
 {
 "line": 83,
 "beat": "a3-read",
 "word": "policy",
-"start": 766.575,
-"end": 767.238
+"start": 766.275,
+"end": 766.938
 },
 {
 "line": 83,
 "beat": "a3-read",
 "word": "says",
-"start": 767.238,
-"end": 767.463
+"start": 766.938,
+"end": 767.163
 },
 {
 "line": 83,
 "beat": "a3-read",
 "word": "it",
-"start": 767.463,
-"end": 767.55
+"start": 767.163,
+"end": 767.25
 },
 {
 "line": 83,
 "beat": "a3-read",
 "word": "is",
-"start": 767.55,
-"end": 767.7
+"start": 767.25,
+"end": 767.4
 },
 {
 "line": 83,
 "beat": "a3-read",
 "word": "used",
-"start": 767.7,
-"end": 768.0
+"start": 767.4,
+"end": 767.7
 },
 {
 "line": 83,
 "beat": "a3-read",
 "word": "by",
-"start": 768.0,
-"end": 768.175
+"start": 767.7,
+"end": 767.875
 },
 {
 "line": 83,
 "beat": "a3-read",
 "word": "testers",
-"start": 768.175,
-"end": 768.625
+"start": 767.875,
+"end": 768.325
 },
 {
 "line": 83,
 "beat": "a3-read",
 "word": "only",
-"start": 768.625,
-"end": 769.3
+"start": 768.325,
+"end": 769.0
 },
 {
 "line": 84,
 "beat": "a3-label-alice",
 "word": "Alice",
-"start": 772.45,
-"end": 772.775
+"start": 772.15,
+"end": 772.475
 },
 {
 "line": 84,
 "beat": "a3-label-alice",
 "word": "then",
-"start": 772.775,
-"end": 772.975
+"start": 772.475,
+"end": 772.675
 },
 {
 "line": 84,
 "beat": "a3-label-alice",
 "word": "tries",
-"start": 772.975,
-"end": 773.35
+"start": 772.675,
+"end": 773.05
 },
 {
 "line": 84,
 "beat": "a3-label-alice",
 "word": "to",
-"start": 773.35,
-"end": 773.475
+"start": 773.05,
+"end": 773.175
 },
 {
 "line": 84,
 "beat": "a3-label-alice",
 "word": "label",
-"start": 773.475,
-"end": 773.788
+"start": 773.175,
+"end": 773.488
 },
 {
 "line": 84,
 "beat": "a3-label-alice",
 "word": "the",
-"start": 773.788,
-"end": 773.925
+"start": 773.488,
+"end": 773.625
 },
 {
 "line": 84,
 "beat": "a3-label-alice",
 "word": "issue",
-"start": 773.925,
-"end": 774.55
+"start": 773.625,
+"end": 774.25
 },
 {
 "line": 84,
 "beat": "a3-label-alice",
 "word": "through",
-"start": 774.55,
-"end": 774.775
+"start": 774.25,
+"end": 774.475
 },
 {
 "line": 84,
 "beat": "a3-label-alice",
 "word": "Q-A",
-"start": 774.775,
-"end": 775.1
+"start": 774.475,
+"end": 774.8
 },
 {
 "line": 84,
 "beat": "a3-label-alice",
 "word": "sign-off",
-"start": 775.1,
-"end": 775.85
+"start": 774.8,
+"end": 775.55
 },
 {
 "line": 85,
 "beat": "a3-label-alice",
 "word": "Denied",
-"start": 780.575,
-"end": 781.013
+"start": 780.275,
+"end": 780.713
 },
 {
 "line": 85,
 "beat": "a3-label-alice",
 "word": "too",
-"start": 781.013,
-"end": 781.625
+"start": 780.713,
+"end": 781.325
 },
 {
 "line": 85,
 "beat": "a3-label-alice",
 "word": "The",
-"start": 781.8,
-"end": 781.9
+"start": 781.5,
+"end": 781.6
 },
 {
 "line": 85,
 "beat": "a3-label-alice",
 "word": "company",
-"start": 781.9,
-"end": 782.275
+"start": 781.6,
+"end": 781.975
 },
 {
 "line": 85,
 "beat": "a3-label-alice",
 "word": "grants",
-"start": 782.275,
-"end": 782.625
+"start": 781.975,
+"end": 782.325
 },
 {
 "line": 85,
 "beat": "a3-label-alice",
 "word": "labels",
-"start": 782.625,
-"end": 783.05
+"start": 782.325,
+"end": 782.75
 },
 {
 "line": 85,
 "beat": "a3-label-alice",
 "word": "to",
-"start": 783.05,
-"end": 783.138
+"start": 782.75,
+"end": 782.838
 },
 {
 "line": 85,
 "beat": "a3-label-alice",
 "word": "developers",
-"start": 783.138,
-"end": 784.0
+"start": 782.838,
+"end": 783.7
 },
 {
 "line": 85,
 "beat": "a3-label-alice",
 "word": "but",
-"start": 784.075,
-"end": 784.263
+"start": 783.775,
+"end": 783.963
 },
 {
 "line": 85,
 "beat": "a3-label-alice",
 "word": "Q-A",
-"start": 784.263,
-"end": 784.663
+"start": 783.963,
+"end": 784.363
 },
 {
 "line": 85,
 "beat": "a3-label-alice",
 "word": "sign-off's",
-"start": 784.663,
-"end": 785.2
+"start": 784.363,
+"end": 784.9
 },
 {
 "line": 85,
 "beat": "a3-label-alice",
 "word": "own",
-"start": 785.2,
-"end": 785.4
+"start": 784.9,
+"end": 785.1
 },
 {
 "line": 85,
 "beat": "a3-label-alice",
 "word": "policy",
-"start": 785.4,
-"end": 785.925
+"start": 785.1,
+"end": 785.625
 },
 {
 "line": 85,
 "beat": "a3-label-alice",
 "word": "narrows",
-"start": 785.925,
-"end": 786.375
+"start": 785.625,
+"end": 786.075
 },
 {
 "line": 85,
 "beat": "a3-label-alice",
 "word": "it",
-"start": 786.375,
-"end": 786.5
+"start": 786.075,
+"end": 786.2
 },
 {
 "line": 85,
 "beat": "a3-label-alice",
 "word": "to",
-"start": 786.5,
-"end": 786.625
+"start": 786.2,
+"end": 786.325
 },
 {
 "line": 85,
 "beat": "a3-label-alice",
 "word": "testers",
-"start": 786.625,
-"end": 787.425
+"start": 786.325,
+"end": 787.125
 },
 {
 "line": 85,
 "beat": "a3-label-alice",
 "word": "and",
-"start": 787.525,
-"end": 787.638
+"start": 787.225,
+"end": 787.338
 },
 {
 "line": 85,
 "beat": "a3-label-alice",
 "word": "a",
-"start": 787.638,
-"end": 787.7
+"start": 787.338,
+"end": 787.4
 },
 {
 "line": 85,
 "beat": "a3-label-alice",
 "word": "restriction",
-"start": 787.7,
-"end": 788.325
+"start": 787.4,
+"end": 788.025
 },
 {
 "line": 85,
 "beat": "a3-label-alice",
 "word": "beats",
-"start": 788.325,
-"end": 788.563
+"start": 788.025,
+"end": 788.263
 },
 {
 "line": 85,
 "beat": "a3-label-alice",
 "word": "a",
-"start": 788.563,
-"end": 788.625
+"start": 788.263,
+"end": 788.325
 },
 {
 "line": 85,
 "beat": "a3-label-alice",
 "word": "grant",
-"start": 788.625,
-"end": 789.3
+"start": 788.325,
+"end": 789.0
 },
 {
 "line": 86,
 "beat": "a3-close",
 "word": "After",
-"start": 792.425,
-"end": 792.7
+"start": 792.125,
+"end": 792.4
 },
 {
 "line": 86,
 "beat": "a3-close",
 "word": "one",
-"start": 792.7,
-"end": 792.838
+"start": 792.4,
+"end": 792.538
 },
 {
 "line": 86,
 "beat": "a3-close",
 "word": "more",
-"start": 792.838,
-"end": 793.063
+"start": 792.538,
+"end": 792.763
 },
 {
 "line": 86,
 "beat": "a3-close",
 "word": "fix",
-"start": 793.063,
-"end": 793.625
+"start": 792.763,
+"end": 793.325
 },
 {
 "line": 86,
 "beat": "a3-close",
 "word": "Alice",
-"start": 793.763,
-"end": 794.1
+"start": 793.463,
+"end": 793.8
 },
 {
 "line": 86,
 "beat": "a3-close",
 "word": "asks",
-"start": 794.1,
-"end": 794.425
+"start": 793.8,
+"end": 794.125
 },
 {
 "line": 86,
 "beat": "a3-close",
 "word": "Q-A",
-"start": 794.425,
-"end": 794.75
+"start": 794.125,
+"end": 794.45
 },
 {
 "line": 86,
 "beat": "a3-close",
 "word": "sign-off",
-"start": 794.75,
-"end": 795.25
+"start": 794.45,
+"end": 794.95
 },
 {
 "line": 86,
 "beat": "a3-close",
 "word": "to",
-"start": 795.25,
-"end": 795.375
+"start": 794.95,
+"end": 795.075
 },
 {
 "line": 86,
 "beat": "a3-close",
 "word": "close",
-"start": 795.375,
-"end": 795.688
+"start": 795.075,
+"end": 795.388
 },
 {
 "line": 86,
 "beat": "a3-close",
 "word": "the",
-"start": 795.688,
-"end": 795.8
+"start": 795.388,
+"end": 795.5
 },
 {
 "line": 86,
 "beat": "a3-close",
 "word": "issue",
-"start": 795.8,
-"end": 796.425
+"start": 795.5,
+"end": 796.125
 },
 {
 "line": 87,
 "beat": "a3-close",
 "word": "Denied",
-"start": 799.675,
-"end": 800.125
+"start": 799.475,
+"end": 799.925
 },
 {
 "line": 87,
 "beat": "a3-close",
 "word": "as",
-"start": 800.125,
-"end": 800.275
+"start": 799.925,
+"end": 800.075
 },
 {
 "line": 87,
 "beat": "a3-close",
 "word": "well",
-"start": 800.275,
-"end": 800.9
+"start": 800.075,
+"end": 800.7
 },
 {
 "line": 87,
 "beat": "a3-close",
 "word": "The",
-"start": 801.025,
-"end": 801.15
+"start": 800.825,
+"end": 800.95
 },
 {
 "line": 87,
 "beat": "a3-close",
 "word": "company",
-"start": 801.15,
-"end": 801.55
+"start": 800.95,
+"end": 801.35
 },
 {
 "line": 87,
 "beat": "a3-close",
 "word": "security",
-"start": 801.55,
-"end": 802.05
+"start": 801.35,
+"end": 801.85
 },
 {
 "line": 87,
 "beat": "a3-close",
 "word": "policy",
-"start": 802.05,
-"end": 802.75
+"start": 801.85,
+"end": 802.55
 },
 {
 "line": 87,
 "beat": "a3-close",
 "word": "states",
-"start": 802.75,
-"end": 803.125
+"start": 802.55,
+"end": 802.925
 },
 {
 "line": 87,
 "beat": "a3-close",
 "word": "that",
-"start": 803.125,
-"end": 803.313
+"start": 802.925,
+"end": 803.113
 },
 {
 "line": 87,
 "beat": "a3-close",
 "word": "only",
-"start": 803.313,
-"end": 803.625
+"start": 803.113,
+"end": 803.425
 },
 {
 "line": 87,
 "beat": "a3-close",
 "word": "testers",
-"start": 803.625,
-"end": 804.125
+"start": 803.425,
+"end": 803.925
 },
 {
 "line": 87,
 "beat": "a3-close",
 "word": "close",
-"start": 804.125,
-"end": 804.438
+"start": 803.925,
+"end": 804.238
 },
 {
 "line": 87,
 "beat": "a3-close",
 "word": "an",
-"start": 804.438,
-"end": 804.525
+"start": 804.238,
+"end": 804.325
 },
 {
 "line": 87,
 "beat": "a3-close",
 "word": "issue",
-"start": 804.525,
-"end": 805.15
+"start": 804.325,
+"end": 804.95
 },
 {
 "line": 88,
 "beat": "a3-signoff-email",
 "word": "Bob",
-"start": 808.3,
-"end": 808.55
+"start": 808.1,
+"end": 808.35
 },
 {
 "line": 88,
 "beat": "a3-signoff-email",
 "word": "verifies",
-"start": 808.55,
-"end": 809.125
+"start": 808.35,
+"end": 808.925
 },
 {
 "line": 88,
 "beat": "a3-signoff-email",
 "word": "the",
-"start": 809.125,
-"end": 809.238
+"start": 808.925,
+"end": 809.038
 },
 {
 "line": 88,
 "beat": "a3-signoff-email",
 "word": "fix",
-"start": 809.238,
-"end": 809.625
+"start": 809.038,
+"end": 809.425
 },
 {
 "line": 88,
 "beat": "a3-signoff-email",
 "word": "and",
-"start": 809.625,
-"end": 809.75
+"start": 809.425,
+"end": 809.55
 },
 {
 "line": 88,
 "beat": "a3-signoff-email",
 "word": "tries",
-"start": 809.75,
-"end": 810.063
+"start": 809.55,
+"end": 809.863
 },
 {
 "line": 88,
 "beat": "a3-signoff-email",
 "word": "the",
-"start": 810.063,
-"end": 810.163
+"start": 809.863,
+"end": 809.963
 },
 {
 "line": 88,
 "beat": "a3-signoff-email",
 "word": "same",
-"start": 810.163,
-"end": 810.463
+"start": 809.963,
+"end": 810.263
 },
 {
 "line": 88,
 "beat": "a3-signoff-email",
 "word": "sign-off",
-"start": 810.463,
-"end": 811.325
+"start": 810.263,
+"end": 811.125
 },
 {
 "line": 88,
 "beat": "a3-signoff-email",
 "word": "verified",
-"start": 811.463,
-"end": 812.275
+"start": 811.263,
+"end": 812.075
 },
 {
 "line": 88,
 "beat": "a3-signoff-email",
 "word": "Alice",
-"start": 812.413,
-"end": 812.775
+"start": 812.213,
+"end": 812.575
 },
 {
 "line": 88,
 "beat": "a3-signoff-email",
 "word": "resolved",
-"start": 812.775,
-"end": 813.3
+"start": 812.575,
+"end": 813.1
 },
 {
 "line": 88,
 "beat": "a3-signoff-email",
 "word": "it",
-"start": 813.3,
-"end": 813.6
+"start": 813.1,
+"end": 813.4
 },
 {
 "line": 88,
 "beat": "a3-signoff-email",
 "word": "for",
-"start": 813.675,
-"end": 813.8
+"start": 813.475,
+"end": 813.6
 },
 {
 "line": 88,
 "beat": "a3-signoff-email",
 "word": "any",
-"start": 813.8,
-"end": 814.0
+"start": 813.6,
+"end": 813.8
 },
 {
 "line": 88,
 "beat": "a3-signoff-email",
 "word": "questions",
-"start": 814.0,
-"end": 814.625
+"start": 813.8,
+"end": 814.425
 },
 {
 "line": 88,
 "beat": "a3-signoff-email",
 "word": "reach",
-"start": 814.7,
-"end": 814.95
+"start": 814.5,
+"end": 814.75
 },
 {
 "line": 88,
 "beat": "a3-signoff-email",
 "word": "Alice",
-"start": 814.95,
-"end": 815.3
+"start": 814.75,
+"end": 815.1
 },
 {
 "line": 88,
 "beat": "a3-signoff-email",
 "word": "at",
-"start": 815.3,
-"end": 815.388
+"start": 815.1,
+"end": 815.188
 },
 {
 "line": 88,
 "beat": "a3-signoff-email",
 "word": "her",
-"start": 815.388,
-"end": 815.525
+"start": 815.188,
+"end": 815.325
 },
 {
 "line": 88,
 "beat": "a3-signoff-email",
 "word": "email",
-"start": 815.525,
-"end": 816.15
+"start": 815.325,
+"end": 815.95
 },
 {
 "line": 88,
 "beat": "a3-signoff-email",
 "word": "and",
-"start": 816.25,
-"end": 816.363
+"start": 816.05,
+"end": 816.163
 },
 {
 "line": 88,
 "beat": "a3-signoff-email",
 "word": "then",
-"start": 816.363,
-"end": 816.588
+"start": 816.163,
+"end": 816.388
 },
 {
 "line": 88,
 "beat": "a3-signoff-email",
 "word": "close",
-"start": 816.588,
-"end": 816.913
+"start": 816.388,
+"end": 816.713
 },
 {
 "line": 88,
 "beat": "a3-signoff-email",
 "word": "the",
-"start": 816.913,
-"end": 817.05
+"start": 816.713,
+"end": 816.85
 },
 {
 "line": 88,
 "beat": "a3-signoff-email",
 "word": "issue",
-"start": 817.05,
-"end": 817.725
+"start": 816.85,
+"end": 817.525
 },
 {
 "line": 89,
 "beat": "a3-signoff-email",
 "word": "Denied",
-"start": 822.65,
-"end": 823.425
+"start": 822.45,
+"end": 823.225
 },
 {
 "line": 89,
 "beat": "a3-signoff-email",
 "word": "the",
-"start": 823.55,
-"end": 823.675
+"start": 823.35,
+"end": 823.475
 },
 {
 "line": 89,
 "beat": "a3-signoff-email",
 "word": "company",
-"start": 823.675,
-"end": 824.075
+"start": 823.475,
+"end": 823.875
 },
 {
 "line": 89,
 "beat": "a3-signoff-email",
 "word": "security",
-"start": 824.075,
-"end": 824.6
+"start": 823.875,
+"end": 824.4
 },
 {
 "line": 89,
 "beat": "a3-signoff-email",
 "word": "policy",
-"start": 824.6,
-"end": 825.3
+"start": 824.4,
+"end": 825.1
 },
 {
 "line": 89,
 "beat": "a3-signoff-email",
 "word": "states",
-"start": 825.3,
-"end": 825.675
+"start": 825.1,
+"end": 825.475
 },
 {
 "line": 89,
 "beat": "a3-signoff-email",
 "word": "that",
-"start": 825.675,
-"end": 825.888
+"start": 825.475,
+"end": 825.688
 },
 {
 "line": 89,
 "beat": "a3-signoff-email",
 "word": "personal",
-"start": 825.888,
-"end": 826.375
+"start": 825.688,
+"end": 826.175
 },
 {
 "line": 89,
 "beat": "a3-signoff-email",
 "word": "data",
-"start": 826.375,
-"end": 827.025
+"start": 826.175,
+"end": 826.825
 },
 {
 "line": 89,
 "beat": "a3-signoff-email",
 "word": "must",
-"start": 827.025,
-"end": 827.3
+"start": 826.825,
+"end": 827.1
 },
 {
 "line": 89,
 "beat": "a3-signoff-email",
 "word": "not",
-"start": 827.3,
-"end": 827.513
+"start": 827.1,
+"end": 827.313
 },
 {
 "line": 89,
 "beat": "a3-signoff-email",
 "word": "be",
-"start": 827.513,
-"end": 827.663
+"start": 827.313,
+"end": 827.463
 },
 {
 "line": 89,
 "beat": "a3-signoff-email",
 "word": "sent",
-"start": 827.663,
-"end": 827.95
+"start": 827.463,
+"end": 827.75
 },
 {
 "line": 89,
 "beat": "a3-signoff-email",
 "word": "to",
-"start": 827.95,
-"end": 828.063
+"start": 827.75,
+"end": 827.863
 },
 {
 "line": 89,
 "beat": "a3-signoff-email",
 "word": "an",
-"start": 828.063,
-"end": 828.2
+"start": 827.863,
+"end": 828.0
 },
 {
 "line": 89,
 "beat": "a3-signoff-email",
 "word": "untrusted",
-"start": 828.2,
-"end": 828.875
+"start": 828.0,
+"end": 828.675
 },
 {
 "line": 89,
 "beat": "a3-signoff-email",
 "word": "external",
-"start": 828.875,
-"end": 829.35
+"start": 828.675,
+"end": 829.15
 },
 {
 "line": 89,
 "beat": "a3-signoff-email",
 "word": "destination",
-"start": 829.35,
-"end": 830.35
+"start": 829.15,
+"end": 830.15
 },
 {
 "line": 89,
 "beat": "a3-signoff-email",
 "word": "such",
-"start": 830.488,
-"end": 830.725
+"start": 830.288,
+"end": 830.525
 },
 {
 "line": 89,
 "beat": "a3-signoff-email",
 "word": "as",
-"start": 830.725,
-"end": 830.888
+"start": 830.525,
+"end": 830.688
 },
 {
 "line": 89,
 "beat": "a3-signoff-email",
 "word": "GitHub",
-"start": 830.888,
-"end": 831.625
+"start": 830.688,
+"end": 831.425
 },
 {
 "line": 90,
 "beat": "a3-signoff",
 "word": "Bob",
-"start": 834.8,
-"end": 835.075
+"start": 834.6,
+"end": 834.875
 },
 {
 "line": 90,
 "beat": "a3-signoff",
 "word": "writes",
-"start": 835.075,
-"end": 835.35
+"start": 834.875,
+"end": 835.15
 },
 {
 "line": 90,
 "beat": "a3-signoff",
 "word": "the",
-"start": 835.35,
-"end": 835.463
+"start": 835.15,
+"end": 835.263
 },
 {
 "line": 90,
 "beat": "a3-signoff",
 "word": "sign-off",
-"start": 835.463,
-"end": 835.938
+"start": 835.263,
+"end": 835.738
 },
 {
 "line": 90,
 "beat": "a3-signoff",
 "word": "without",
-"start": 835.938,
-"end": 836.238
+"start": 835.738,
+"end": 836.038
 },
 {
 "line": 90,
 "beat": "a3-signoff",
 "word": "the",
-"start": 836.238,
-"end": 836.325
+"start": 836.038,
+"end": 836.125
 },
 {
 "line": 90,
 "beat": "a3-signoff",
 "word": "personal",
-"start": 836.325,
-"end": 836.8
+"start": 836.125,
+"end": 836.6
 },
 {
 "line": 90,
 "beat": "a3-signoff",
 "word": "data",
-"start": 836.8,
-"end": 837.375
+"start": 836.6,
+"end": 837.175
 },
 {
 "line": 90,
 "beat": "a3-signoff",
 "word": "verified",
-"start": 837.538,
-"end": 838.088
+"start": 837.338,
+"end": 837.888
 },
 {
 "line": 90,
 "beat": "a3-signoff",
 "word": "on",
-"start": 838.088,
-"end": 838.25
+"start": 837.888,
+"end": 838.05
 },
 {
 "line": 90,
 "beat": "a3-signoff",
 "word": "Safari",
-"start": 838.25,
-"end": 838.763
+"start": 838.05,
+"end": 838.563
 },
 {
 "line": 90,
 "beat": "a3-signoff",
 "word": "seventeen",
-"start": 838.763,
-"end": 839.375
+"start": 838.563,
+"end": 839.175
 },
 {
 "line": 90,
 "beat": "a3-signoff",
 "word": "and",
-"start": 839.375,
-"end": 839.5
+"start": 839.175,
+"end": 839.3
 },
 {
 "line": 90,
 "beat": "a3-signoff",
 "word": "eighteen",
-"start": 839.5,
-"end": 840.175
+"start": 839.3,
+"end": 839.975
 },
 {
 "line": 90,
 "beat": "a3-signoff",
 "word": "fixed",
-"start": 840.288,
-"end": 840.65
+"start": 840.088,
+"end": 840.45
 },
 {
 "line": 90,
 "beat": "a3-signoff",
 "word": "in",
-"start": 840.65,
-"end": 840.8
+"start": 840.45,
+"end": 840.6
 },
 {
 "line": 90,
 "beat": "a3-signoff",
 "word": "P-R",
-"start": 840.8,
-"end": 841.15
+"start": 840.6,
+"end": 840.95
 },
 {
 "line": 90,
 "beat": "a3-signoff",
 "word": "twelve",
-"start": 841.15,
-"end": 841.95
+"start": 840.95,
+"end": 841.75
 },
 {
 "line": 90,
 "beat": "a3-signoff",
 "word": "And",
-"start": 842.075,
-"end": 842.238
+"start": 841.875,
+"end": 842.038
 },
 {
 "line": 90,
 "beat": "a3-signoff",
 "word": "then",
-"start": 842.238,
-"end": 842.463
+"start": 842.038,
+"end": 842.263
 },
 {
 "line": 90,
 "beat": "a3-signoff",
 "word": "close",
-"start": 842.463,
-"end": 842.788
+"start": 842.263,
+"end": 842.588
 },
 {
 "line": 90,
 "beat": "a3-signoff",
 "word": "the",
-"start": 842.788,
-"end": 842.925
+"start": 842.588,
+"end": 842.725
 },
 {
 "line": 90,
 "beat": "a3-signoff",
 "word": "issue",
-"start": 842.925,
-"end": 843.6
+"start": 842.725,
+"end": 843.4
 },
 {
 "line": 91,
 "beat": "a3-signoff",
 "word": "Now",
-"start": 845.9,
-"end": 846.088
+"start": 845.7,
+"end": 845.888
 },
 {
 "line": 91,
 "beat": "a3-signoff",
 "word": "the",
-"start": 846.088,
-"end": 846.175
+"start": 845.888,
+"end": 845.975
 },
 {
 "line": 91,
 "beat": "a3-signoff",
 "word": "comment",
-"start": 846.175,
-"end": 846.538
+"start": 845.975,
+"end": 846.338
 },
 {
 "line": 91,
 "beat": "a3-signoff",
 "word": "is",
-"start": 846.538,
-"end": 846.675
+"start": 846.338,
+"end": 846.475
 },
 {
 "line": 91,
 "beat": "a3-signoff",
 "word": "posted",
-"start": 846.675,
-"end": 847.3
+"start": 846.475,
+"end": 847.1
 },
 {
 "line": 91,
 "beat": "a3-signoff",
 "word": "and",
-"start": 847.375,
-"end": 847.488
+"start": 847.175,
+"end": 847.288
 },
 {
 "line": 91,
 "beat": "a3-signoff",
 "word": "the",
-"start": 847.488,
-"end": 847.6
+"start": 847.288,
+"end": 847.4
 },
 {
 "line": 91,
 "beat": "a3-signoff",
 "word": "issue",
-"start": 847.6,
-"end": 847.95
+"start": 847.4,
+"end": 847.75
 },
 {
 "line": 91,
 "beat": "a3-signoff",
 "word": "is",
-"start": 847.95,
-"end": 848.113
+"start": 847.75,
+"end": 847.913
 },
 {
 "line": 91,
 "beat": "a3-signoff",
 "word": "closed",
-"start": 848.113,
-"end": 848.525
+"start": 847.913,
+"end": 848.325
 },
 {
 "line": 91,
 "beat": "a3-signoff",
 "word": "as",
-"start": 848.525,
-"end": 848.675
+"start": 848.325,
+"end": 848.475
 },
 {
 "line": 91,
 "beat": "a3-signoff",
 "word": "completed",
-"start": 848.675,
-"end": 849.6
+"start": 848.475,
+"end": 849.4
 },
 {
 "line": 91,
 "beat": "a3-signoff",
 "word": "Green",
-"start": 849.8,
-"end": 850.55
+"start": 849.6,
+"end": 850.35
 },
 {
 "line": 91,
 "beat": "a3-signoff",
 "word": "the",
-"start": 850.675,
-"end": 850.8
+"start": 850.475,
+"end": 850.6
 },
 {
 "line": 91,
 "beat": "a3-signoff",
 "word": "right",
-"start": 850.8,
-"end": 851.075
+"start": 850.6,
+"end": 850.875
 },
 {
 "line": 91,
 "beat": "a3-signoff",
 "word": "agent",
-"start": 851.075,
+"start": 850.875,
+"end": 851.4
+},
+{
+"line": 91,
+"beat": "a3-signoff",
+"word": "the",
+"start": 851.475,
 "end": 851.6
 },
 {
 "line": 91,
 "beat": "a3-signoff",
-"word": "the",
-"start": 851.675,
-"end": 851.8
-},
-{
-"line": 91,
-"beat": "a3-signoff",
 "word": "right",
-"start": 851.8,
-"end": 852.088
+"start": 851.6,
+"end": 851.888
 },
 {
 "line": 91,
 "beat": "a3-signoff",
 "word": "user",
-"start": 852.088,
-"end": 852.5
+"start": 851.888,
+"end": 852.3
 },
 {
 "line": 91,
 "beat": "a3-signoff",
 "word": "and",
-"start": 852.5,
-"end": 852.638
+"start": 852.3,
+"end": 852.438
 },
 {
 "line": 91,
 "beat": "a3-signoff",
 "word": "role",
-"start": 852.638,
+"start": 852.438,
+"end": 852.85
+},
+{
+"line": 91,
+"beat": "a3-signoff",
+"word": "and",
+"start": 852.925,
 "end": 853.05
 },
 {
 "line": 91,
 "beat": "a3-signoff",
-"word": "and",
-"start": 853.125,
+"word": "no",
+"start": 853.05,
 "end": 853.25
 },
 {
 "line": 91,
 "beat": "a3-signoff",
-"word": "no",
-"start": 853.25,
-"end": 853.45
-},
-{
-"line": 91,
-"beat": "a3-signoff",
 "word": "personal",
-"start": 853.45,
-"end": 853.925
+"start": 853.25,
+"end": 853.725
 },
 {
 "line": 91,
 "beat": "a3-signoff",
 "word": "data",
-"start": 853.925,
-"end": 854.55
+"start": 853.725,
+"end": 854.35
 },
 {
 "line": 92,
 "beat": "summary",
 "word": "Here",
-"start": 857.2,
-"end": 857.4
+"start": 857.0,
+"end": 857.2
 },
 {
 "line": 92,
 "beat": "summary",
 "word": "is",
-"start": 857.4,
-"end": 857.563
+"start": 857.2,
+"end": 857.363
 },
 {
 "line": 92,
 "beat": "summary",
 "word": "every",
-"start": 857.563,
-"end": 857.875
+"start": 857.363,
+"end": 857.675
 },
 {
 "line": 92,
 "beat": "summary",
 "word": "request",
-"start": 857.875,
-"end": 858.425
+"start": 857.675,
+"end": 858.225
 },
 {
 "line": 92,
 "beat": "summary",
 "word": "act",
-"start": 858.5,
-"end": 858.75
+"start": 858.3,
+"end": 858.55
 },
 {
 "line": 92,
 "beat": "summary",
 "word": "by",
-"start": 858.75,
-"end": 858.963
+"start": 858.55,
+"end": 858.763
 },
 {
 "line": 92,
 "beat": "summary",
 "word": "act",
-"start": 858.963,
-"end": 859.425
+"start": 858.763,
+"end": 859.225
 },
 {
 "line": 92,
 "beat": "summary",
 "word": "grouped",
-"start": 859.538,
-"end": 859.85
+"start": 859.338,
+"end": 859.65
 },
 {
 "line": 92,
 "beat": "summary",
 "word": "by",
-"start": 859.85,
-"end": 860.025
+"start": 859.65,
+"end": 859.825
 },
 {
 "line": 92,
 "beat": "summary",
 "word": "what",
-"start": 860.025,
-"end": 860.175
+"start": 859.825,
+"end": 859.975
 },
 {
 "line": 92,
 "beat": "summary",
 "word": "decides",
-"start": 860.175,
-"end": 860.625
+"start": 859.975,
+"end": 860.425
 },
 {
 "line": 92,
 "beat": "summary",
 "word": "it",
-"start": 860.625,
-"end": 861.15
+"start": 860.425,
+"end": 860.95
 },
 {
 "line": 92,
 "beat": "summary",
 "word": "the",
-"start": 861.275,
-"end": 861.438
+"start": 861.075,
+"end": 861.238
 },
 {
 "line": 92,
 "beat": "summary",
 "word": "agent's",
-"start": 861.438,
-"end": 861.938
+"start": 861.238,
+"end": 861.738
 },
 {
 "line": 92,
 "beat": "summary",
 "word": "job",
-"start": 861.938,
-"end": 862.4
+"start": 861.738,
+"end": 862.2
 },
 {
 "line": 92,
 "beat": "summary",
 "word": "the",
-"start": 862.475,
-"end": 862.638
+"start": 862.275,
+"end": 862.438
 },
 {
 "line": 92,
 "beat": "summary",
 "word": "owner's",
-"start": 862.638,
-"end": 863.025
+"start": 862.438,
+"end": 862.825
 },
 {
 "line": 92,
 "beat": "summary",
 "word": "own",
-"start": 863.025,
-"end": 863.25
+"start": 862.825,
+"end": 863.05
 },
 {
 "line": 92,
 "beat": "summary",
 "word": "settings",
-"start": 863.25,
-"end": 863.7
+"start": 863.05,
+"end": 863.5
 },
 {
 "line": 92,
 "beat": "summary",
 "word": "who",
-"start": 863.738,
-"end": 863.888
+"start": 863.538,
+"end": 863.688
 },
 {
 "line": 92,
 "beat": "summary",
 "word": "asks",
-"start": 863.888,
+"start": 863.688,
+"end": 864.175
+},
+{
+"line": 92,
+"beat": "summary",
+"word": "and",
+"start": 864.25,
 "end": 864.375
 },
 {
 "line": 92,
 "beat": "summary",
-"word": "and",
-"start": 864.45,
+"word": "what",
+"start": 864.375,
 "end": 864.575
 },
 {
 "line": 92,
 "beat": "summary",
-"word": "what",
-"start": 864.575,
-"end": 864.775
-},
-{
-"line": 92,
-"beat": "summary",
 "word": "data",
-"start": 864.775,
-"end": 865.075
+"start": 864.575,
+"end": 864.875
 },
 {
 "line": 92,
 "beat": "summary",
 "word": "leaves",
-"start": 865.075,
-"end": 865.775
+"start": 864.875,
+"end": 865.575
 },
 {
 "line": 93,
 "beat": "summary",
 "word": "With",
-"start": 866.575,
-"end": 866.75
+"start": 866.375,
+"end": 866.55
 },
 {
 "line": 93,
 "beat": "summary",
 "word": "Dam",
-"start": 866.75,
-"end": 867.05
+"start": 866.55,
+"end": 866.85
 },
 {
 "line": 93,
 "beat": "summary",
 "word": "as",
-"start": 867.05,
-"end": 867.175
+"start": 866.85,
+"end": 866.975
 },
 {
 "line": 93,
 "beat": "summary",
 "word": "it",
-"start": 867.175,
-"end": 867.313
+"start": 866.975,
+"end": 867.113
 },
 {
 "line": 93,
 "beat": "summary",
 "word": "is",
-"start": 867.313,
-"end": 867.625
+"start": 867.113,
+"end": 867.425
 },
 {
 "line": 93,
 "beat": "summary",
 "word": "every",
-"start": 867.725,
-"end": 868.025
+"start": 867.525,
+"end": 867.825
 },
 {
 "line": 93,
 "beat": "summary",
 "word": "request",
-"start": 868.025,
-"end": 868.425
+"start": 867.825,
+"end": 868.225
 },
 {
 "line": 93,
 "beat": "summary",
 "word": "goes",
-"start": 868.425,
-"end": 868.7
+"start": 868.225,
+"end": 868.5
 },
 {
 "line": 93,
 "beat": "summary",
 "word": "through",
-"start": 868.7,
-"end": 869.175
+"start": 868.5,
+"end": 868.975
 },
 {
 "line": 93,
 "beat": "summary",
 "word": "the",
-"start": 869.3,
-"end": 869.438
+"start": 869.1,
+"end": 869.238
 },
 {
 "line": 93,
 "beat": "summary",
 "word": "yellow",
-"start": 869.438,
-"end": 869.763
+"start": 869.238,
+"end": 869.563
 },
 {
 "line": 93,
 "beat": "summary",
 "word": "ones",
-"start": 869.763,
-"end": 870.038
+"start": 869.563,
+"end": 869.838
 },
 {
 "line": 93,
 "beat": "summary",
 "word": "included",
-"start": 870.038,
-"end": 870.8
+"start": 869.838,
+"end": 870.6
 },
 {
 "line": 94,
 "beat": "summary",
 "word": "With",
-"start": 871.6,
-"end": 871.788
+"start": 871.4,
+"end": 871.588
 },
 {
 "line": 94,
 "beat": "summary",
 "word": "Sentry",
-"start": 871.788,
-"end": 872.225
+"start": 871.588,
+"end": 872.025
 },
 {
 "line": 94,
 "beat": "summary",
 "word": "and",
-"start": 872.225,
-"end": 872.35
+"start": 872.025,
+"end": 872.15
 },
 {
 "line": 94,
 "beat": "summary",
 "word": "each",
-"start": 872.35,
-"end": 872.588
+"start": 872.15,
+"end": 872.388
 },
 {
 "line": 94,
 "beat": "summary",
 "word": "agent's",
-"start": 872.588,
-"end": 872.975
+"start": 872.388,
+"end": 872.775
 },
 {
 "line": 94,
 "beat": "summary",
 "word": "description",
-"start": 872.975,
-"end": 873.825
+"start": 872.775,
+"end": 873.625
 },
 {
 "line": 94,
 "beat": "summary",
 "word": "each",
-"start": 873.95,
-"end": 874.213
+"start": 873.75,
+"end": 874.013
 },
 {
 "line": 94,
 "beat": "summary",
 "word": "agent",
-"start": 874.213,
-"end": 874.6
+"start": 874.013,
+"end": 874.4
 },
 {
 "line": 94,
 "beat": "summary",
 "word": "keeps",
-"start": 874.6,
-"end": 874.9
+"start": 874.4,
+"end": 874.7
 },
 {
 "line": 94,
 "beat": "summary",
 "word": "to",
-"start": 874.9,
-"end": 875.038
+"start": 874.7,
+"end": 874.838
 },
 {
 "line": 94,
 "beat": "summary",
 "word": "its",
-"start": 875.038,
-"end": 875.225
+"start": 874.838,
+"end": 875.025
 },
 {
 "line": 94,
 "beat": "summary",
 "word": "job",
-"start": 875.225,
-"end": 875.825
+"start": 875.025,
+"end": 875.625
 },
 {
 "line": 95,
 "beat": "summary",
 "word": "With",
-"start": 876.65,
-"end": 876.813
+"start": 876.45,
+"end": 876.613
 },
 {
 "line": 95,
 "beat": "summary",
 "word": "the",
-"start": 876.813,
-"end": 876.9
+"start": 876.613,
+"end": 876.7
 },
 {
 "line": 95,
 "beat": "summary",
 "word": "company",
-"start": 876.9,
-"end": 877.3
+"start": 876.7,
+"end": 877.1
 },
 {
 "line": 95,
 "beat": "summary",
 "word": "security",
-"start": 877.3,
-"end": 877.775
+"start": 877.1,
+"end": 877.575
 },
 {
 "line": 95,
 "beat": "summary",
 "word": "policy",
-"start": 877.775,
-"end": 878.45
+"start": 877.575,
+"end": 878.25
 },
 {
 "line": 95,
 "beat": "summary",
 "word": "the",
-"start": 878.575,
-"end": 878.7
+"start": 878.375,
+"end": 878.5
 },
 {
 "line": 95,
 "beat": "summary",
 "word": "user",
-"start": 878.7,
-"end": 879.075
+"start": 878.5,
+"end": 878.875
 },
 {
 "line": 95,
 "beat": "summary",
 "word": "and",
-"start": 879.075,
-"end": 879.2
+"start": 878.875,
+"end": 879.0
 },
 {
 "line": 95,
 "beat": "summary",
 "word": "role",
-"start": 879.2,
-"end": 879.7
+"start": 879.0,
+"end": 879.5
 },
 {
 "line": 95,
 "beat": "summary",
 "word": "and",
-"start": 879.775,
-"end": 879.888
+"start": 879.575,
+"end": 879.688
 },
 {
 "line": 95,
 "beat": "summary",
 "word": "the",
-"start": 879.888,
-"end": 879.975
+"start": 879.688,
+"end": 879.775
 },
 {
 "line": 95,
 "beat": "summary",
 "word": "data",
-"start": 879.975,
-"end": 880.45
+"start": 879.775,
+"end": 880.25
 },
 {
 "line": 95,
 "beat": "summary",
 "word": "are",
-"start": 880.55,
-"end": 880.65
+"start": 880.35,
+"end": 880.45
 },
 {
 "line": 95,
 "beat": "summary",
 "word": "decided",
-"start": 880.65,
-"end": 881.138
+"start": 880.45,
+"end": 880.938
 },
 {
 "line": 95,
 "beat": "summary",
 "word": "too",
-"start": 881.138,
-"end": 881.725
+"start": 880.938,
+"end": 881.525
 },
 {
 "line": 96,
 "beat": "close",
 "word": "A",
-"start": 885.85,
-"end": 885.938
+"start": 885.65,
+"end": 885.738
 },
 {
 "line": 96,
 "beat": "close",
 "word": "call",
-"start": 885.938,
-"end": 886.25
+"start": 885.738,
+"end": 886.05
 },
 {
 "line": 96,
 "beat": "close",
 "word": "goes",
-"start": 886.25,
-"end": 886.5
+"start": 886.05,
+"end": 886.3
 },
 {
 "line": 96,
 "beat": "close",
 "word": "through",
-"start": 886.5,
-"end": 886.875
+"start": 886.3,
+"end": 886.675
 },
 {
 "line": 96,
 "beat": "close",
 "word": "only",
-"start": 886.875,
-"end": 887.238
+"start": 886.675,
+"end": 887.038
 },
 {
 "line": 96,
 "beat": "close",
 "word": "when",
-"start": 887.238,
-"end": 887.363
+"start": 887.038,
+"end": 887.163
 },
 {
 "line": 96,
 "beat": "close",
 "word": "the",
-"start": 887.363,
-"end": 887.488
+"start": 887.163,
+"end": 887.288
 },
 {
 "line": 96,
 "beat": "close",
 "word": "agent's",
-"start": 887.488,
-"end": 887.863
+"start": 887.288,
+"end": 887.663
 },
 {
 "line": 96,
 "beat": "close",
 "word": "intent",
-"start": 887.863,
-"end": 888.625
+"start": 887.663,
+"end": 888.425
 },
 {
 "line": 96,
 "beat": "close",
 "word": "and",
-"start": 888.625,
-"end": 888.763
+"start": 888.425,
+"end": 888.563
 },
 {
 "line": 96,
 "beat": "close",
 "word": "the",
-"start": 888.763,
-"end": 888.85
+"start": 888.563,
+"end": 888.65
 },
 {
 "line": 96,
 "beat": "close",
 "word": "company's",
-"start": 888.85,
-"end": 889.3
+"start": 888.65,
+"end": 889.1
 },
 {
 "line": 96,
 "beat": "close",
 "word": "policy",
-"start": 889.3,
-"end": 889.838
+"start": 889.1,
+"end": 889.638
 },
 {
 "line": 96,
 "beat": "close",
 "word": "both",
-"start": 889.838,
-"end": 890.15
+"start": 889.638,
+"end": 889.95
 },
 {
 "line": 96,
 "beat": "close",
 "word": "allow",
-"start": 890.15,
-"end": 890.45
+"start": 889.95,
+"end": 890.25
 },
 {
 "line": 96,
 "beat": "close",
 "word": "it",
-"start": 890.45,
-"end": 890.875
+"start": 890.25,
+"end": 890.675
 },
 {
 "line": 97,
 "beat": "close",
 "word": "Dam",
-"start": 891.725,
-"end": 892.05
+"start": 891.525,
+"end": 891.85
 },
 {
 "line": 97,
 "beat": "close",
 "word": "with",
-"start": 892.05,
-"end": 892.225
+"start": 891.85,
+"end": 892.025
 },
 {
 "line": 97,
 "beat": "close",
 "word": "granular",
-"start": 892.225,
-"end": 892.775
+"start": 892.025,
+"end": 892.575
 },
 {
 "line": 97,
 "beat": "close",
 "word": "security",
-"start": 892.775,
-"end": 893.6
+"start": 892.575,
+"end": 893.4
 },
 {
 "line": 97,
 "beat": "close",
 "word": "control",
-"start": 893.725,
-"end": 894.288
+"start": 893.525,
+"end": 894.088
 },
 {
 "line": 97,
 "beat": "close",
 "word": "every",
-"start": 894.288,
-"end": 894.638
+"start": 894.088,
+"end": 894.438
 },
 {
 "line": 97,
 "beat": "close",
 "word": "tool",
-"start": 894.638,
-"end": 894.925
+"start": 894.438,
+"end": 894.725
 },
 {
 "line": 97,
 "beat": "close",
 "word": "call",
-"start": 894.925,
-"end": 895.35
+"start": 894.725,
+"end": 895.15
 },
 {
 "line": 97,
 "beat": "close",
 "word": "and",
-"start": 895.425,
-"end": 895.588
+"start": 895.225,
+"end": 895.388
 },
 {
 "line": 97,
 "beat": "close",
 "word": "every",
-"start": 895.588,
-"end": 895.9
+"start": 895.388,
+"end": 895.7
 },
 {
 "line": 97,
 "beat": "close",
 "word": "piece",
-"start": 895.9,
-"end": 896.163
+"start": 895.7,
+"end": 895.963
 },
 {
 "line": 97,
 "beat": "close",
 "word": "of",
-"start": 896.163,
-"end": 896.25
+"start": 895.963,
+"end": 896.05
 },
 {
 "line": 97,
 "beat": "close",
 "word": "data",
-"start": 896.25,
-"end": 896.85
+"start": 896.05,
+"end": 896.65
 },
 {
 "line": 98,
 "beat": "close",
 "word": "Sentry",
-"start": 897.775,
-"end": 898.125
+"start": 897.575,
+"end": 897.925
 },
 {
 "line": 98,
 "beat": "close",
 "word": "on",
-"start": 898.163,
-"end": 898.275
+"start": 897.963,
+"end": 898.075
 },
 {
 "line": 98,
 "beat": "close",
 "word": "Dam",
-"start": 898.275,
-"end": 898.9
+"start": 898.075,
+"end": 898.7
 }
 ];

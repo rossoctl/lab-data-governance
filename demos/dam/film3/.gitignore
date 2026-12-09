@@ -1,6 +1,6 @@
 # Not committed: the recorder's frames and builds, the per-line voice clips, and takes
-# other than the one the film uses (take5).
+# other than the one the film uses (take6).
 /build/
 /voice/*/[0-9][0-9].wav
-/film/media/take[1-4]*.mp4
+/film/media/take[1-5]*.mp4
 .DS_Store
