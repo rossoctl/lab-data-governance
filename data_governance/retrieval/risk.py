@@ -70,7 +70,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from data_governance import db
-from data_governance.risk.rules.catalog import RISK_LEVEL_ORDER
+from sentry.severity import RISK_LEVEL_ORDER
 
 __all__ = [
     "SORT_COMPUTED_AT_DESC",

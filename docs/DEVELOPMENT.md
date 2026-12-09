@@ -48,6 +48,40 @@ pyproject.toml
   "be a real-Postgres wrapper", and a mocked test of it would only assert the
   mock).
 
+## sentry
+
+dg depends on sentry (`s-and-p-team/sentry`), the platform-free core of Sentry's two
+components: payload classification, the rule schema and the entity table, the rule
+compiler and the policy-text checker, the destination catalogue, OPA's input and the
+OPA client, and the rule and destination stores (s-and-p-team/sentry#13). dg keeps its
+platform: the OTLP pipeline, Postgres and its migrations, the processors, the API,
+the verdict service and the console, and its `RISK_*` settings, which it passes to
+sentry as parameters.
+
+- **Where it comes from.** `pyproject.toml` takes `sentry[postgres]` (and, in the
+  `classification` extra, `sentry[classifier]`) from the sibling checkout
+  `../sentry-core`, editable (`[tool.uv.sources]`). Clone `s-and-p-team/sentry` there
+  before `uv sync`. Once sentry is pushed this becomes a git dependency on the public
+  repo.
+- **torch** resolves to the CPU build on Linux (PyTorch's CPU index), as sentry's own
+  `pyproject.toml` does; uv sources are not part of a wheel, so dg sets it too.
+- **Images.** The Containerfiles copy sentry from a named build context;
+  `deploy/build-and-load.sh` passes `--build-context sentry=${SENTRY_DIR:-../sentry-core}`.
+- **The old import paths still work.** The modules that moved
+  (`processors/classification/{logic,projection,config,verdict,detector,model}`,
+  `risk/rules/{rego,compile,combining,policy_text}`, `risk/engine/{utils,opa,labels,trace_aggregate}`,
+  `label_lineage/{units,value,summary}`) are re-exports of sentry's; dg's own code
+  imports sentry directly. A test patches sentry's module (`sentry.classification.verdict`,
+  `sentry.data_rules.opa`, ...), never the re-export: patching a re-export changes
+  nothing sentry calls.
+- **What dg keeps beside sentry's halves:** `risk/rules/catalog.py` (which catalogue:
+  `RISK_RULES_SOURCE`), `risk/rules/written.py` (sentry's Postgres rule store on dg's
+  pool, publishing on dg's OPA settings, the start-up publish and the verdict
+  service's sentences), `risk/destinations.py` (the operator's file and patterns from
+  `RISK_DESTINATIONS_SOURCE` and `RISK_INTERNAL_URL_WHITELIST_PATTERNS`, sentry's
+  destination store on dg's pool, the live catalogue's cache) and
+  `risk/engine/opa.py`'s `create_opa_client` on `RISK_OPA_*`.
+
 ## Running locally
 
 ```bash

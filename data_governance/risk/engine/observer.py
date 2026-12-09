@@ -62,7 +62,7 @@ import logging
 from data_governance.processors.leg_ready.driver import Leg, LegDeferred, Observer
 from data_governance.risk.engine.compute import RecordWrite, prepare_early_block, prepare_interaction_risk
 from data_governance.risk.engine.evidence import InteractionNotFoundError
-from data_governance.risk.engine.opa import OpaClient, OpaError
+from sentry.data_rules.opa import OpaClient, OpaError
 
 __all__ = ["make_early_block_observer", "make_risk_observer"]
 

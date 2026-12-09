@@ -125,7 +125,7 @@ from starlette.routing import BaseRoute, Route
 
 from data_governance import db, retrieval
 from data_governance.risk.rules import written
-from data_governance.processors.classification.projection import project
+from sentry.classification.projection import project
 from data_governance.processors.interactions.procedure import _interaction_id
 
 __all__ = ["PriorityClassifier", "Settings", "VerdictService", "routes", "verdict_handler"]
@@ -364,7 +364,7 @@ class PriorityClassifier:
         self._exec.shutdown(wait=False, cancel_futures=True)
 
     def _load_and_warm(self) -> tuple[int, int]:
-        from data_governance.processors.classification import verdict
+        from sentry.classification import verdict
 
         started = time.monotonic()
         self._detector = self._factory()

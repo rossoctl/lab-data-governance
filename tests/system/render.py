@@ -347,7 +347,7 @@ def render(case_id: str, units: dict[str, str], case: cl.CaseLine) -> Renderer:
 
 def payload_texts(renderer: Renderer) -> dict[str, dict[str, Any]]:
     """Every distinct payload body the case puts on the wire, keyed by its projected text."""
-    from data_governance.processors.classification import projection
+    from sentry.classification import projection
 
     out: dict[str, dict[str, Any]] = {}
     for row in renderer.rows:

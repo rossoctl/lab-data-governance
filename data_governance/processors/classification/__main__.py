@@ -35,8 +35,10 @@ from data_governance.db.schema_version import (
 )
 from data_governance.processors.otlp_receiver.server import MetricsServer
 
+from sentry.classification.detector import Detector
+from sentry.classification.model import ModelDetector
+
 from . import driver, metrics
-from .detector import Detector, ModelDetector
 
 # Distinct from the receiver's 9090 and the interactions processor's 9091 so a
 # co-located receiver + both processors don't collide on the metrics port.

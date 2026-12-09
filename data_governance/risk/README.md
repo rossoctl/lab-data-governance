@@ -156,11 +156,12 @@ upstream app, see
 
 ## Rule catalog and OPA
 
-Rules are authored as JSON against
-`risk/rules/schema/policy.schema.json` and shipped baked into the package at
-`risk/rules/_policy_data/rules_source.json` — this repo only *serves* that
-file (`risk/rules/catalog.py`), it does not author it. `risk/rules/rego.py`
-compiles the catalog into a Rego module (one `triggered_rules contains
+Rules are authored as JSON against the rule schema `policy.schema.json` and
+the catalog ships as `rules_source.json`, both package data of sentry
+(`sentry/data/`, s-and-p-team/sentry#13) — this repo only *serves* that file
+(`risk/rules/catalog.py`, sentry's reader on `RISK_RULES_SOURCE`), it does not
+author it. sentry's compiler (`sentry.data_rules.rego`, re-exported at
+`risk/rules/rego.py`) compiles the catalog into a Rego module (one `triggered_rules contains
 "<rule_id>"` block per rule, plus a `policy_decision` rule implementing the
 catalog's combining semantics — `first_fires` or `most_restrictive`).
 
@@ -178,7 +179,7 @@ predicate still remain unknown.
 To ship a catalog change to a running cluster:
 
 ```sh
-# edit data_governance/risk/rules/_policy_data/rules_source.json, then:
+# edit sentry's src/sentry/data/rules_source.json (or pass a catalog file), then:
 ./deploy/create-opa-configmap.sh
 kubectl -n data-governance rollout restart deployment/opa
 ```
@@ -189,7 +190,7 @@ lists the deployed catalog without an image rebuild: the API picks the new
 file up within the kubelet sync period (about a minute), OPA after the
 restart above. The list response's `catalog_version` is the served file's
 `version`. Before the ConfigMap exists, `/risk/rules*` answers 503. With the
-variable unset (tests, the CLI) the packaged copy is served.
+variable unset (tests, the CLI) sentry's shipped copy is served.
 
 This compiles the catalog, creates/updates the `opa-policy` ConfigMap (the
 compiled Rego plus the raw catalog JSON), and OPA reloads it from its mounted

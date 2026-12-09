@@ -34,7 +34,7 @@ import pytest
 from data_governance import db
 from data_governance.processors.leg_ready import driver, priority_decision
 from data_governance.risk.engine.observer import make_risk_observer
-from data_governance.risk.engine.opa import OpaRequestError
+from sentry.data_rules.opa import OpaRequestError
 
 from .test_risk_observer import (
     _FakeOpaClient,

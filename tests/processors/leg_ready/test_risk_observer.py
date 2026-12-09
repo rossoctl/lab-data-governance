@@ -39,7 +39,7 @@ from data_governance.processors.leg_ready import driver
 from data_governance.risk import config
 from data_governance.risk.engine import compute
 from data_governance.risk.engine.observer import make_risk_observer
-from data_governance.risk.engine.opa import OpaDecision, OpaRequestError
+from sentry.data_rules.opa import OpaDecision, OpaRequestError
 
 
 # --- helpers (mirroring test_driver.py's shapes) ------------------------------

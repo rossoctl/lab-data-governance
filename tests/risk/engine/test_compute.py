@@ -24,14 +24,15 @@ import pytest
 
 from data_governance import db
 from data_governance import retrieval
-from data_governance.processors.classification.verdict import Verdict
-from data_governance.risk.engine import compute, labels, utils
+from sentry.classification.verdict import Verdict
+from sentry.data_rules import labels, opa_input as oi
+from data_governance.risk.engine import compute
 from data_governance.risk.engine.evidence import Evidence
 from data_governance.risk.engine.compute import (
     compute_interaction_risk,
     prepare_interaction_risk,
 )
-from data_governance.risk.engine.opa import OpaDecision
+from sentry.data_rules.opa import OpaDecision
 from tests.risk.engine.interleave import read_between_write_and_commit
 
 _TID = "trace-cx-1"
@@ -208,7 +209,7 @@ def test_cached_fingerprints_hide_text_and_refresh_on_detected_and_inherited_cha
                                 matched_text=inherited)
     evidence = Evidence(
         interaction_id=_IX_ID, trace_id=_TID, caller_entity_id=_ENT_A, callee_entity_id=_ENT_B,
-        legs=[utils.LegEvidence("request", "same-payload")], span_ids=[],
+        legs=[oi.LegEvidence("request", "same-payload")], span_ids=[],
         classifications={"request": verdict},
         inherited=labels.Inherited(mode="on", by_leg={"request": [edge]}),
     )
@@ -510,7 +511,7 @@ def _rule_columns(dsn: str, interaction_id: str = _IX_ID) -> tuple[list[str], li
 
 
 def test_fallback_rule_id_is_not_stored_as_a_fired_rule(seeded: str):
-    from data_governance.risk.rules.rego import FALLBACK_RULE_ID
+    from sentry.data_rules.rego import FALLBACK_RULE_ID
 
     opa = _FakeOpaClient(
         [_decision(risk_level="none", enforcement_type="allow",

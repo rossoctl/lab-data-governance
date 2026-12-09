@@ -115,7 +115,7 @@ The shipped manifests are rendered into the selected namespace with installation
 ownership labels. The static Gateway resources are included only for Rossoctl.
 Postgres and verdict Secrets are generated once and preserved on reinstall.
 OPA's ConfigMap is compiled from
-`data_governance/risk/rules/_policy_data/rules_source.json`, with Rego and catalog
+sentry's shipped catalogue (`sentry/data/rules_source.json`), with Rego and catalog
 from the same source document. Postgres/PVC readiness precedes the receiver's
 migration init gate (ADR-0002); every Deployment, including collector and OPA,
 must become ready. The installer verifies the exact loaded policy, a decision

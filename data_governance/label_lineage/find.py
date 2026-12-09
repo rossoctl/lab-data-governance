@@ -21,8 +21,8 @@ from __future__ import annotations
 import os
 from collections.abc import Callable, Sequence
 
-from .units import Occurrence, ProjectedPayload
-from .value import find_all, is_whole_value
+from sentry.label_lineage.units import Occurrence, ProjectedPayload
+from sentry.label_lineage.value import find_all, is_whole_value
 
 Finder = Callable[[Sequence[Occurrence], ProjectedPayload], list[Occurrence]]
 

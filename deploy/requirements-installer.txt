@@ -1,3 +1,6 @@
 # The component installer and canonical OPA compiler do not need the app/ML env.
+# The compiler and the shipped catalogue are sentry's (s-and-p-team/sentry#13), at the
+# commit pyproject.toml pins: a sentry bump changes both.
 PyYAML==6.0.3
-jsonschema==4.25.1
+jsonschema==4.26.0
+sentry @ https://github.com/s-and-p-team/sentry/archive/a6176895a0dbeabfc95267df3bb75a43d75fed7c.tar.gz
