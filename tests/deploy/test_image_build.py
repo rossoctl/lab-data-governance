@@ -215,11 +215,25 @@ def test_torch_is_the_cpu_build_on_linux(pyproject: dict) -> None:
     assert torch["marker"] == "sys_platform == 'linux'"
 
 
-def test_sentry_comes_from_the_sibling_checkout(pyproject: dict) -> None:
-    """dg depends on sentry, resolved from ``../sentry-core`` (the images get it
-    through the ``sentry`` named build context, copied there)."""
+def test_sentry_is_pinned_to_a_commit_of_the_public_repo(pyproject: dict) -> None:
+    """dg depends on sentry, a git dependency on the public repo pinned to a full
+    commit sha, so the venv and both images get the same sentry."""
     assert any(d.replace(" ", "").startswith("sentry[") for d in pyproject["project"]["dependencies"])
-    assert pyproject["tool"]["uv"]["sources"]["sentry"] == {"path": "../sentry-core", "editable": True}
+    source = pyproject["tool"]["uv"]["sources"]["sentry"]
+    assert set(source) == {"git", "rev"}
+    assert source["git"] == "https://github.com/s-and-p-team/sentry"
+    assert re.fullmatch(r"[0-9a-f]{40}", source["rev"])
+
+
+@pytest.mark.parametrize("name", ["Containerfile", "Containerfile.classification"])
+def test_builder_has_git_for_the_sentry_source(name: str) -> None:
+    """uv fetches a git source with the git CLI: each builder stage installs git
+    before ``uv sync``, and no image copies sentry from a build context."""
+    text = (REPO_ROOT / name).read_text()
+    builder = text.split("AS builder", 1)[1]
+    assert re.search(r"apt-get install[^\n]*\bgit\b", builder)
+    assert builder.index("apt-get install") < builder.index("RUN uv sync")
+    assert "--from=sentry" not in text and "/sentry-core" not in text
 
 
 def test_core_dependencies_are_torch_free(pyproject: dict) -> None:

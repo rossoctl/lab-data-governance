@@ -13,8 +13,8 @@ dependencies = [
     # Sentry's platform-free core (s-and-p-team/sentry, sentry#13): classification,
     # the rule schema and entity table, the compiler, the destination catalogue,
     # OPA's input and client, and the stores. The postgres extra is its rule and
-    # destination stores on dg's own pool. Resolved from the sibling checkout
-    # ../sentry-core ([tool.uv.sources] below); the classifier extra is the
+    # destination stores on dg's own pool. A git dependency on the public repo,
+    # pinned to a commit ([tool.uv.sources] below); the classifier extra is the
     # classification image's only (the `classification` extra here).
     "sentry[postgres]",
     "psycopg[binary]>=3.2",
@@ -51,18 +51,17 @@ classification = [
     "sentry[classifier]",
 ]
 
-# sentry from the sibling checkout, editable: a change in ../sentry-core is live in
-# dg's venv without a reinstall. The images get the same checkout through a named
-# build context (`--build-context sentry=<path>`, deploy/build-and-load.sh), copied to
-# /sentry-core beside /app so this relative path resolves there too. Once
-# s-and-p-team/sentry is pushed this becomes a git dependency on the public repo:
-#   sentry = { git = "https://github.com/s-and-p-team/sentry", rev = "<sha>" }
+# sentry from the public repo, pinned to a commit (s-and-p-team/sentry#13): the
+# venv and both images get the same sentry. To move dg onto a newer sentry, change
+# `rev` and re-sync (uv.lock is not committed). The images' builder stage has git so
+# uv can fetch it (Containerfile, Containerfile.classification). To work on sentry and
+# dg together, swap in `{ path = "../sentry-core", editable = true }` locally.
 #
 # torch from the CPU-only index on Linux (sentry's own [tool.uv.sources] is not part
 # of its wheel's metadata, so a consumer sets it too): no nvidia-* or triton
 # packages in the classification image. On macOS PyPI's wheel is already CPU.
 [tool.uv.sources]
-sentry = { path = "../sentry-core", editable = true }
+sentry = { git = "https://github.com/s-and-p-team/sentry", rev = "a6176895a0dbeabfc95267df3bb75a43d75fed7c" }
 torch = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux'" }]
 
 [[tool.uv.index]]

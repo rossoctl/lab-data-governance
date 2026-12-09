@@ -59,14 +59,16 @@ the verdict service and the console, and its `RISK_*` settings, which it passes 
 sentry as parameters.
 
 - **Where it comes from.** `pyproject.toml` takes `sentry[postgres]` (and, in the
-  `classification` extra, `sentry[classifier]`) from the sibling checkout
-  `../sentry-core`, editable (`[tool.uv.sources]`). Clone `s-and-p-team/sentry` there
-  before `uv sync`. Once sentry is pushed this becomes a git dependency on the public
-  repo.
+  `classification` extra, `sentry[classifier]`) from the public repo
+  `https://github.com/s-and-p-team/sentry`, pinned to a commit (`rev` in
+  `[tool.uv.sources]`); `uv sync` clones it, no token needed. To move dg onto a newer
+  sentry, change `rev` and `uv sync` (uv.lock is not committed). To work on both at
+  once, swap the source locally for `{ path = "../sentry-core", editable = true }`;
+  don't commit that.
 - **torch** resolves to the CPU build on Linux (PyTorch's CPU index), as sentry's own
   `pyproject.toml` does; uv sources are not part of a wheel, so dg sets it too.
-- **Images.** The Containerfiles copy sentry from a named build context;
-  `deploy/build-and-load.sh` passes `--build-context sentry=${SENTRY_DIR:-../sentry-core}`.
+- **Images.** Both Containerfiles' builder stage installs git so `uv sync --frozen`
+  clones sentry at the pinned commit; the runtime stage gets the venv only.
 - **The old import paths still work.** The modules that moved
   (`processors/classification/{logic,projection,config,verdict,detector,model}`,
   `risk/rules/{rego,compile,combining,policy_text}`, `risk/engine/{utils,opa,labels,trace_aggregate}`,
