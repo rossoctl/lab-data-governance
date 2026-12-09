@@ -10,6 +10,13 @@ readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "Apache-2.0" }
 dependencies = [
+    # Sentry's platform-free core (s-and-p-team/sentry, sentry#13): classification,
+    # the rule schema and entity table, the compiler, the destination catalogue,
+    # OPA's input and client, and the stores. The postgres extra is its rule and
+    # destination stores on dg's own pool. A git dependency on the public repo,
+    # pinned to a commit ([tool.uv.sources] below); the classifier extra is the
+    # classification image's only (the `classification` extra here).
+    "sentry[postgres]",
     "psycopg[binary]>=3.2",
     "psycopg-pool>=3.2",
     "alembic>=1.13",
@@ -20,18 +27,9 @@ dependencies = [
     "starlette>=0.37",
     "uvicorn>=0.30",
     "prometheus-client>=0.20",
-    # Synchronous OPA client for the interaction risk computation engine
-    # (issue #101) — was dev-only (test HTTP client); now a runtime dependency.
+    # Publishing written rules to OPA (risk/rules/written.py). The OPA client and
+    # the rule compiler's schema check (jsonschema) are sentry's now.
     "httpx>=0.27",
-    # JSON policy -> Rego compiler (issue #173) validates the input policy
-    # JSON against schema/policy.schema.json before compiling — was dev-only
-    # (catalog conformance tests); now a runtime dependency. referencing
-    # resolves opa_output.schema.json's cross-file $ref into
-    # policy.schema.json (used by the opa-marked test suite; compile_policy's
-    # own validation path stays self-contained); it was previously only a
-    # transitive dependency of jsonschema.
-    "jsonschema>=4.0",
-    "referencing>=0.30",
 ]
 
 [project.optional-dependencies]
@@ -45,21 +43,34 @@ dependencies = [
 # runs on the same generation that trained them — a cross-major bump (5.x) is
 # untested against these weights and is exactly where the loader's breaking
 # changes land. `torch` is the CPU wheel by default (the cluster has no GPU).
+#
+# The model detector is sentry's (sentry.classification.model), so the extra is
+# sentry's `classifier` extra, which carries those pins. torch is the CPU build
+# on Linux ([tool.uv.sources] below), so the image carries no CUDA packages.
 classification = [
+    "sentry[classifier]",
+    # sentry's extra allows torch>=2.2; dg keeps the exact build it was verified on.
     "torch==2.13.0",
-    "transformers>=4.57,<4.58",
 ]
 
+# sentry from the public repo, pinned to a commit (s-and-p-team/sentry#13): the
+# venv and both images get the same sentry. To move dg onto a newer sentry, change
+# `rev` and re-sync (uv.lock is not committed). The images' builder stage has git so
+# uv can fetch it (Containerfile, Containerfile.classification). To work on sentry and
+# dg together, swap in `{ path = "../sentry-core", editable = true }` locally.
+#
 # CPU is a build input, not a local lockfile repair. Keep this index explicit so
 # refreshing uv.lock cannot select PyPI's Linux CUDA/NVIDIA dependency closure.
 # macOS wheels on PyPI are already CPU-only; containers use the Linux CPU index.
+# (sentry's own [tool.uv.sources] is not part of its wheel's metadata, so dg sets it.)
+[tool.uv.sources]
+sentry = { git = "https://github.com/s-and-p-team/sentry", rev = "a6176895a0dbeabfc95267df3bb75a43d75fed7c" }
+torch = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux' or sys_platform == 'win32'" }]
+
 [[tool.uv.index]]
 name = "pytorch-cpu"
 url = "https://download.pytorch.org/whl/cpu"
 explicit = true
-
-[tool.uv.sources]
-torch = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux' or sys_platform == 'win32'" }]
 
 [project.scripts]
 # Migration CLI is invoked as `python -m data_governance.db.migrate`; no console script in v1.

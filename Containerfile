@@ -36,6 +36,15 @@ WORKDIR /app
 # First, install only the dependencies. Splitting the deps install from the
 # project install keeps the heavy step cacheable across source-only edits:
 # changing `data_governance/*.py` does not invalidate the deps layer.
+#
+# sentry (s-and-p-team/sentry), the platform-free core dg depends on, is a git
+# dependency on the public repo pinned to a commit (pyproject.toml's
+# [tool.uv.sources], carried into uv.lock), so `uv sync` clones it: uv fetches git
+# sources with the git CLI, which this builder installs. Only the builder has git;
+# the runtime stage gets the built venv, sentry inside it as a regular install.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends git ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
 COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-install-project --no-dev
 
