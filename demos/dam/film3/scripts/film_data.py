@@ -21,7 +21,10 @@ granted = {o["name"]: {"allowed": o["allowed"], "denied": o["denied"], "reasons"
 rules = [{"text": r["text"], "roles": r["roles"], "agents": r["agents"], "operations": r["operations"]}
          for r in sentry.get("company", [])]
 data_rules = sentry.get("dataRules", [])
-steps = {e["step"]: e for e in events}
+# Steps a take recorded that the film cuts: Alice's read through qa-signoff, the same refusal as
+# her label right after it.
+CUT = {"a3-read"}
+steps = {e["step"]: e for e in events if e["step"] not in CUT}
 # The Keycloak scene recorded on its own (ui/record_kc.mjs), on its own video's clock.
 if (src / "kc-events.json").exists():
     steps["keycloak"] = json.loads((src / "kc-events.json").read_text())

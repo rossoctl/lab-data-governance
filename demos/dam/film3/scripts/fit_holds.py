@@ -45,7 +45,6 @@ ANCHORS = [
     ("Bob writes the sign-off", "a3-signoff", 2.3, "ask"),
     ("Alice hands the issue", "a3-handover", 2.3, "ask"),
     ("And Bob sends it", "a3-sendback", 2.3, "ask"),
-    ("Alice asks qa-signoff only", "a3-read", 2.3, "ask"),
     ("Then she asks it to comment", "a2-block-comment", 2.3, "ask"),
 ]
 GAP_LINE = 0.30

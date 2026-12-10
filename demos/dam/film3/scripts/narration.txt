@@ -80,12 +80,10 @@ a3-sendback|And Bob sends it back: it still fails on Safari seventeen, so the la
 a3-sendback|This time, nobody is asked: Alice's remembered answer decides, and Bob is a tester, so the policy allows him. {hold=1}
 a3-relabel|Bob then sends the issue back through qa-signoff, setting the label to needs a fix. {hold=2.1}
 a3-relabel|This time it is allowed. The company policy grants labels to developers and testers, and a policy grant overrides the agent's description, which never relabels. {hold=1.5}
-a3-read|Alice asks qa-signoff only to read the issue and summarize it. {hold=3.5}
-a3-read|Denied: this agent's own policy says it is used by testers only. {hold=2}
 a3-label-alice|Alice then tries to label the issue through qa-signoff. {hold=3.9}
-a3-label-alice|Denied too. The company grants labels to developers, but qa-signoff's own policy narrows it to testers, and a restriction beats a grant. {hold=2}
+a3-label-alice|Denied. Alice may not use qa-signoff at all: its own policy says it is used by testers only. The company grants labels to developers, but this agent's policy narrows that grant, because a restriction always beats a grant. An agent's policy can make the company's grants stricter for its own agent, never looser. And both policies beat the agent's description. {hold=2}
 a3-close|After one more fix, Alice asks qa-signoff to close the issue. {hold=2.5}
-a3-close|Denied as well. The company security policy states that only testers close an issue. {hold=2}
+a3-close|Denied again, and this time two restrictions apply: this agent's policy, used by testers only, and the company's, only testers close an issue. Either one is enough to refuse the call, so it is refused. The refusal quotes the first one the policy finds, and the company's rules come first: only testers close an issue. {hold=2}
 a3-signoff-email|Bob verifies the fix and tries the same sign-off: verified; Alice resolved it; for any questions, reach Alice at her email; and then close the issue. {hold=4.1}
 a3-signoff-email|Denied: the company security policy states that personal data must not be sent to an untrusted external destination, such as GitHub. {hold=2}
 a3-signoff|Bob writes the sign-off without the personal data: verified on Safari seventeen and eighteen, fixed in PR twelve. And then close the issue. {hold=1.4}

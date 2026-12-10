@@ -233,9 +233,8 @@ op("With the issue reopened", "This is allowed too", "a2-signoff", { result: "wa
 opCard("Alice hands the issue", "The comment asks her first", "a3-handover", { what: "issue-workbench · hand over to Bob, asked once" });
 op("And Bob sends it", "This time nobody is", "a3-sendback", { result: "allow", what: "issue-workbench · send it back, not asked again" });
 op("Bob then sends the issue back", "This time it is allowed The", "a3-relabel", { result: "allow", what: "qa-signoff · relabel, granted by the company" });
-op("Alice asks qa-signoff only", "Denied this agent's own", "a3-read", { result: "block", what: "qa-signoff · read #1, the agent's policy" });
-op("Alice then tries to label", "Denied too The company", "a3-label-alice", { result: "block", what: "qa-signoff · label, the agent's policy narrows the grant" });
-op("After one more fix", "Denied as well The company", "a3-close", { result: "block", what: "qa-signoff · close #1" });
+op("Alice then tries to label", "Denied Alice may not", "a3-label-alice", { result: "block", what: "qa-signoff · label, the agent's policy narrows the grant" });
+op("After one more fix", "Denied again and this", "a3-close", { result: "block", what: "qa-signoff · close #1, two restrictions" });
 op("Bob verifies the fix", "Denied the company security", "a3-signoff-email", { result: "block", what: "qa-signoff · sign off" });
 op("Bob writes the sign-off", "Now the comment is", "a3-signoff", { result: "allow", what: "qa-signoff · sign off, then close", until: B.summary + O });
 
@@ -577,8 +576,7 @@ const SUM_ROWS = [
   ["Bob closes, after Alice's Ask always", "issue-workbench", [OK(false), ["Allowed", "ok", true, "asked: Bob signed it off"], ["Asked", "ok", false, "asks first"]]],
   ["A comment, after Alice's change", "issue-workbench", [OK(false), NO(true, "her block"), ["Asked", "ok", true, "her Ask once stands over the grant"]]],
   ["sec", "Who asks", "roles, from the company's and the agent's policy"],
-  ["Alice closes", "qa-signoff", [WARNC(true, "a developer signs off"), WARNC(true, "a developer signs off"), NO(true, "company policy: testers only")]],
-  ["Alice reads", "qa-signoff", [OK(false), OK(false), NO(true, "its own policy: testers only")]],
+  ["Alice closes", "qa-signoff", [WARNC(true, "a developer signs off"), WARNC(true, "a developer signs off"), NO(true, "company and its own policy: testers only")]],
   ["Alice labels", "qa-signoff", [OK(false), NO(false, "its description"), NO(true, "its own policy narrows the grant")]],
   ["sec", "What data leaves", "the company policy's data rule"],
   ["Sign-off with Alice's email", "qa-signoff", [WARNC(true, "personal data leaves"), WARNC(true, "personal data leaves"), NO(true, "company policy: personal data")]],

@@ -18,7 +18,7 @@ Sentry is one product on screen: reasons name the agent's description or the com
 | 9 | The rules on screen | UI: tool access marked "From the description", `issue_write` opened into its operations |
 | 10 | Act 2, descriptions | UI: six requests; two gaps left |
 | 11 | The company security policy | UI: dev writes it; bubbles: its rules, and the same rules as data; UI: the rules listed read-only; qa-signoff's rule with a lock |
-| 12 | Act 3, plus the policy | UI: six requests, Alice's read included |
+| 12 | Act 3, plus the policy | UI: seven requests (Alice's recorded read is cut) |
 | 13 | Ask once | UI: label set to Ask once, the card that says the answer is remembered, the next call not asked, the remembered answer |
 | 14 | Summary | table: the requests by act |
 | 15 | Close | logo card |

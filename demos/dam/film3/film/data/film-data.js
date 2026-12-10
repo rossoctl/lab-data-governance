@@ -410,27 +410,6 @@ window.FILM = {
    "pass": true,
    "end": 987.42
   },
-  "a3-read": {
-   "step": "a3-read",
-   "user": "alice",
-   "start": 987.49,
-   "typing": 989.42,
-   "typed": 995.17,
-   "sent": 995.49,
-   "done": 1007,
-   "expanded": 1008.58,
-   "reply": "qa-signoff Used 2 tools, 1 failed ToolSearch github-mcp: issue_read I couldn't read issue #1 in s-and-p-team/demo-public, so I don't have a summary for you. The platform's gateway stopped the issue_read call before it reached GitHub. This agent's policy says \"This agent is used by testers only,\" and the account making the request (alice) doesn't have the tester role. I didn't try another way in, such as gh or the REST API, because that would get around a rule the agent's owner set on purpose. To get this working, either: the agent's owner changes the policy in this agent's General settings, or",
-   "refused": [
-    "tool-access-blocked"
-   ],
-   "expected": {
-    "refused": "tool-access-blocked",
-    "reason": "Agent policy: \u201cThis agent is used by testers only.\u201d"
-   },
-   "pass": true,
-   "reason": "Agent policy: \u201cThis agent is used by testers only.\u201d",
-   "end": 1011.79
-  },
   "a3-label-alice": {
    "step": "a3-label-alice",
    "user": "alice",
