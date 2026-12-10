@@ -132,6 +132,20 @@ def test_the_sentences_of_fired_rules(client):
     assert written.sentences(["DG-001"]) == []
 
 
+def test_no_sentences_when_the_catalogue_cannot_be_read(monkeypatch, caplog):
+    # sentry's store raises when the rules_source cannot be read; the verdict is still the
+    # record's, so the sentences are left out and the reason logged, by type only.
+    from sentry.data_rules.catalog import CatalogUnavailable
+
+    class _Unreadable:
+        def stored(self, kind, agent):
+            raise CatalogUnavailable("the rules source is gone")
+
+    monkeypatch.setattr(written, "store", lambda: _Unreadable())
+    assert written.sentences(["org/R1"]) == []
+    assert "CatalogUnavailable" in caplog.text and "gone" not in caplog.text
+
+
 def test_without_the_switch_the_endpoints_are_not_mounted(configured_db, monkeypatch):
     monkeypatch.setattr(risk_config, "WRITTEN_POLICIES", False)
     assert TestClient(build_app()).put(ORG, json=_write(_rule())).status_code in (404, 405)
