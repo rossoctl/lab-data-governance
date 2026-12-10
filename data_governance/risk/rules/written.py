@@ -19,8 +19,11 @@ in dg:
   ``RISK_OPA_TIMEOUT_SECONDS``), read at each call;
 - :func:`sentences` for the verdict service, which runs in another process than the
   API that writes, so it reads what is stored rather than holding a policy;
-- :func:`publish_stored_in_background`: at start, OPA serves the stored rules after a
-  restart of either side.
+- :func:`publish_stored_in_background`: at start, the stored rules are published again,
+  under the writers' lock, so OPA serves them after a restart of the API. OPA keeps a
+  policy pushed through its REST API in memory only: after a restart of OPA alone, the
+  next write or the API's next start publishes again, and until then the risk engine's
+  decisions are deferred (an error, never an allow).
 """
 
 from __future__ import annotations
@@ -53,6 +56,7 @@ from sentry.data_rules.written import (  # noqa: F401
 from sentry.store import PublishFailed, write_and_publish
 from sentry.store import publish_stored as _publish_stored
 from sentry.store.postgres import PostgresRuleStore
+from sentry.store.postgres.rules import LOCK_KEY
 
 from data_governance import db
 from data_governance.risk import config
@@ -151,8 +155,16 @@ def sentences(rule_keys: list[str]) -> list[str]:
 
 
 def publish_stored(*, base_url: str | None = None) -> str:
-    """Compose, compile and publish what is stored; the compiled Rego."""
-    with _opa_client(base_url) as opa:
+    """Compose, compile and publish what is stored; the compiled Rego.
+
+    Under the writers' advisory lock (sentry's ``LOCK_KEY``, which every write takes from
+    its read to its publish), held on a connection of dg's pool until OPA took the policy:
+    a write that commits between the store's read and this publish would otherwise be
+    overwritten in OPA by the older policy (the start-up publish retries for up to a
+    minute, and two API replicas start together). The store reads on another connection
+    of the same pool, so the pool needs two (``DB_POOL_MAX_SIZE``, default 10)."""
+    with db.transaction() as tx, _opa_client(base_url) as opa:
+        tx.execute("SELECT pg_advisory_xact_lock(%s)", (LOCK_KEY,))
         return _publish_stored(store(), opa, policy_id=config.OPA_POLICY_ID).rego
 
 

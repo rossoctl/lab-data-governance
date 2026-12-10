@@ -151,3 +151,25 @@ def test_without_the_switch_the_endpoints_are_not_mounted(configured_db, monkeyp
     assert TestClient(build_app()).put(ORG, json=_write(_rule())).status_code in (404, 405)
 
 
+
+
+def test_the_start_up_publish_waits_for_a_writer_holding_the_lock(configured_db, monkeypatch):
+    # A write holds sentry's advisory lock from its read to its publish; publish_stored takes the
+    # same lock, so it never publishes an older policy over a write that commits meanwhile.
+    import threading
+
+    import psycopg
+    from sentry.store.postgres.rules import LOCK_KEY
+
+    published: list[str] = []
+    monkeypatch.setattr(written, "_publish_stored",
+                        lambda store, opa, policy_id: published.append(policy_id) or store.composed())
+    with psycopg.connect(configured_db, autocommit=True) as writer:
+        writer.execute("SELECT pg_advisory_lock(%s)", (LOCK_KEY,))
+        thread = threading.Thread(target=written.publish_stored)
+        thread.start()
+        thread.join(1.0)
+        assert thread.is_alive() and not published, "published while a writer held the lock"
+        writer.execute("SELECT pg_advisory_unlock(%s)", (LOCK_KEY,))
+        thread.join(10.0)
+    assert not thread.is_alive() and published == [risk_config.OPA_POLICY_ID]
