@@ -989,3 +989,18 @@ def test_the_cross_switch_ships_off_and_equal_on_label_lineage_and_leg_ready(
     (leg_ready,) = _by_kind(docs, "Deployment", "data-governance-leg-ready")
     values = {_env(d)[cross.SWITCH_ENV_VAR] for d in (leg_ready, label_lineage_deployment)}
     assert values == {"off"} and not cross.switch_on({cross.SWITCH_ENV_VAR: "off"})
+
+
+def test_capture_processor_has_an_independent_singleton_deployment(docs: list[dict]) -> None:
+    deployment, = _by_kind(docs, "Deployment", "data-governance-capture")
+    spec = deployment["spec"]
+    assert spec["replicas"] == 1
+    pod = spec["template"]["spec"]
+    assert pod["initContainers"][0]["command"] == ["python", "-m", "data_governance.db.migrate"]
+    processor, = pod["containers"]
+    assert processor["command"] == ["python", "-m", "data_governance.processors.capture"]
+    assert not processor.get("ports")
+    assert not any(
+        service["spec"].get("selector") == spec["selector"]["matchLabels"]
+        for service in _by_kind(docs, "Service")
+    )

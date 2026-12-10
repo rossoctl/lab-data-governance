@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import logging
 import time
 from collections.abc import Awaitable, Callable
@@ -16,11 +17,19 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
 from . import protocol, store
+from .location import Location
 from .protocol import CaptureError
 
 _LOG = logging.getLogger(__name__)
 _PRODUCER = "/api/v1/sources/cortex/instances/{instance_id}/reviews"
 _SOURCE = "/api/sources/{source_id}"
+_LEG = _SOURCE + "/sessions/{session_id}/threads/{thread_id}/exchanges/{exchange_id}/{phase}"
+
+
+class _ReadJSON(JSONResponse):
+    def render(self, content) -> bytes:
+        return json.dumps(content, ensure_ascii=True, allow_nan=False, separators=(",", ":")).encode("ascii")
+
 # JSON escapes can take up to six wire bytes per UTF-8 metadata byte.
 _CREATE_WIRE_LIMIT = (
     protocol.base64_wire_bytes(protocol.REQUEST_BYTES) + 6 * protocol.METADATA_BYTES + 32
@@ -110,14 +119,14 @@ async def _cancel(request: Request) -> Response:
 
 
 def _read_reply(request: Request, payload: dict) -> Response:
-    digest = hashlib.sha256(JSONResponse(payload).body).hexdigest()
+    digest = hashlib.sha256(_ReadJSON(payload).body).hexdigest()
     etag = f'"{digest}"'
     expected = request.query_params.get("expected_change_token")
     if expected is not None and expected != digest:
         raise CaptureError("read_changed", 409)
     if request.headers.get("if-none-match") == etag:
         return Response(status_code=304, headers={"ETag": etag})
-    return JSONResponse(payload | {"change_token": digest}, headers={"ETag": etag})
+    return _ReadJSON(payload | {"change_token": digest}, headers={"ETag": etag})
 
 
 def _source_id(request: Request) -> str:
@@ -182,11 +191,18 @@ async def _source(request: Request) -> Response:
 def _diagnostic_entry(capture: store.CaptureInput, *, detail: bool) -> dict:
     url = f"{_source_link(capture.source_id)}/diagnostics/{capture.capture_id.hex}"
     prefix_token = f"{capture.capture_id.hex}.{capture.body_bytes}"
+    if capture.location:
+        state, reason = "resolved", {"code": "context_resolved", "message": "Reported Source context is available."}
+    elif capture.interpretation:
+        state, reason = "unresolved", {"code": "context_unavailable", "message": "Reported Source context is unavailable."}
+    else:
+        state, reason = "pending", {"code": "context_pending", "message": "Source context awaits processing."}
     data = {
         "id": capture.capture_id.hex,
         "source_id": capture.source_id,
-        "state": "pending",
-        "reason": {"code": "context_pending", "message": "Source context awaits processing."},
+        "state": state,
+        "reason": reason,
+        "interpretation": capture.interpretation or {"status": "pending"},
         "affected_leg": capture.phase,
         "producer_instance_id": capture.instance_id,
         "reported_exchange_id": capture.exchange_id,
@@ -206,6 +222,8 @@ def _diagnostic_entry(capture: store.CaptureInput, *, detail: bool) -> dict:
     if detail:
         data["metadata"] = capture.metadata
     links = {"self": url}
+    if capture.location:
+        links["content"] = capture.location.leg(capture.source_id, capture.phase) + "/content"
     if capture.raw_available:
         links["raw"] = f"{url}/raw?prefix_token={prefix_token}"
     return data | {"links": links}
@@ -270,6 +288,38 @@ async def _raw(request: Request) -> Response:
     )
 
 
+def _leg_location(request: Request) -> tuple[str, Location, str]:
+    source_id = _source_id(request)
+    phase = request.path_params["phase"]
+    if phase not in {"request", "response"}:
+        raise CaptureError("capture_not_found", 404)
+    try:
+        location = Location(*(UUID(request.path_params[key]) for key in ("session_id", "thread_id", "exchange_id")))
+    except ValueError:
+        raise CaptureError("capture_not_found", 404) from None
+    return source_id, location, phase
+
+
+@_capture_endpoint
+async def _content(request: Request) -> Response:
+    source_id, location, phase = _leg_location(request)
+    capture_id, content = await asyncio.to_thread(store.content, source_id, location, phase)
+    leg = location.leg(source_id, phase)
+    diagnostic = f"{_source_link(source_id)}/diagnostics/{capture_id.hex}"
+    return _read_reply(request, {
+        "data": content,
+        "scope": {
+            "source_id": source_id, "session_id": location.session_key.hex,
+            "thread_id": location.thread_key.hex, "exchange_id": location.exchange_key.hex,
+            "phase": phase, "view": "content",
+        },
+        "links": {
+            "self": f"{leg}/content", "diagnostic": diagnostic,
+            "raw": f"{diagnostic}/raw?prefix_token={capture_id.hex}.{content['source']['body_bytes']}",
+        },
+    })
+
+
 def routes() -> list[Route]:
     return [
         Route(_PRODUCER, _create, methods=["POST"]),
@@ -277,6 +327,7 @@ def routes() -> list[Route]:
         Route(_PRODUCER + "/{phase_id}/cancel", _cancel, methods=["POST"]),
         Route("/api/sources", _sources, methods=["GET"]),
         Route(_SOURCE, _source, methods=["GET"]),
+        Route(_LEG + "/content", _content, methods=["GET"]),
         Route(_SOURCE + "/diagnostics", _diagnostics, methods=["GET"]),
         Route(_SOURCE + "/diagnostics/{diagnostic_id}", _diagnostic, methods=["GET"]),
         Route(_SOURCE + "/diagnostics/{diagnostic_id}/raw", _raw, methods=["GET"]),

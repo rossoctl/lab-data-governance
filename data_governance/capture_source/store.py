@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from datetime import datetime
 from uuid import UUID, uuid4
@@ -10,6 +11,7 @@ from psycopg.types.json import Jsonb
 
 from data_governance import db
 
+from .location import Location
 from .protocol import CaptureError, CreateEnvelope
 
 _ALLOW = {
@@ -42,6 +44,8 @@ class CaptureInput:
     cancelled_at: datetime | None
     permission: dict | None
     metadata: dict | None = None
+    location: Location | None = None
+    interpretation: dict | None = None
 
 
 def _queue_work(tx: db.Transaction, capture_id: UUID, input_revision: int, ending: str) -> None:
@@ -163,39 +167,81 @@ def source_catalogue() -> list[dict]:
     ]
 
 
+def _capture_record(row: tuple) -> CaptureInput:
+    *capture_columns, session, thread, exchange, status, projection, analysis = row
+    return CaptureInput(
+        *capture_columns,
+        location=Location(session, thread, exchange) if session else None,
+        interpretation={"status": status, "projection": projection, "analysis": analysis} if status else None,
+    )
+
+
 def list_diagnostics(source_id: str, after: UUID | None, limit: int) -> list[CaptureInput]:
     with db.transaction() as tx:
         rows = tx.fetch_all(
             f"""
-            SELECT {_INPUT_COLUMNS}
-            FROM capture_inputs
-            WHERE source_id = %s AND (%s::uuid IS NULL OR capture_id > %s)
-            ORDER BY capture_id LIMIT %s
+            SELECT i.*, c.session_key, c.thread_key, c.exchange_key, c.status, c.projection, c.analysis
+            FROM (
+                SELECT {_INPUT_COLUMNS}, NULL AS metadata
+                FROM capture_inputs
+                WHERE source_id = %s AND (%s::uuid IS NULL OR capture_id > %s)
+                ORDER BY capture_id LIMIT %s
+            ) AS i
+            LEFT JOIN capture_interpretations AS c USING (capture_id, input_revision)
+            ORDER BY i.capture_id
             """,
             (source_id, after, after, limit),
         )
-    return [CaptureInput(*row) for row in rows]
+    return [_capture_record(row) for row in rows]
 
 
-def _load_input(tx: db.Transaction, source_id: str, capture_id: UUID) -> CaptureInput:
+def load_input(tx: db.Transaction, source_id: str, capture_id: UUID) -> CaptureInput:
     row = tx.fetch_one(
-        f"SELECT {_INPUT_COLUMNS}, metadata FROM capture_inputs WHERE source_id = %s AND capture_id = %s",
+        f"""
+        SELECT i.*, c.session_key, c.thread_key, c.exchange_key, c.status, c.projection, c.analysis
+        FROM (
+            SELECT {_INPUT_COLUMNS}, metadata FROM capture_inputs
+            WHERE source_id = %s AND capture_id = %s
+        ) AS i
+        LEFT JOIN capture_interpretations AS c USING (capture_id, input_revision)
+        """,
         (source_id, capture_id),
     )
     if row is None:
         raise CaptureError("capture_not_found", 404)
-    return CaptureInput(*row)
+    return _capture_record(row)
 
 
 def diagnostic(source_id: str, capture_id: UUID) -> CaptureInput:
     with db.transaction() as tx:
-        return _load_input(tx, source_id, capture_id)
+        return load_input(tx, source_id, capture_id)
+
+
+def content(source_id: str, location: Location, phase: str) -> tuple[UUID, dict]:
+    with db.transaction() as tx:
+        row = tx.fetch_one(
+            """
+            SELECT i.capture_id, i.raw_available, c.content
+            FROM capture_interpretations AS c
+            JOIN capture_inputs AS i USING (capture_id, input_revision)
+            JOIN capture_work AS w USING (capture_id, input_revision, ending)
+            WHERE i.source_id = %s AND c.session_key = %s AND c.thread_key = %s
+              AND c.exchange_key = %s AND i.phase = %s
+              AND w.completed_at IS NOT NULL
+            """,
+            (source_id, location.session_key, location.thread_key, location.exchange_key, phase),
+        )
+    if row is None:
+        raise CaptureError("capture_not_found", 404)
+    if not row[1]:
+        raise CaptureError("content_removed", 410)
+    return row[0], json.loads(row[2])
 
 
 def raw(source_id: str, capture_id: UUID) -> tuple[CaptureInput, bytes]:
     with db.transaction() as tx:
         tx.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-        capture = _load_input(tx, source_id, capture_id)
+        capture = load_input(tx, source_id, capture_id)
         if not capture.raw_available:
             raise CaptureError("raw_removed", 410)
         chunks = tx.fetch_all(

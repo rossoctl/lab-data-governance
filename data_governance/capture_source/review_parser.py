@@ -1,0 +1,705 @@
+"""Informational interpretation of captured Responses content for human review."""
+
+from __future__ import annotations
+
+import copy
+import json
+import math
+import re
+from collections import Counter
+
+
+_MEMBER_SEPARATOR = re.compile(r"[ \t\r\n]*:")
+_TEXT_TYPES = {
+    "input_text", "output_text", "text", "refusal", "summary_text", "reasoning_text",
+}
+_OPAQUE_TYPES = {
+    "input_image", "image", "input_audio", "output_audio", "audio", "audio_reference",
+    "input_video", "output_video", "video", "input_file", "output_file", "file", "file_reference",
+}
+_OPAQUE_FIELDS = {
+    "file_id", "image_url", "audio_url", "video_url", "file_url", "filename", "detail", "id",
+    "format", "input_audio", "file_data", "data",
+}
+
+
+DEFAULT_LIMITS = {
+    "max_depth": 64,
+    "max_json_nodes": 100_000,
+    "max_number_chars": 256,
+    "max_items": 2048,
+    "max_tools": 512,
+    "max_content_parts": 4096,
+    "max_diagnostics": 128,
+    "max_sse_events": 100_000,
+    "max_contributors_per_value": 64,
+    "max_contributors": 4096,
+}
+
+
+def _reject_constant(value):
+    raise ValueError("Non-JSON numeric constant")
+
+
+def _finite_float(value):
+    result = float(value)
+    if not math.isfinite(result):
+        raise ValueError("JSON number is outside the supported numeric range")
+    return result
+
+
+def _json(value):
+    return json.loads(value, parse_constant=_reject_constant, parse_float=_finite_float)
+
+
+def empty_view(phase, status_code=0):
+    """The shared v1 envelope for interpretation and diagnostic-only results."""
+    return {
+        "schema_version": 1, "format": "unknown", "status": "queued",
+        "source": {"examined_bytes": 0}, "model": "",
+        "provider": {
+            "status": "failed" if phase == "response" and status_code >= 400 else "unknown",
+            "response_id": None, "error": None, "incomplete_reason": None,
+            "http_status": (status_code or None) if phase == "response" else None,
+        },
+        "context": [], "items": [], "tools": [], "diagnostics": [],
+    }
+
+
+class ReviewParser:
+    """Feed captured bytes, finish transport capture, and read independent views."""
+
+    def __init__(self, phase, content_type="", status_code=0, limits=None):
+        if phase not in {"request", "response"}:
+            raise ValueError("Phase must be request or response")
+        self.limits = dict(DEFAULT_LIMITS)
+        if limits:
+            for key, value in limits.items():
+                if key not in self.limits or isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+                    raise ValueError("Parser limits must be known positive integer limits")
+                self.limits[key] = value
+        self.phase = phase
+        self.content_type = content_type
+        self.status_code = status_code
+        self.client_metadata = {}
+        self._buffer = bytearray()
+        self._finished = False
+        self._content_parts = 0
+        self._matching_limited = False
+        self._diagnostic_limited = False
+        self._diagnostics_omitted = 0
+        self._partial = False
+        self._inventory_unknown = False
+        self._omissions: dict[str, int] = {}
+        self._omission_codes: set[str] = set()
+        self._seen_item_ids = set()
+        self._source_context = {}
+        self._id_prefix = None
+        self._view = empty_view(phase, status_code)
+
+    def feed(self, chunk: bytes):
+        if self._finished:
+            raise ValueError("Cannot feed a finished parser")
+        self._buffer.extend(chunk)
+
+    def finish(self):
+        if self._finished:
+            return
+        self._finished = True
+        self._view["source"]["examined_bytes"] = len(self._buffer)
+        media_type = self.content_type.split(";", 1)[0].strip().lower()
+        if media_type and media_type != "application/json" and not media_type.endswith("+json"):
+            self._buffer.clear()
+            self._view["status"] = "unsupported"
+            self._diagnostic("unsupported_format", "This wire format is not supported.", "",
+                             severity="informational", partial=False)
+            return
+        try:
+            text = self._buffer.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            self._view["status"] = "failed"
+            self._diagnostic("invalid_utf8", "Captured JSON is not valid UTF-8.", "")
+            return
+        finally:
+            self._buffer.clear()
+        if not text.strip():
+            self._view["status"] = "unavailable"
+            self._diagnostic("empty_payload", "No payload content was captured.", "", partial=False)
+            return
+        limit = self._scan_limits(text)
+        if limit:
+            self._view["status"] = "limited"
+            self._limited(limit, "JSON interpretation reached a structural resource limit.", "")
+            return
+        try:
+            payload = _json(text)
+        except (ValueError, RecursionError):
+            self._view["status"] = "failed"
+            self._diagnostic("malformed_json", "Captured payload is not valid supported JSON.", "")
+            return
+        if isinstance(payload, dict):
+            self.client_metadata = payload.get("client_metadata")
+        request_keys = {"input", "instructions", "tools", "previous_response_id", "conversation"}
+        responses_shape = isinstance(payload, dict) and (
+            bool(request_keys & payload.keys()) if self.phase == "request"
+            else "output" in payload or payload.get("object") == "response" or payload.get("error") is not None
+        )
+        if not responses_shape:
+            self._view["status"] = "unsupported"
+            self._diagnostic("unsupported_format", "JSON is not a recognized Responses payload or error envelope.",
+                             "", severity="informational", partial=False)
+            return
+        self._view["format"] = "responses_json"
+        self._view["status"] = "complete"
+        self._view["model"] = self._label(payload.get("model"), "/model") or ""
+        if (self.phase == "response" and payload.get("error") is not None
+                and "output" not in payload and payload.get("object") != "response"):
+            self._view["format"] = "error_json"
+            self._error(payload["error"], "/error", self._view["items"])
+            self._seen_item_ids.clear()
+            return
+        if self.phase == "request":
+            self._tools(payload.get("tools", []), "/tools")
+        instructions = self._view["items"] if self.phase == "request" else self._view["context"]
+        self._instructions(payload.get("instructions"), instructions)
+        if payload.get("previous_response_id") is not None:
+            self._reference("response", payload["previous_response_id"], "/previous_response_id", instructions)
+        if payload.get("conversation") is not None:
+            conversation = payload["conversation"]
+            self._reference(
+                "conversation", conversation.get("id") if isinstance(conversation, dict) else conversation,
+                "/conversation/id" if isinstance(conversation, dict) else "/conversation", instructions,
+            )
+        if self.phase == "response":
+            self._provider(payload)
+        self._messages(payload.get("input" if self.phase == "request" else "output", []),
+                       "/input" if self.phase == "request" else "/output", self._view["items"])
+        if self.phase == "response" and payload.get("error") is not None:
+            self._error(payload["error"], "/error", self._view["items"])
+        if self.phase == "response":
+            self._tools(payload.get("tools", []), "/tools")
+        self._match_outputs()
+        if self._matching_limited:
+            for item in self._view["items"] + self._view["context"]:
+                if item["kind"] == "tool_output" and item["match"]["status"] == "matched":
+                    item["match"] = {"status": "unresolved", "item_id": None}
+                    item["tool"] = None
+                    self._diagnostic(
+                        "limited_match_context", "Limited history cannot establish a unique call-ID match.",
+                        item["source"]["json_pointer"], severity="informational", partial=False,
+                    )
+        self._seen_item_ids.clear()
+
+    def _scan_limits(self, text):
+        depth = nodes = scalar_chars = 0
+        quoted = escaped = numeric = False
+        for index, char in enumerate(text):
+            if quoted:
+                if escaped:
+                    escaped = False
+                elif char == "\\":
+                    escaped = True
+                elif char == '"':
+                    quoted = False
+                    if _MEMBER_SEPARATOR.match(text, index + 1) is None:
+                        nodes += 1
+                        if nodes > self.limits["max_json_nodes"]:
+                            return "json_node_limit"
+                continue
+            if char == '"':
+                quoted = True
+                scalar_chars = 0
+            elif char in "{[":
+                depth += 1
+                nodes += 1
+                scalar_chars = 0
+                if depth > self.limits["max_depth"]:
+                    return "nesting_limit"
+            elif char in "}]":
+                depth -= 1
+                scalar_chars = 0
+            elif char in ",:" or char.isspace():
+                scalar_chars = 0
+            else:
+                if not scalar_chars:
+                    nodes += 1
+                    numeric = char in "-0123456789"
+                scalar_chars += 1
+                if numeric and scalar_chars > self.limits["max_number_chars"]:
+                    return "number_limit"
+            if nodes > self.limits["max_json_nodes"]:
+                return "json_node_limit"
+        return None
+
+    def _instructions(self, value, target, pointer="/instructions"):
+        if isinstance(value, str):
+            if not self._can_item(pointer):
+                return
+            item = self._item("instruction", {}, pointer, target)
+            item["content"] = self._content(value, pointer)
+            target.append(item)
+        elif isinstance(value, list):
+            self._messages(value, pointer, target, instruction=True)
+        elif value is not None:
+            self._diagnostic("malformed_instructions", "Instructions must be text, input items, or null.",
+                             pointer)
+
+    def _forget_item(self, item):
+        self._content_parts -= len(item.get("content", []))
+        self._seen_item_ids.discard(item["id"])
+
+    def _replace_context(self, value, pointer, id_prefix):
+        context = self._view["context"]
+        for item in context:
+            self._forget_item(item)
+        context.clear()
+        previous_prefix, self._id_prefix = self._id_prefix, id_prefix
+        try:
+            self._instructions(value, context, pointer)
+        finally:
+            self._id_prefix = previous_prefix
+
+    def _replace_content(self, item, value, pointer):
+        self._content_parts -= len(item["content"])
+        item["content"] = self._content(value, pointer)
+
+    def _refresh_item_state(self):
+        items = self._view["items"] + self._view["context"]
+        self._seen_item_ids = {item["id"] for item in items}
+        self._content_parts = sum(len(item.get("content", [])) for item in items)
+
+    def _messages(self, values, pointer, target, instruction=False):
+        if isinstance(values, str) and pointer == "/input":
+            if not self._can_item(pointer):
+                return
+            item = self._item("message", {}, pointer, target)
+            item["content"] = self._content(values, pointer)
+            target.append(item)
+            return
+        if not isinstance(values, list):
+            self._inventory_unknown = True
+            self._diagnostic("malformed_items", "Selected items must be an array.", pointer)
+            return
+        for index, value in enumerate(values):
+            item_pointer = pointer + "/" + str(index)
+            if isinstance(value, dict) and value.get("type") == "additional_tools" and self.phase == "request":
+                self._tools(value.get("tools"), item_pointer + "/tools")
+            elif self._can_item(item_pointer):
+                self._append_item(value, item_pointer, target, instruction)
+
+    def _append_item(self, value, pointer, target, instruction=False):
+        if not isinstance(value, dict):
+            self._diagnostic("malformed_item", "Selected item must be an object.", pointer)
+            target.append(self._item("unrepresented", {}, pointer, target) | {"disposition": "unsupported"})
+            return
+        item_type = value.get("type")
+        if not isinstance(item_type, (str, type(None))):
+            self._diagnostic("malformed_item", "Item type must be a string.", pointer + "/type")
+            target.append(self._item("unrepresented", value, pointer, target) | {"disposition": "unsupported"})
+            return
+        if item_type == "item_reference":
+            self._reference("item", value.get("id"), pointer, target)
+            return
+        if item_type == "reasoning":
+            item = self._item("reasoning", value, pointer, target)
+            item["content"] = []
+            for key in ("summary", "content"):
+                if value.get(key) is not None:
+                    item["content"].extend(self._content(value[key], pointer + "/" + key))
+            if value.get("encrypted_content") is not None:
+                location = pointer + "/encrypted_content"
+                if self._can_part(location):
+                    item["content"].append({
+                        "kind": "opaque", "native_type": "encrypted_reasoning",
+                        "value": value["encrypted_content"], "disposition": "opaque",
+                        "source": self._source(location),
+                    })
+            target.append(item)
+            return
+        if item_type in {"function_call", "custom_tool_call"}:
+            target.append(self._tool_call(value, pointer, target, instruction))
+            return
+        if item_type in {"function_call_output", "custom_tool_call_output"}:
+            item = self._item("tool_output", value, pointer, target)
+            literal = value.get("output")
+            if "output" not in value:
+                self._diagnostic("missing_tool_output", "A reported tool output has no supplied value.", pointer + "/output")
+            item.update({
+                "call_id": self._label(value.get("call_id"), pointer + "/call_id"), "tool": None,
+                "output": {"format": "literal" if isinstance(value.get("output"), str) else "json",
+                           "literal": literal,
+                           "value": None if isinstance(literal, str) else literal,
+                           "availability": "supplied" if "output" in value else "unavailable"},
+                "match": {"status": "unresolved", "item_id": None},
+            })
+            target.append(item)
+            return
+        if item_type not in {None, "message"} or (item_type is None and "content" not in value):
+            self._diagnostic("unsupported_item", "Item content is outside the represented Responses scope.",
+                             pointer, severity="informational")
+            target.append(self._item("unrepresented", value, pointer, target) | {
+                "native_type": self._label(item_type, pointer + "/type"),
+                "disposition": "unsupported",
+            })
+            return
+        item = self._item("instruction" if instruction else "message", value, pointer, target)
+        item["speaker"] = self._speaker(value, pointer)
+        item["content"] = self._content(value.get("content"), pointer + "/content")
+        target.append(item)
+
+    def _reference(self, kind, reference_id, pointer, target):
+        if not self._can_item(pointer):
+            return
+        item = self._item("reference", {"id": reference_id} if kind == "item" else {}, pointer, target)
+        reference_id = self._label(reference_id, pointer)
+        item.update({
+            "reference": {"type": kind, "id": reference_id}, "availability": "unavailable",
+            "disposition": "reference_only",
+        })
+        target.append(item)
+        self._diagnostic("unavailable_reference", "Referenced provider history is not present in this capture.",
+                         pointer, severity="informational", partial=False)
+
+    def _error(self, value, pointer, target):
+        if not isinstance(value, dict):
+            self._diagnostic("malformed_error", "Provider error envelope must contain an error object.", pointer)
+            value = {"message": value}
+        error = {}
+        for key in ("type", "code", "message", "param"):
+            if key in value:
+                error[key] = value[key]
+        if ("code" in value and value["code"] is not None
+                and (isinstance(value["code"], bool) or not isinstance(value["code"], (str, int, float)))):
+            self._diagnostic(
+                "malformed_error_code", "Provider error code has an unexpected JSON type.", pointer + "/code",
+            )
+        if "message" in value and not isinstance(value["message"], str):
+            self._diagnostic("malformed_error_message", "Provider error message is not a string.", pointer + "/message")
+        self._view["provider"].update({"status": "failed", "error": copy.deepcopy(error)})
+        if not self._can_item(pointer):
+            return
+        item = self._item("error", {}, pointer, target)
+        item["error"] = error
+        target.append(item)
+
+    def _tool_call(self, value, pointer, target, instruction):
+        custom = value["type"] == "custom_tool_call"
+        field = "input" if custom else "arguments"
+        item = self._item("tool_call", value, pointer, target)
+        item.update({
+            "provenance": "history" if self.phase == "request" or instruction else "proposed",
+            "call_id": self._label(value.get("call_id"), pointer + "/call_id"),
+            "tool": {"type": "custom" if custom else "function",
+                     "name": self._label(value.get("name"), pointer + "/name"),
+                     "namespace": self._label(value.get("namespace"), pointer + "/namespace")},
+            "input": self._tool_input(value.get(field), pointer + "/" + field, item["status"], custom),
+        })
+        if not isinstance(item["call_id"], str) or not item["call_id"]:
+            self._diagnostic("missing_call_id", "Tool call has no usable call ID.", pointer + "/call_id")
+        return item
+
+    def _tool_input(self, value, pointer, status, custom=False):
+        input_status = status
+        argument_value = None
+        if not custom and input_status == "complete":
+            try:
+                limit = self._scan_limits(value) if isinstance(value, str) else None
+                if limit:
+                    self._limited(limit, "Function arguments reached a structural resource limit.", pointer)
+                    input_status = "limited"
+                else:
+                    argument_value = _json(value)
+            except (ValueError, TypeError, RecursionError):
+                input_status = "malformed"
+                self._diagnostic("malformed_function_arguments", "Completed function arguments are not valid JSON.",
+                                 pointer)
+        return {"format": "literal" if custom else "json", "literal": value,
+                "value": argument_value, "status": input_status}
+
+    def _tools(self, values, pointer, namespace=None, namespace_pointers=()):
+        if not isinstance(values, list):
+            self._inventory_unknown = True
+            self._diagnostic("malformed_tool_definition", "Tool list must be an array.", pointer)
+            return
+        for index, value in enumerate(values):
+            tool_pointer = pointer + "/" + str(index)
+            if len(self._view["tools"]) >= self.limits["max_tools"]:
+                self._omit(
+                    "tools", "tool_limit", "Tool definitions reached their item limit.", tool_pointer,
+                    count=len(values) - index,
+                )
+                break
+            if not isinstance(value, dict) or not isinstance(value.get("type"), str):
+                self._diagnostic("malformed_tool_definition", "Tool definition must declare a string type.",
+                                 tool_pointer)
+                self._view["tools"].append({
+                    "id": "json:" + tool_pointer, "type": None, "disposition": "unsupported",
+                    "source": self._source(tool_pointer),
+                })
+                continue
+            tool_type = self._label(value["type"], tool_pointer + "/type")
+
+            source = self._source(tool_pointer)
+            if namespace_pointers:
+                source["namespace_pointers"] = list(namespace_pointers)
+            tool = {
+                "id": "json:" + tool_pointer,
+                "type": tool_type, "name": self._label(value.get("name"), tool_pointer + "/name"),
+                "namespace": self._label(value.get("namespace", namespace), tool_pointer + "/namespace"),
+                "description": value.get("description"),
+                "input_schema": copy.deepcopy(value.get("parameters")),
+                "custom_format": copy.deepcopy(value.get("format")), "source": source,
+                "disposition": "represented" if tool_type in {"function", "custom", "namespace"} else "unsupported",
+            }
+            if tool["description"] is not None and not isinstance(tool["description"], str):
+                tool["description"] = self._label(tool["description"], tool_pointer + "/description")
+            if (tool["input_schema"] is not None
+                    and not isinstance(tool["input_schema"], (dict, bool))):
+                self._diagnostic(
+                    "malformed_tool_schema", "Function parameters are not a JSON schema object or boolean.",
+                    tool_pointer + "/parameters",
+                )
+            self._view["tools"].append(tool)
+            if tool_type not in {"function", "custom", "namespace"}:
+                self._diagnostic("unsupported_tool_definition", "Tool definition is outside the represented scope.",
+                                 tool_pointer, severity="informational")
+            if tool_type == "namespace":
+                self._tools(value.get("tools", []), tool_pointer + "/tools", tool["name"],
+                            namespace_pointers + (tool_pointer,))
+
+    def _match_outputs(self):
+        calls = {}
+        for item in self._view["items"] + self._view["context"]:
+            if (self.phase == "request" and item["kind"] == "tool_call" and item["provenance"] == "history"
+                    and isinstance(item["call_id"], str) and item["call_id"]):
+                calls.setdefault(item["call_id"], []).append(item)
+        for item in self._view["items"] + self._view["context"]:
+            if item["kind"] == "tool_output":
+                call_id = item["call_id"]
+                if not isinstance(call_id, str) or not call_id:
+                    self._diagnostic("missing_call_id", "Tool output has no usable call ID.",
+                                     item["source"]["json_pointer"] + "/call_id")
+                    continue
+                matches = calls.get(call_id, [])
+                if len(matches) == 1 and not self._matching_limited:
+                    item["match"] = {"status": "matched", "item_id": matches[0]["id"]}
+                    item["tool"] = copy.deepcopy(matches[0]["tool"])
+                elif len(matches) > 1:
+                    item["match"]["status"] = "ambiguous"
+                    self._diagnostic("ambiguous_call_id", "Multiple captured historical calls share this call ID.",
+                                     item["source"]["json_pointer"], severity="informational", partial=False)
+                elif self._matching_limited:
+                    self._diagnostic(
+                        "limited_match_context", "Limited history cannot establish a unique call-ID match.",
+                        item["source"]["json_pointer"], severity="informational", partial=False,
+                    )
+                else:
+                    self._diagnostic("unresolved_call_id", "No captured historical call has this exact call ID.",
+                                     item["source"]["json_pointer"], severity="informational", partial=False)
+
+    def _diagnostic(self, code, message, pointer, severity="warning", partial=True, source=None):
+        if partial:
+            self._partial = True
+        if self._diagnostic_limited:
+            self._diagnostics_omitted += 1
+            return
+        if len(self._view["diagnostics"]) >= self.limits["max_diagnostics"]:
+            self._diagnostic_limited = True
+            self._diagnostics_omitted += 2
+            if self._view["status"] in {"complete", "partial"}:
+                self._view["status"] = "limited"
+            self._view["diagnostics"][-1] = {
+                "code": "diagnostic_limit", "message": "Additional interpretation diagnostics were omitted.",
+                "severity": "warning", "source": copy.deepcopy(source) if source is not None else self._source(pointer),
+            }
+            return
+        self._view["diagnostics"].append({
+            "code": code, "message": message, "severity": severity,
+            "source": copy.deepcopy(source) if source is not None else self._source(pointer),
+        })
+        if partial and self._view["status"] == "complete":
+            self._view["status"] = "partial"
+
+    def _limited(self, code, message, pointer, source=None):
+        self._inventory_unknown = True
+        self._view["status"] = "limited"
+        self._diagnostic(code, message, pointer, partial=False, source=source)
+
+    def _omit(self, section, code, message, pointer, *, count=1):
+        self._omissions[section] = self._omissions.get(section, 0) + count
+        if code not in self._omission_codes:
+            self._omission_codes.add(code)
+            self._limited(code, message, pointer)
+
+    def _can_item(self, pointer):
+        if len(self._view["items"]) + len(self._view["context"]) >= self.limits["max_items"]:
+            self._matching_limited = True
+            self._omit("items", "item_limit", "Selected content reached its item limit.", pointer)
+            return False
+        return True
+
+    def _can_part(self, pointer):
+        if self._content_parts >= self.limits["max_content_parts"]:
+            self._omit("parts", "content_part_limit", "Selected content reached its part limit.", pointer)
+            return False
+        self._content_parts += 1
+        return True
+
+    def snapshot(self) -> dict:
+        view = copy.deepcopy(self._view)
+        items = view["context"] + view["items"]
+        parts = [part for item in items for part in item.get("content", [])]
+        counts = {}
+        unknown = self._inventory_unknown or view["status"] in {"queued", "unavailable", "unsupported", "failed"}
+        for section, values in (("items", items), ("parts", parts), ("tools", view["tools"])):
+            dispositions = Counter(value.get("disposition", "represented") for value in values)
+            omitted = self._omissions.get(section, 0)
+            accounted = len(values) + omitted
+            counts[section] = {
+                "encountered": None if unknown else accounted,
+                "accounted": accounted,
+                **dict.fromkeys(("represented", "reference_only", "opaque", "unsupported"), 0),
+                **dispositions,
+                "omitted": omitted,
+            }
+        view["coverage"] = {
+            "scope": "selected_content", "inventory": "unknown" if unknown else "known", "counts": counts,
+            "limits": dict(self.limits), "diagnostics_limited": self._diagnostic_limited,
+            "diagnostics_omitted": self._diagnostics_omitted,
+        }
+        return view
+
+    def _source(self, pointer):
+        return {"json_pointer": pointer, **self._source_context}
+
+    def _item(self, kind, value, pointer, target):
+        status = self._item_status(value.get("status", "completed"), pointer + "/status")
+        if self._finished and status == "in_progress":
+            self._diagnostic("incomplete_item", "Transport ended with an in-progress item.", pointer,
+                             severity="informational")
+        supplied_id = self._label(value.get("id"), pointer + "/id")
+        generated_id = (self._id_prefix + pointer if self._id_prefix is not None
+                        else "sse:" + str(self._source_context["event_index"]) + ":" + pointer
+                        if "event_index" in self._source_context else "json:" + pointer)
+        if supplied_id and supplied_id in self._seen_item_ids:
+            self._diagnostic("duplicate_item_id", "The provider item ID is duplicated.", pointer + "/id")
+        if supplied_id:
+            self._seen_item_ids.add(supplied_id)
+        return {
+            "id": generated_id,
+            "provider_item_id": supplied_id,
+            "kind": kind, "order": len(target),
+            "status": status,
+            "source": self._source(pointer), "speaker": None,
+        }
+
+    def _speaker(self, value, pointer):
+        result = {"role": self._label(value.get("role"), pointer + "/role"),
+                  "name": self._label(value.get("name"), pointer + "/name"),
+                  "id": self._label(value.get("speaker_id"), pointer + "/speaker_id")}
+        for label in ("channel", "phase"):
+            if label in value:
+                result[label] = self._label(value[label], pointer + "/" + label)
+        return result
+
+    def _label(self, value, pointer):
+        if value is None:
+            return None
+        if not isinstance(value, str):
+            self._diagnostic("malformed_label", "Payload label must be a string or null.", pointer)
+            return None
+        if not value:
+            return None
+        if len(value) > 512:
+            if pointer.endswith("/call_id"):
+                self._matching_limited = True
+            self._limited("identity_limit", "Oversized payload label was omitted rather than shortened.", pointer)
+            return None
+        if "\x00" in value or any(0xD800 <= ord(character) <= 0xDFFF for character in value):
+            self._diagnostic("invalid_label", "Payload label contains characters unavailable for matching.", pointer)
+            return None
+        return value
+
+    def _item_status(self, value, pointer):
+        if not isinstance(value, str):
+            self._diagnostic("malformed_item_status", "Item status must be a string.", pointer)
+            return "unknown"
+        if value in {"completed", "complete"}:
+            return "complete"
+        if value in {"in_progress", "incomplete", "failed"}:
+            return value
+        self._diagnostic("unsupported_item_status", "Item status is not recognized.", pointer, severity="informational")
+        return "unknown"
+
+    def _provider(self, payload, pointer="", transport_ended=True):
+        provider = self._view["provider"]
+        provider["response_id"] = self._label(payload.get("id"), pointer + "/id")
+        status = payload.get("status")
+        if not isinstance(status, str):
+            provider["status"] = "unknown"
+            self._diagnostic("malformed_provider_status", "Provider outcome must be a string.", pointer + "/status")
+        elif status in {"completed", "incomplete", "failed"}:
+            provider["status"] = status
+        elif status in {"in_progress", "queued"}:
+            provider["status"] = "in_progress"
+            if transport_ended:
+                self._diagnostic("missing_protocol_completion", "Transport ended without a terminal provider outcome.",
+                                 pointer + "/status", severity="informational")
+        else:
+            provider["status"] = "unknown"
+            self._diagnostic("unsupported_provider_status", "Provider outcome is not recognized.", pointer + "/status",
+                             severity="informational")
+        details = payload.get("incomplete_details")
+        if isinstance(details, dict):
+            provider["incomplete_reason"] = details.get("reason")
+        elif details is not None:
+            self._diagnostic("malformed_incomplete_details", "Provider incomplete details must be an object or null.",
+                             pointer + "/incomplete_details")
+        if self.status_code >= 400:
+            provider["status"] = "failed"
+
+    def _content(self, value, pointer):
+        if isinstance(value, str):
+            if not self._can_part(pointer):
+                return []
+            return [{"kind": "text", "text": value, "source": self._source(pointer)}]
+        if not isinstance(value, list):
+            if not self._can_part(pointer):
+                return []
+            self._diagnostic("malformed_content", "Message content must be text or content parts.", pointer)
+            return [{"kind": "unrepresented", "text": "Content cannot be represented.",
+                     "source": self._source(pointer), "disposition": "unsupported"}]
+        result = []
+        for index, part in enumerate(value):
+            part_pointer = pointer + "/" + str(index)
+            if self._can_part(part_pointer):
+                result.append(self._content_part(part, part_pointer))
+        return result
+
+    def _content_part(self, part, pointer):
+        source = self._source(pointer)
+        if not isinstance(part, dict):
+            self._diagnostic("malformed_content", "Content part must be an object.", pointer)
+            return {"kind": "unrepresented", "source": source, "disposition": "unsupported"}
+        part_type = self._label(part.get("type"), pointer + "/type")
+        if part_type in _OPAQUE_TYPES:
+            return {
+                "kind": "opaque", "native_type": part_type, "source": source, "disposition": "opaque",
+                "reference": {key: value for key, value in part.items() if key in _OPAQUE_FIELDS},
+            }
+        if part_type not in _TEXT_TYPES:
+            self._diagnostic("unsupported_content", "Content part is outside the represented scope.",
+                             pointer, severity="informational")
+            return {
+                "kind": "unrepresented", "native_type": part_type, "source": source,
+                "disposition": "unsupported",
+            }
+        refusal = part_type == "refusal"
+        text = part.get("refusal" if refusal else "text")
+        if not isinstance(text, str):
+            self._diagnostic("malformed_content", "Content text must be a string.", pointer)
+            return {
+                "kind": "unrepresented", "native_type": part_type, "source": source,
+                "disposition": "unsupported",
+            }
+        return {"kind": "refusal" if refusal else "text", "native_type": part_type, "text": text, "source": source}
