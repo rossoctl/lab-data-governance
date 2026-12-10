@@ -1,6 +1,6 @@
 import { Link } from 'react-router-dom';
-import { Alert, Label, Spinner, StackItem, Title } from '@patternfly/react-core';
-import { sourceUiPath, useSourceRead, type Links } from '../lib/sourceRead';
+import { Alert, Button, Label, Spinner, StackItem, Title } from '@patternfly/react-core';
+import { sourceUiPath, useSourcePage, useSourcePageDisclosure, useSourceRead, type Links } from '../lib/sourceRead';
 
 type ClassificationLeg = {
   status: string;
@@ -26,11 +26,20 @@ function JsonEvidence({ label, value }: { label: string; value: object }) {
 }
 
 function RiskHistory({ url }: { url: string }) {
-  const query = useSourceRead<Analysis>(url);
+  const [page, setPage] = useSourcePage(url, 'risk_history_page');
+  const disclosure = useSourcePageDisclosure(page);
+  const query = useSourceRead<Analysis>(page ?? url);
   if (query.isPending) return <Spinner aria-label="Loading risk history" />;
-  if (query.isError && !query.data) return <Alert isInline variant="danger" title={query.error.message} />;
-  const items = query.data.items;
-  return items && <JsonEvidence label="Risk history" value={items} />;
+  if (query.isError && !query.data) return <Alert isInline variant="danger" title={query.error.message}>
+    {page && <Button variant="secondary" onClick={() => setPage(undefined)}>First risk history page</Button>}
+  </Alert>;
+  const { items, links } = query.data;
+  return items && <details ref={disclosure}>
+    <summary>Risk history</summary>
+    <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{JSON.stringify(items, null, 2)}</pre>
+    {page && <Button variant="secondary" onClick={() => setPage(undefined)}>First risk history page</Button>}
+    {links.next && <Button variant="secondary" onClick={() => setPage(links.next)}>Next risk history page</Button>}
+  </details>;
 }
 
 function AnalysisPanel({ url, title }: { url: string; title: string }) {

@@ -24,7 +24,7 @@ import { NativeEntityLineage } from './SourceAnalysis';
 import { SourceRaw } from './SourceRaw';
 import { SourceNativeDetail, SourceNativeViews } from './SourceNative';
 import { useSourceLive } from '../lib/sourceLive';
-import { useSourceRead as useRead, sourceUiPath as uiPath, type Links, type Page, type ReadError } from '../lib/sourceRead';
+import { useSourcePage, useSourcePageDisclosure, useSourceRead as useRead, sourceUiPath as uiPath, type Links, type Page, type ReadError } from '../lib/sourceRead';
 
 type Phase = 'request' | 'response';
 type HarnessClaim = { name: string; version?: string; literal: string; source: { name: string } };
@@ -81,7 +81,7 @@ function Related({ links, names }: { links: Links; names: [string, string][] }) 
 }
 
 function Records({ url, heading, empty }: { url: string; heading: string; empty: string }) {
-  const [nextUrl, showPage] = useState<string>();
+  const [nextUrl, showPage] = useSourcePage(url, 'catalogue_page');
   const query = useRead<Metadata>(nextUrl ?? url);
   if (query.isPending) return <Spinner aria-label={`Loading ${heading.toLowerCase()}`} />;
   if (query.isError && !query.data) return (
@@ -129,13 +129,18 @@ function Records({ url, heading, empty }: { url: string; heading: string; empty:
   );
 }
 
-function Harness({ initial, firstNext }: { initial: NonNullable<Metadata['harness']>; firstNext?: string }) {
-  const [nextUrl, showPage] = useState<string>();
+function Harness({ url, initial, firstNext }: {
+  url: string;
+  initial: NonNullable<Metadata['harness']>;
+  firstNext?: string;
+}) {
+  const [nextUrl, showPage] = useSourcePage(url, 'harness_page');
+  const disclosure = useSourcePageDisclosure(nextUrl);
   const query = useRead<Metadata>(nextUrl);
   const harness = query.data?.data?.harness ?? initial;
   const next = nextUrl ? query.data?.links.harness_next : firstNext;
   return (
-    <details>
+    <details ref={disclosure}>
       <summary>Reported harness · {showState(harness.state)}{harness.name ? ` · ${harness.name} ${harness.version ?? ''}` : ''}</summary>
       {nextUrl && query.isError && <Problem error={query.error} />}
       {nextUrl && query.isPending && <Spinner aria-label="Loading harness claims" />}
@@ -150,15 +155,20 @@ function Harness({ initial, firstNext }: { initial: NonNullable<Metadata['harnes
   );
 }
 
-function CaptureHistory({ initial, firstNext }: { initial?: Metadata['history']; firstNext?: string }) {
-  const [nextUrl, showPage] = useState<string>();
+function CaptureHistory({ url, initial, firstNext }: {
+  url: string;
+  initial?: Metadata['history'];
+  firstNext?: string;
+}) {
+  const [nextUrl, showPage] = useSourcePage(url, 'history_page');
+  const disclosure = useSourcePageDisclosure(nextUrl);
   const query = useRead<Metadata>(nextUrl);
   const history = query.data?.data?.history ?? initial;
   const next = nextUrl ? query.data?.links.history_next : firstNext;
   if (!history?.count) return null;
 
   return (
-    <details>
+    <details ref={disclosure}>
       <summary>Capture history ({history.count})</summary>
       {nextUrl && query.isError && <Problem error={query.error} />}
       {nextUrl && query.isPending && <Spinner aria-label="Loading capture history" />}
@@ -241,7 +251,6 @@ function Exchange({ url }: { url: string }) {
   const { search } = useLocation();
   const navigate = useNavigate();
   const [parameters, setParameters] = useSearchParams();
-  const [contentSelection, setContentSelection] = useState<Partial<Record<Phase, ContentSelection>>>({});
   const selection = parameters.get('phase');
   const [initialPhase, setInitialPhase] = useState<Phase>();
   const moved = query.error?.code === 'context_changed' ? query.error.links?.current : undefined;
@@ -267,23 +276,33 @@ function Exchange({ url }: { url: string }) {
   const { data, links } = query.data;
   if (!data) return null;
   const linkedValue = parameters.get('source_value');
-  const inExchange = (suffix: string) => linkedValue?.startsWith(source + '/sessions/') &&
-    linkedValue.includes(`/exchanges/${exchange}/${phase}/${suffix}`);
-  const linkedItem = inExchange('content/items/');
-  const linkedFullValue = inExchange('values/');
-  const linkedSelection: ContentSelection | undefined = linkedValue && (linkedItem || linkedFullValue)
-    ? { url: linkedValue, kind: linkedItem ? 'item' : 'value', title: linkedItem ? 'Captured item' : 'Full value' }
+  const path = linkedValue?.split('?', 1)[0];
+  const parts = path?.startsWith(source + '/') ? path.slice(source.length + 1).split('/') : [];
+  const inExchange = parts[0] === 'sessions' && parts[2] === 'threads' &&
+    parts[4] === 'exchanges' && parts[5] === exchange && parts[6] === phase &&
+    [parts[1], parts[3]].every(id => /^[a-f0-9]{32}$/.test(id));
+  const linkedItem = parts.length === 10 && parts[7] === 'content' && parts[8] === 'items';
+  const linkedFullValue = parts.length === 9 && parts[7] === 'values';
+  const linkedSelection: ContentSelection | undefined = linkedValue && inExchange &&
+    (linkedItem || linkedFullValue) && /^[a-f0-9]{64}$/.test(parts.at(-1) ?? '')
+    ? { url: linkedValue, kind: linkedItem ? 'item' : 'value' }
     : undefined;
   return (
     <Stack hasGutter>
       <StackItem><Title headingLevel="h2">Exchange {data.reported_id}</Title></StackItem>
       <StackItem><Related links={links} names={[[ 'source', 'Source' ], [ 'session', 'Session' ], [ 'thread', 'Thread' ], [ 'interaction', 'Native interaction' ]]} /></StackItem>
-      <StackItem><CaptureHistory initial={data.history} firstNext={links.history_next} /></StackItem>
+      <StackItem><CaptureHistory url={url} initial={data.history} firstNext={links.history_next} /></StackItem>
       <StackItem>
         <Tabs aria-label="Exchange phases" activeKey={phase} onSelect={(_event, key) => {
           setParameters(previous => {
             const next = new URLSearchParams(previous);
-            if (key === 'request' || key === 'response') next.set('phase', key);
+            if (key === 'request' || key === 'response') {
+              next.set('phase', key);
+              if (key !== phase) {
+                next.delete('source_value');
+                next.delete('content_page');
+              }
+            }
             return next;
           });
         }}>
@@ -291,14 +310,16 @@ function Exchange({ url }: { url: string }) {
           <Tab eventKey="response" title={<TabTitleText>Response</TabTitleText>} />
         </Tabs>
         {data.phases?.[phase].saved
-          ? <PhaseView key={phase} url={links[phase]} contentSelection={contentSelection[phase] ?? linkedSelection}
+          ? <PhaseView key={phase} url={links[phase]} contentSelection={linkedSelection}
             selectContent={item => {
-              setContentSelection(previous => ({ ...previous, [phase]: item }));
-              if (!item && linkedSelection) {
-                const next = new URLSearchParams(parameters);
+              const next = new URLSearchParams(parameters);
+              if (item) {
+                next.set('phase', phase);
+                next.set('source_value', item.url);
+              } else {
                 next.delete('source_value');
-                setParameters(next, { replace: true });
               }
+              setParameters(next);
             }} />
           : <p>{phase === 'response' ? `Response ${showState(data.response_state ?? 'waiting').toLowerCase()}.` : 'Request not observed.'}</p>}
       </StackItem>
@@ -324,7 +345,7 @@ function Detail({ url, kind }: { url: string; kind: 'source' | 'session' | 'thre
       <StackItem>
         {kind === 'source' && (
           <Stack hasGutter>
-            {data.harness && <StackItem><Harness key={url} firstNext={links.harness_next} initial={data.harness} /></StackItem>}
+            {data.harness && <StackItem><Harness key={url} url={url} firstNext={links.harness_next} initial={data.harness} /></StackItem>}
             <StackItem>
               {links.interactions && links.entities && (
                 <SourceNativeViews interactionsUrl={links.interactions} entitiesUrl={links.entities} />
@@ -337,7 +358,7 @@ function Detail({ url, kind }: { url: string; kind: 'source' | 'session' | 'thre
             <StackItem><p>{data.reason?.message} {data.body_bytes?.toLocaleString()} received bytes.</p></StackItem>
             {data.activity && <StackItem><Label>{showState(data.activity)}</Label></StackItem>}
             {links.raw && <StackItem><SourceRaw url={links.raw} complete={Boolean(data.completed_at)} /></StackItem>}
-            <StackItem><CaptureHistory initial={data.history} firstNext={links.history_next} /></StackItem>
+            <StackItem><CaptureHistory url={url} initial={data.history} firstNext={links.history_next} /></StackItem>
           </Stack>
         )}
         {links.exchanges && <Records key={links.exchanges} url={links.exchanges} heading="Exchanges" empty="No exchanges observed." />}

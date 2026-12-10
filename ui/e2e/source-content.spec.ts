@@ -54,6 +54,21 @@ test('inspect and download exact extracted text while retaining a stale selectio
   for await (const chunk of stream!) chunks.push(chunk);
   expect(Buffer.concat(chunks).toString()).toBe(instructions);
 
+  await page.reload();
+  await expect(selection.getByText(instructions, { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Inspect item' }).first().click();
+  await expect(selection.getByRole('button', { name: 'Open full Text' })).toBeVisible();
+  await page.reload();
+  await expect(selection.getByRole('button', { name: 'Open full Text' })).toBeVisible();
+  await page.goBack();
+  await expect(selection.getByText(instructions, { exact: true })).toBeVisible();
+  await page.goForward();
+  await expect(selection.getByRole('button', { name: 'Open full Text' })).toBeVisible();
+  await selection.getByRole('button', { name: 'Close selection' }).click();
+  await expect(selection).toHaveCount(0);
+  await page.reload();
+  await expect(selection).toHaveCount(0);
+
   await page.getByRole('button', { name: 'Open full Reported output' }).nth(1).click();
   await expect(selection.getByText(/9007199254740993/)).toBeVisible();
 
@@ -63,7 +78,53 @@ test('inspect and download exact extracted text while retaining a stale selectio
     return route.continue({ url: url.toString() });
   });
   await page.getByRole('button', { name: 'Open full Reported output' }).first().click();
-  await expect(selection.getByRole('heading', { name: 'Reported output' })).toBeVisible();
+  await expect(selection.getByRole('heading', { name: 'Full value' })).toBeVisible();
   await expect(selection.getByText('The scoped read has changed.')).toBeVisible();
   await expect(selection.getByRole('button', { name: 'Refresh current content' })).toBeVisible();
+});
+
+
+test('restore a content continuation and its selected item from the URL', async ({ page, request }) => {
+  test.skip(process.env.DG_CAPTURE_E2E !== '1', 'Requires a local DG API and running capture processor.');
+
+  const instance = `paging-browser-${Date.now()}`;
+  const collection = `/api/v1/sources/cortex/instances/${instance}/reviews`;
+  const body = {
+    input: Array.from({ length: 105 }, (_, index) => ({
+      type: 'message', role: 'user', content: `Synthetic content item ${index}`,
+    })),
+  };
+  const created = await request.post(collection, { data: {
+    id: 'paged-request', exchange_id: 'paged-exchange', phase: 'request',
+    state: 'pending', method: 'POST', url: 'https://provider.invalid/v1/responses',
+    headers: { 'X-Codex-Session-Id': [instance], 'Thread-Id': ['browser-thread'] },
+    body_base64: Buffer.from(JSON.stringify(body)).toString('base64'),
+  } });
+  expect(created.status()).toBe(201);
+  let exchange: string | undefined;
+  await expect.poll(async () => {
+    const data = await (await request.get('/api/sources/cortex/diagnostics')).json();
+    exchange = data.items.find((item: { producer_instance_id: string; links: Record<string, string> }) =>
+      item.producer_instance_id === instance && item.links.content,
+    )?.links.exchange;
+    return Boolean(exchange);
+  }).toBe(true);
+
+  await page.goto(exchange!.replace(/^\/api\//, '/ui/'));
+  await expect(page.getByText('Synthetic content item 0', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Next page' }).click();
+  await expect(page.getByText('Synthetic content item 104', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Inspect item' }).last().click();
+  const selection = page.getByRole('region', { name: 'Selected content' });
+  await expect(selection.getByText('Synthetic content item 104', { exact: true })).toBeVisible();
+
+  await page.reload();
+  await expect(selection.getByText('Synthetic content item 104', { exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'First page' })).toBeVisible();
+  await page.goBack();
+  await expect(selection).toHaveCount(0);
+  await expect(page.getByText('Synthetic content item 104', { exact: true })).toBeVisible();
+  await page.goBack();
+  await expect(page.getByText('Synthetic content item 0', { exact: true })).toBeVisible();
+  await expect(page.getByText('Synthetic content item 104', { exact: true })).toHaveCount(0);
 });

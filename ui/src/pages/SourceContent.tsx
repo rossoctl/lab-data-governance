@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Alert, Button, Label, Spinner, Stack, StackItem, Title } from '@patternfly/react-core';
-import { sourceResponse, useSourceRead, type Links, type ReadError } from '../lib/sourceRead';
+import { sourceResponse, useSourcePage, useSourceRead, type Links, type ReadError } from '../lib/sourceRead';
 
 type Location = { json_pointer?: string; event_index?: number };
 type Value = {
@@ -45,7 +45,7 @@ type Content = {
     contributors_omitted?: number;
   };
 };
-export type ContentSelection = { url: string; title: string; kind: 'item' | 'value' };
+export type ContentSelection = { url: string; kind: 'item' | 'value' };
 type Select = (selection: ContentSelection) => void;
 
 const valueStyle = { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' } as const;
@@ -94,7 +94,7 @@ function ItemValues({ item, select }: { item: Item; select: Select }) {
             <div style={valueStyle}>{value.preview_json ?? formatValue(value.preview, value.kind)}</div>
           </details>}
           <Button variant="link" isInline onClick={() => select({
-            url: value.links.full_value, title: value.label, kind: 'value',
+            url: value.links.full_value, kind: 'value',
           })}>
             Open full {value.label}
           </Button>
@@ -127,7 +127,7 @@ function Items({ items, select, declarations = false }: { items: Item[]; select:
           </p>
           {!declarations && <ItemValues item={item} select={select} />}
           <Button variant="link" isInline onClick={() => select({
-            url: item.links.self, title: itemTitle(item), kind: 'item',
+            url: item.links.self, kind: 'item',
           })}>
             {declarations ? 'Inspect definition' : 'Inspect item'}
           </Button>
@@ -194,11 +194,12 @@ function SelectedContent({ selection, select, clear, restart }: {
   const query = selection.kind === 'item' ? item : value;
   const valueResult = selection.kind === 'value' ? value.data : undefined;
   const full = valueResult?.data;
+  const title = selection.kind === 'item' ? 'Captured item' : full?.label ?? 'Full value';
   return (
     <section aria-label="Selected content" className="pf-v5-u-border-block-start pf-v5-u-pt-md">
       <Stack hasGutter>
         <StackItem>
-          <Title headingLevel="h4" size="lg">{selection.title}</Title>
+          <Title headingLevel="h4" size="lg">{title}</Title>
           <Button variant="link" isInline onClick={clear}>Close selection</Button>
         </StackItem>
         {query.isPending && <StackItem><Spinner aria-label="Loading selection" /></StackItem>}
@@ -230,7 +231,7 @@ export function SourceContent({ url, selection, select }: {
   selection?: ContentSelection;
   select: (selection?: ContentSelection) => void;
 }) {
-  const [pageUrl, setPageUrl] = useState<string>();
+  const [pageUrl, setPageUrl] = useSourcePage(url, 'content_page');
   const query = useSourceRead<Content>(pageUrl ?? url, { stayVisible: true });
   const content = query.data?.data;
 

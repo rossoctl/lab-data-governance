@@ -10,7 +10,7 @@ import { EntitiesTable } from '../components/flow/EntitiesTable';
 import { InteractionsTable } from '../components/flow/InteractionsTable';
 import { computeInteractionDepths } from '../lib/flow';
 import { deriveGraph } from '../lib/graph';
-import { revalidateSource, sourceUiPath, useSourceRead, type Envelope, type Links, type ReadError } from '../lib/sourceRead';
+import { revalidateSource, sourceUiPath, useSourcePage, useSourceRead, type Envelope, type Links, type ReadError } from '../lib/sourceRead';
 import type { Entity, Interaction } from '../types';
 
 const EntityGraph = lazy(() => import('../components/ExecutionFlowGraph').then(module => ({ default: module.EntityGraph })));
@@ -72,7 +72,7 @@ async function readMatchingWindow(
       }
     } catch (error) {
       const readError = error as ReadError;
-      if (readError.status !== 409 || readError.code !== 'read_changed') throw error;
+      if (page !== first || readError.status !== 409 || readError.code !== 'read_changed') throw error;
       interactionUrl = readError.links?.current ?? first;
     }
   }
@@ -98,7 +98,7 @@ function EntityCatalogue({ url, selectedId, select }: {
   selectedId: string | null;
   select: (link?: string) => void;
 }) {
-  const [page, setPage] = useState<string>();
+  const [page, setPage] = useSourcePage(url, 'entities_page');
   const query = useSourceRead<Entity>(page ?? url);
   const view = query.data as NativeEnvelope<Entity> | undefined;
   if (query.isPending) return <Spinner aria-label="Loading entities" />;
@@ -134,7 +134,7 @@ export function SourceNativeViews({ interactionsUrl, entitiesUrl }: { interactio
   const initialTab = pathname.endsWith('/entities') ? 'entities' : 'interactions';
   const selectedTab = search.get('native_view');
   const tab = selectedTab && ['interactions', 'graph', 'diagram', 'entities'].includes(selectedTab) ? selectedTab : initialTab;
-  const [page, setPage] = useState<string>();
+  const [page, setPage] = useSourcePage(interactionsUrl, 'interactions_page');
   const client = useQueryClient();
   const queryKey = ['source-native-window', interactionsUrl, page ?? interactionsUrl];
   const query = useQuery<MatchingWindow | null, ReadError>({
@@ -166,6 +166,8 @@ export function SourceNativeViews({ interactionsUrl, entitiesUrl }: { interactio
     const params = new URLSearchParams(search);
     if (link) params.set('record', link);
     else params.delete('record');
+    params.delete('evidence_page');
+    params.delete('risk_history_page');
     setSearch(params);
   };
   const selectInteraction = (id: string | null) => select(id ? match?.interactions.source_facts[id]?.links.detail : undefined);
@@ -195,7 +197,11 @@ export function SourceNativeViews({ interactionsUrl, entitiesUrl }: { interactio
               {query.data === null || query.isError ? 'Retry graph' : 'Refresh graph'}
             </Button>
           </StackItem>
-          {query.isError && <StackItem><Alert isInline variant="warning" title={query.error.message} /></StackItem>}
+          {query.isError && <StackItem>
+            <Alert isInline variant="warning" title={query.error.message}>
+              {page && <Button variant="secondary" onClick={() => setPage(undefined)}>First page</Button>}
+            </Alert>
+          </StackItem>}
           {match ? (
             <>
               <StackItem>
@@ -215,7 +221,7 @@ export function SourceNativeViews({ interactionsUrl, entitiesUrl }: { interactio
                   ) : <p>No interactions observed.</p>)}
                 </Suspense>
               </StackItem>
-              <StackItem><Paging active={page} next={match.interactions.links.next} setPage={setPage} /></StackItem>
+              <StackItem><Paging active={query.isError ? undefined : page} next={query.isError ? undefined : match.interactions.links.next} setPage={setPage} /></StackItem>
             </>
           ) : !query.isError && <StackItem><Spinner aria-label="Loading matching graph" /></StackItem>}
         </>
@@ -259,7 +265,7 @@ function EvidenceLinks({ item }: { item: Evidence }) {
 }
 
 export function SourceNativeDetail({ url, onClose }: { url: string; onClose?: () => void }) {
-  const [page, setPage] = useState<string>();
+  const [page, setPage] = useSourcePage(url, 'evidence_page');
   const first = useSourceRead<Interaction | Entity>(url);
   const continuation = useSourceRead<Interaction | Entity>(page);
   const base = first.data as NativeEnvelope<Interaction | Entity> | undefined;

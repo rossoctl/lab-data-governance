@@ -1,3 +1,5 @@
+import { useCallback } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
 
 export type Links = Record<string, string>;
@@ -15,6 +17,26 @@ export function sourceUiPath(link: string, search = ''): string {
     query.set('source_value', link);
   }
   return `${path.slice(0, phase.index)}?${query.toString()}`;
+}
+
+export function useSourcePage(url: string, parameter: string) {
+  const [search, setSearch] = useSearchParams();
+  const candidate = search.get(parameter);
+  const prefix = url.split('?', 1)[0] + '?';
+  const page = candidate?.startsWith(prefix) ? candidate : undefined;
+  function setPage(next?: string) {
+    const parameters = new URLSearchParams(search);
+    if (next?.startsWith(prefix)) parameters.set(parameter, next);
+    else parameters.delete(parameter);
+    setSearch(parameters);
+  }
+  return [page, setPage] as const;
+}
+
+export function useSourcePageDisclosure(page?: string) {
+  return useCallback((element: HTMLDetailsElement | null) => {
+    if (element && page) element.open = true;
+  }, [page]);
 }
 
 export async function sourceResponse(reply: Response): Promise<Response> {
