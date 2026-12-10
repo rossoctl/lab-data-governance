@@ -206,13 +206,14 @@ def test_classification_extra_carries_the_model_runtime(pyproject: dict) -> None
 
 
 def test_torch_is_the_cpu_build_on_linux(pyproject: dict) -> None:
-    """The cluster has no GPU: torch comes from PyTorch's CPU-only index on Linux, so
-    the classification image carries no CUDA packages (nvidia-*, triton)."""
+    """The cluster has no GPU: torch comes from PyTorch's CPU-only index on Linux (and on
+    Windows, as main sets it), so the classification image carries no CUDA packages
+    (nvidia-*, triton)."""
     sources = pyproject["tool"]["uv"]["sources"]
     (torch,) = sources["torch"]
     index = {i["name"]: i for i in pyproject["tool"]["uv"]["index"]}[torch["index"]]
     assert index["url"] == "https://download.pytorch.org/whl/cpu" and index["explicit"] is True
-    assert torch["marker"] == "sys_platform == 'linux'"
+    assert torch["marker"] == "sys_platform == 'linux' or sys_platform == 'win32'"
 
 
 def test_sentry_is_pinned_to_a_commit_of_the_public_repo(pyproject: dict) -> None:
