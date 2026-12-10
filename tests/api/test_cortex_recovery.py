@@ -431,3 +431,38 @@ raise SystemExit(__main__.main())
                     assert _leg(api, links) == failed
             finally:
                 release.touch()
+
+
+def test_native_retry_rejects_reused_source_publication_with_the_same_payload(api_server, configured_db):
+    import psycopg
+
+    class Broken:
+        def detect(self, text):
+            raise RuntimeError("synthetic inference failure")
+
+    with (
+        httpx.Client(base_url=f"http://127.0.0.1:{api_server.port}", timeout=2) as api,
+        _processor(configured_db) as process,
+    ):
+        body = b'{"input":"identical fixture bytes"}'
+        links = _publish(api, process, "request-1", body)
+        classification.drain(0, detector=Broken())
+        first = _classification_read(api, links)
+        failure = first["legs"]["request"]
+
+        # Simulate expiry after which external IDs may be reused, keeping the
+        # content-addressed native payload and its failure.
+        with psycopg.connect(configured_db) as conn:
+            conn.execute("DELETE FROM capture_publications WHERE interaction_id = %s", (first["interaction_id"],))
+            conn.execute("DELETE FROM capture_inputs WHERE capture_id = %s", (failure["capture_id"],))
+
+        links = _publish(api, process, "request-1", body)
+        second = _classification_read(api, links)
+        current = second["legs"]["request"]
+        assert second["interaction_id"] == first["interaction_id"]
+        assert second["publication_revision"] == first["publication_revision"]
+        assert current["payload_hash"] == failure["payload_hash"]
+        assert current["failure"] == failure["failure"]
+        assert second["publication_token"] != first["publication_token"]
+        assert api.post(current["links"]["reprocess"], json=_retry_input(first, failure)).status_code == 409
+        assert api.post(current["links"]["reprocess"], json=_retry_input(second, current)).status_code == 202

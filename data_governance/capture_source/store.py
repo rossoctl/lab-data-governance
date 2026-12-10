@@ -88,7 +88,8 @@ _ANALYSIS_STATUS = """
 """
 _INTERPRETATION_COLUMNS = f"""
     context.session_key, context.thread_key, context.exchange_key,
-    CASE WHEN work.completed_at IS NOT NULL OR work.capture_id IS NULL THEN interpretation.status END,
+    CASE WHEN interpretation.status = 'failed' AND work.completed_at IS NULL AND work.capture_id IS NOT NULL
+         THEN NULL ELSE interpretation.status END,
     interpretation.projection, {_ANALYSIS_STATUS},
     {_SOURCE_INTERACTION_ID}, native_leg.leg_type IS NOT NULL,
     CASE WHEN NOT capture.raw_available THEN 'unavailable'
