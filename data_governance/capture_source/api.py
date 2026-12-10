@@ -23,6 +23,8 @@ from starlette.routing import Route
 
 from data_governance import db
 
+from data_governance.processors.classification import attempts
+
 from . import content_view, native_analysis, native_detail, navigation, observations, protocol, store
 from .location import Location
 from .protocol import CaptureError
@@ -391,7 +393,10 @@ def _diagnostic_entry(
         "source_id": capture.source_id,
         "state": state,
         "reason": reason,
-        "interpretation": capture.interpretation or {"status": "pending"},
+        "interpretation": capture.interpretation or {
+            "status": "pending" if capture.raw_available else "unavailable",
+        },
+        "processing": capture.processing,
         "affected_leg": capture.phase,
         "producer_instance_id": capture.instance_id,
         "reported_exchange_id": capture.exchange_id,
@@ -424,6 +429,8 @@ def _diagnostic_entry(
             links["content"] = links["phase"] + "/content"
     if capture.raw_available:
         links["raw"] = f"{url}/raw?prefix_token={prefix_token}"
+    if capture.processing["state"] == "failed":
+        links["reprocess"] = f"{url}/reprocess"
     if capture.native_interaction_id:
         links["interaction"] = native_detail.interaction_link(capture.source_id, capture.native_interaction_id)
     data["native_leg"] = capture.native_leg
@@ -474,6 +481,17 @@ async def _diagnostic(request: Request) -> Response:
     links = data.pop("links")
     scope = {"source_id": source_id, "diagnostic_id": diagnostic_id.hex, "view": "diagnostics"}
     return _history_reply(request, scope, links, data, navigation.capture_history(capture, observed_at))
+
+
+@_capture_endpoint
+async def _capture_reprocess(request: Request) -> Response:
+    source, capture_id = _source_id(request), _diagnostic_id(request)
+    payload = await _read_envelope(request, 1024)
+    revision = payload.get("input_revision")
+    if set(payload) != {"attempt_id", "input_revision"} or type(revision) is not int or revision <= 0:
+        raise CaptureError("invalid_reprocess_input")
+    await asyncio.to_thread(store.reprocess, source, capture_id, revision, _reprocess_id(payload))
+    return _ReadJSON({"status": "queued"}, status_code=202)
 
 
 def _diagnostic_raw(request: Request) -> Response:
@@ -1042,6 +1060,37 @@ async def _native_analysis(request: Request) -> Response:
     return _metadata_reply(request, payload, _token(scope, data, links))
 
 
+def _reprocess_id(payload: dict) -> UUID:
+    value = payload.get("attempt_id")
+    if not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{32}", value):
+        raise CaptureError("invalid_attempt_id")
+    return UUID(hex=value)
+
+
+@_capture_endpoint
+async def _native_reprocess(request: Request) -> Response:
+    source = _source_id(request)
+    interaction_id, phase = (request.path_params[key] for key in ("interaction_id", "phase"))
+    if not re.fullmatch(r"[0-9a-f]{32}", interaction_id) or phase not in {"request", "response"}:
+        raise CaptureError("not_found", 404)
+    payload = await _read_envelope(request, 1024)
+    revision, token = payload.get("publication_revision"), payload.get("publication_token")
+    if (
+        set(payload) != {"attempt_id", "publication_revision", "publication_token"}
+        or type(revision) is not int or revision <= 0
+        or not isinstance(token, str) or not re.fullmatch(r"[0-9a-f]{64}", token)
+    ):
+        raise CaptureError("invalid_reprocess_input")
+    attempt = await asyncio.to_thread(
+        attempts.reprocess, source, interaction_id, phase, revision, token, _reprocess_id(payload),
+    )
+    if attempt is None:
+        raise CaptureError("not_found", 404)
+    if not attempt:
+        raise CaptureError("reprocess_input_changed", 409)
+    return _ReadJSON({"status": "queued", "attempt_id": attempt.hex}, status_code=202)
+
+
 @_capture_endpoint
 async def _native_entity_analysis(request: Request) -> Response:
     source_id = _source_id(request)
@@ -1077,6 +1126,7 @@ def routes() -> list[Route]:
         Route(_SOURCE, _catalogue_endpoint("sources", detail=True), methods=["GET"]),
         Route(_SOURCE + "/interactions", _native_list_endpoint("interactions"), methods=["GET"]),
         Route(_SOURCE + "/entities", _native_list_endpoint("entities"), methods=["GET"]),
+        Route(_SOURCE + "/interactions/{interaction_id}/analysis/classification/{phase}/reprocess", _native_reprocess, methods=["POST"]),
         Route(_SOURCE + "/interactions/{interaction_id}/analysis/{analysis_kind}/history", _native_analysis, methods=["GET"]),
         Route(_SOURCE + "/interactions/{interaction_id}/analysis/{analysis_kind}", _native_analysis, methods=["GET"]),
         Route(_SOURCE + "/interactions/{interaction_id}", _native_detail_endpoint("interaction"), methods=["GET"]),
@@ -1097,6 +1147,7 @@ def routes() -> list[Route]:
         Route(_LEG + "/values/{value_id}/download", _content_endpoint("download"), methods=["GET"]),
         Route(_LEG + "/raw", _exchange_raw, methods=["GET"]),
         Route(_SOURCE + "/diagnostics", _diagnostics, methods=["GET"]),
+        Route(_SOURCE + "/diagnostics/{diagnostic_id}/reprocess", _capture_reprocess, methods=["POST"]),
         Route(_SOURCE + "/diagnostics/{diagnostic_id}", _diagnostic, methods=["GET"]),
         Route(_SOURCE + "/diagnostics/{diagnostic_id}/raw", _raw, methods=["GET"]),
     ]

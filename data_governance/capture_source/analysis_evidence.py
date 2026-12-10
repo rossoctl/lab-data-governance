@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+from dataclasses import asdict
+
 from data_governance import db
+from data_governance.processors.classification.attempts import failure_for
 
 
 def reported_facts(evidence: dict, caller: dict | None) -> dict:
@@ -38,9 +41,15 @@ def read_input(tx: db.Transaction, interaction_id: str, payload_hashes: dict) ->
     if row is None:
         return None
     source_id, revision, evidence, caller = row
+    failures = {}
+    for phase, payload_hash in payload_hashes.items():
+        failure = failure_for(tx, payload_hash) if payload_hash else None
+        if failure:
+            failures[phase] = asdict(failure)
     return {
         "source_id": source_id,
         "publication_revision": revision,
         "payload_hashes": payload_hashes,
         "facts": reported_facts(evidence, caller),
+        **({"classification_failures": failures} if failures else {}),
     }

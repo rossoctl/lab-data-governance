@@ -61,7 +61,7 @@ from data_governance.processors.leg_ready import metrics as leg_ready_metrics
 from data_governance.risk.engine import labels, utils
 from data_governance.risk.engine.evidence import gather_evidence
 from data_governance.risk.engine.opa import OpaClient, OpaError
-from data_governance.risk.rules.rego import FALLBACK_RULE_ID
+from data_governance.risk.rules.rego import CLASSIFICATION_FAILURE_RULE_ID, FALLBACK_RULE_ID
 
 __all__ = ["RecordWrite", "compute_interaction_risk", "prepare_early_block", "prepare_interaction_risk"]
 
@@ -397,7 +397,7 @@ def _record_params(
     if capture_input is not None:
         classification_summary["capture_input"] = capture_input
     confidence = utils.quantize_confidence(decision.confidence)
-    fired_rule_ids = [r for r in decision.triggered_rules if r != FALLBACK_RULE_ID]
+    fired_rule_ids = [r for r in decision.triggered_rules if r not in {FALLBACK_RULE_ID, CLASSIFICATION_FAILURE_RULE_ID}]
     policy_event_count = 1 if fired_rule_ids else 0
     normalized = {
         "trace_id": trace_id,

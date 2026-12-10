@@ -235,51 +235,27 @@ def test_reprocessing_a_payload_writes_no_duplicate_row(configured_db: str) -> N
     assert n == 1, "re-processing a payload must not duplicate its classification row"
 
 
-def test_crash_mid_payload_re_processes_from_same_cursor_without_duplicate(
-    configured_db: str, monkeypatch
+def test_confirmed_failure_advances_cursor_without_fabricating_classification(
+    configured_db: str, monkeypatch,
 ) -> None:
-    """ADR-0007 atomicity + ADR-0024 idempotency, the headline acceptance case.
-
-    The classification write and the cursor advance commit in ONE transaction. A
-    crash mid-payload rolls back BOTH — the cursor does not advance past the
-    crashing payload, and its (partial) write rolls back with it. On restart the
-    payload is re-processed from the same cursor and lands exactly one row.
-    """
     good = _insert_payload(configured_db, content_hash="ok")
-    _insert_payload(configured_db, content_hash="boom")
-
-    # Make classifying "boom" raise, simulating a crash after "ok" committed.
+    failed = _insert_payload(configured_db, content_hash="boom")
     real_classify = driver.verdict.classify
 
-    def _boom(content_hash, content, **kwargs):  # noqa: ANN001 — test stub
+    def _fail(content_hash, content, **kwargs):
         if content_hash == "boom":
-            raise RuntimeError("crash mid-payload")
+            raise RuntimeError("inference failed")
         return real_classify(content_hash, content, **kwargs)
 
-    monkeypatch.setattr(driver.verdict, "classify", _boom)
+    monkeypatch.setattr(driver.verdict, "classify", _fail)
+    assert driver.drain(0) == failed
+    assert _cursor(configured_db) == failed > good
+    assert _classification(configured_db, "ok") is not None
+    assert _classification(configured_db, "boom") is None
 
-    with pytest.raises(RuntimeError, match="crash mid-payload"):
-        driver.drain(0)
-
-    # "ok" committed (row + cursor advance); "boom" rolled back entirely — no
-    # row, and the cursor did not advance past "ok".
-    assert _cursor(configured_db) == good
-    assert _classification(configured_db, "boom") is None, (
-        "the crashing payload's write must roll back with the cursor"
-    )
-
-    # Recovery: the model is fixed and the processor restarts, re-draining from
-    # the durable cursor. "boom" is now classified, exactly one row, no dup of
-    # the already-committed "ok".
     monkeypatch.setattr(driver.verdict, "classify", real_classify)
-    driver.drain(_cursor(configured_db))
-
-    assert _classification(configured_db, "boom") is not None
-    with psycopg.connect(configured_db) as conn:
-        (n,) = conn.execute(
-            "SELECT count(*) FROM payload_classifications"
-        ).fetchone()
-    assert n == 2, "recovery must classify boom without duplicating ok"
+    assert driver.drain(_cursor(configured_db)) == failed
+    assert _classification(configured_db, "boom") is None
 
 
 # --- detector injection (issue #79) ------------------------------------------
