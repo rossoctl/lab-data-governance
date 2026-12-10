@@ -81,3 +81,58 @@ def test_source_detail_embeds_evidence_and_pages_original_messages(api_server, c
         assert api.get(response["links"]["leg"]).status_code == 200
         assert not second_evidence["page"]["has_more"]
         assert "evidence_next" not in second["links"]
+
+
+def test_source_only_publication_invalidates_old_native_reads(api_server, configured_db):
+    with httpx.Client(base_url=f"http://127.0.0.1:{api_server.port}") as api, _processor(configured_db) as process:
+        _publish(api, process, "request-1", "asked")
+        interactions_url = _SOURCE + "/interactions"
+        before = api.get(interactions_url)
+        window = before.json()
+        oversized = _response(b"x" * 262_145, exchange_id="request-1")
+        assert api.post(_COLLECTION, json=oversized).status_code == 201
+        unchanged = api.get(interactions_url, headers={"If-None-Match": before.headers["etag"]})
+        assert unchanged.status_code == 304
+        assert api.post(f"{_COLLECTION}/response-1/ready", json={}).status_code == 200
+        _content_link(api, process, "response-1")
+        after = api.get(interactions_url).json()
+        assert after["items"] == window["items"]
+        assert after["change_token"] != window["change_token"]
+        assert api.get(window["links"]["entities"]).status_code == 409
+
+
+def test_interaction_window_fits_the_complete_encoded_entity_reply(api_server, configured_db):
+    from data_governance import db
+
+    with httpx.Client(base_url=f"http://127.0.0.1:{api_server.port}") as api, _processor(configured_db) as process:
+        _publish(api, process, "first", "first-model")
+        _publish(api, process, "second", "second-model")
+        # Stage large canonical rows at the persistence boundary. The accepted
+        # fixture bodies remain small, and multibyte names expand on the wire.
+        with db.transaction() as tx:
+            tx.execute("UPDATE entities SET display_name = repeat('😀', 180000) WHERE kind = 'llm'")
+
+        interactions_url = _SOURCE + "/interactions"
+        first_reply = api.get(interactions_url)
+        first_reply.raise_for_status()
+        first = first_reply.json()
+        assert first["page"]["returned"] == 1
+        assert first["page"]["has_more"]
+        second = api.get(first["links"]["next"]).json()
+        assert second["page"]["returned"] == 1
+        assert not second["page"]["has_more"]
+        for window in (first, second):
+            result = api.get(window["links"]["entities"])
+            result.raise_for_status()
+            assert len(result.content) <= 4 << 20
+            interaction, = window["items"]
+            assert {entity["id"] for entity in result.json()["items"]} == {
+                interaction["caller_entity_id"], interaction["callee_entity_id"],
+            }
+
+        with db.transaction() as tx:
+            tx.execute("UPDATE entities SET display_name = repeat('😀', 365000) WHERE kind = 'llm'")
+        too_large = api.get(interactions_url)
+        assert too_large.status_code == 422
+        assert too_large.json()["error"]["code"] == "view_too_large"
+        assert too_large.json()["links"]["detail"].startswith(interactions_url + "/")
