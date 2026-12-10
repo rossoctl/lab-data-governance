@@ -7,7 +7,6 @@ import time
 
 import httpx
 
-from data_governance import db
 from data_governance.processors.classification import driver as classification
 from data_governance.processors.classification.detector import NullDetector
 from tests.api.test_cortex_capture import _COLLECTION, _SOURCE, _diagnostics, _response
@@ -246,7 +245,14 @@ def test_compatible_history_and_output_only_repeat_share_unresolved_interaction(
         assert reported["legs"][1]["payload_hash"] == initial["legs"][0]["payload_hash"]
 
 
-def test_removed_origin_content_cannot_make_retained_collision_unique(api_server, configured_db):
+def test_cleanup_keeps_conflicts_aliases_and_native_payloads(api_server, configured_db, monkeypatch):
+    from uuid import UUID
+
+    from data_governance.capture_source import retention
+    from tests.api.test_cortex_retention import _drain_analysis
+
+    monkeypatch.setenv("DG_CAPTURE_RESPONSE_WINDOW_SECONDS", "0")
+    monkeypatch.setenv("RISK_INHERITED_LABELS", "on")
     with (
         httpx.Client(base_url=f"http://127.0.0.1:{api_server.port}") as api,
         _processor(configured_db) as process,
@@ -259,31 +265,42 @@ def test_removed_origin_content_cannot_make_retained_collision_unique(api_server
         _, initial, _ = _source_tool(api, report["id"])
         expected = initial["resolution"]["candidate_interaction_ids"]
         assert len(expected) == 2
+        old_value = next(item["links"]["value"] for item in initial["evidence"]["items"]
+                         if item["evidence_kind"] == "reported")
+        _drain_analysis()
+        for phase_id in ("first-response", "history-request"):
+            capture_id = UUID(_diagnostics(api)[phase_id]["id"])
+            assert retention.clean("cortex", capture_id)["captures"] >= 1
 
-        # Stage the same Raw removal and durable work that the retention
-        # lifecycle will request. All association assertions use public reads.
-        capture_id = _diagnostics(api)["first-response"]["id"]
-        with db.transaction() as tx:
-            tx.execute("DELETE FROM capture_chunks WHERE capture_id = %s", (capture_id,))
-            tx.execute("UPDATE capture_inputs SET raw_available = false WHERE capture_id = %s", (capture_id,))
-            tx.execute("UPDATE capture_work SET completed_at = NULL WHERE capture_id = %s", (capture_id,))
-        deadline = time.monotonic() + 8
-        while time.monotonic() < deadline and process.poll() is None:
-            current, tombstone, _ = _source_tool(api, first["id"])
-            if current is None:
-                break
-            time.sleep(0.05)
-        else:
-            raise AssertionError("Raw removal did not republish the tool proposal")
-        lost, = tombstone["evidence"]["items"]
-        assert lost["raw_availability"] == "removed"
-        assert "raw" not in lost["links"]
+        unchanged, _, _ = _source_tool(api, first["id"])
+        assert unchanged["legs"] == first["legs"]
+        removed_value = api.get(old_value)
+        assert removed_value.status_code == 410
+        assert removed_value.json()["error"]["code"] == "content_removed"
+
+        # Reconsider this exact reference family after a new report arrives.
+        qualifier = {"type": "item_reference", "id": "one"}
+        qualified = _capture(api, process, "qualified", [qualifier, _output("kept")], thread="later")
+        selected = api.get(qualified).json()
+        (related,) = [
+            item for item in selected["source_facts"][selected["data"]["id"]]["evidence"]["items"]
+            if item["evidence_kind"] == "related_report"
+        ]
+        linked = api.get(related["links"]["reference"]).json()
+        (qualifier_facts,) = linked["source_facts"].values()
+        assert qualifier_facts["resolution"]["status"] == "unavailable"
+        assert qualifier_facts["resolution"]["canonical_interaction_id"] != first["id"]
         unresolved, facts, _ = _source_tool(api, report["id"])
         assert unresolved["id"] == report["id"]
+        assert unresolved["legs"] == report["legs"]
         assert facts["resolution"]["status"] == "ambiguous"
         assert facts["resolution"]["candidate_interaction_ids"] == expected
-        surviving, = [row for row in _native_tools(api) if row["summary"] == "Tool proposal"]
-        assert [leg["leg_type"] for leg in surviving["legs"]] == ["request"]
+        reported, = [item for item in facts["evidence"]["items"] if item["evidence_kind"] == "reported"]
+        assert reported["raw_availability"] == "removed"
+        assert reported["variant_hashes"]
+        assert api.get(reported["links"]["reference"]).status_code == 200
+        current, _, _ = _source_tool(api, first["id"])
+        assert current["legs"] == first["legs"]
 
 
 def test_late_request_context_withdraws_instance_match_and_preserves_alias(api_server, configured_db):

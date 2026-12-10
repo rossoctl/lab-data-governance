@@ -51,6 +51,7 @@ class Snapshot:
     phases: tuple[Phase, ...]
     head: tuple[str, int] | None
     retracted: bool
+    retained_declarations: tuple[dict, ...] = field(default=(), compare=False)
 
     @property
     def interaction_id(self) -> str:
@@ -111,7 +112,17 @@ def snapshot(tx: db.Transaction, exchange: tuple[str, str, str], *, with_content
             FROM capture_publications WHERE kind = 'llm' AND {_EXCHANGE_FILTER}""",
         exchange,
     )
-    return Snapshot(exchange, tuple(Phase(*row) for row in rows), head[:2] if head else None, bool(head and head[2]))
+    phases = tuple(Phase(*row) for row in rows)
+    declarations = ()
+    if with_content and any(phase.phase == "request" and not phase.raw_available for phase in phases):
+        declarations = tuple(evidence for (evidence,) in tx.fetch_all(
+            """
+            SELECT evidence FROM capture_tool_declarations
+            WHERE publication_id = %s AND entity_id IS NOT NULL ORDER BY ordinal
+            """,
+            (native_id("llm-interaction", *exchange),),
+        ))
+    return Snapshot(exchange, phases, head[:2] if head else None, bool(head and head[2]), declarations)
 
 
 def fence(tx: db.Transaction, prepared: Snapshot, trace_id: str) -> bool:
@@ -240,7 +251,7 @@ def _phase_evidence(phase: Phase, view: dict | None, reason: str | None, omissio
         "projection_reason": reason,
         "native_json_omissions": omissions,
         "interpretation": {
-            key: view[key] for key in ("status", "schema_version", "parser_version", "mapping_version", "coverage")
+            key: view[key] for key in ("status", "schema_version", "parser_version", "mapping_version", "coverage") if key in view
         } if view else None,
         "http": {
             field: {"value": metadata[field], "source": _reported_source(phase, "/" + field)}
@@ -250,7 +261,7 @@ def _phase_evidence(phase: Phase, view: dict | None, reason: str | None, omissio
         "supplied_timestamps": view["provider"].get("timestamps", []) if view else [],
         "provider_status": (
             {"value": view["provider"]["status"], "source": view["provider"]["sources"].get("status")}
-            if view and view["provider"]["status"] != "unknown" else None
+            if view and view["provider"].get("status", "unknown") != "unknown" else None
         ),
     }
 
@@ -446,6 +457,11 @@ def prepare(prepared: Snapshot, capture_id: UUID, result: dict) -> Projection:
     declarations = ()
     if request_view and phases["request"].raw_available and phases["request"].work_ending:
         declarations = _declarations(source, caller, request_view, location.leg(source, "request") if location else None)
+    elif prepared.retained_declarations:
+        declarations = tuple(
+            ToolDeclaration(_tool_participant(source, evidence.get("namespace") or "", evidence["name"]), evidence)
+            for evidence in prepared.retained_declarations
+        )
     proposals = ()
     response = phases.get("response")
     if response and views["response"] and response.raw_available and response.work_ending:
@@ -606,39 +622,25 @@ def retract_native(tx: db.Transaction, interaction_id: str) -> bool:
 def _publish_proposals(tx: db.Transaction, prepared: Snapshot, projection: Projection) -> None:
     owner = prepared.interaction_id
     retained = [proposal.id for proposal in projection.proposals]
-    keep_history = any(phase.phase == "response" and not phase.raw_available for phase in prepared.phases)
+    if any(phase.phase == "response" and not phase.raw_available for phase in prepared.phases):
+        return
     retracted = tx.fetch_all(
         """
-        SELECT interaction_id, evidence -> 'proposal' ->> 'call_id' FROM capture_publications
+        SELECT interaction_id FROM capture_publications
         WHERE owner_interaction_id = %s AND kind = 'tool' AND NOT (evidence ? 'withdrawn')
           AND evidence ->> 'provenance' = 'proposed' AND NOT (interaction_id = ANY(%s::text[]))
         """,
         (owner, retained),
     )
-    for interaction_id, call_id in retracted:
-        if keep_history:
-            tx.execute(
-                """
-                UPDATE capture_publications SET revision = revision + 1, trace_id = %s,
-                    evidence = jsonb_set(
-                        jsonb_set(evidence, '{proposal,raw_availability}', '"removed"') - 'lookup_key',
-                        '{lookup_key}', %s
-                    )
-                WHERE interaction_id = %s
-                  AND (evidence -> 'proposal' ->> 'raw_availability' <> 'removed' OR trace_id <> %s)
-                """,
-                (projection.trace_id, Jsonb(tool_reports.lookup_key(projection.trace_id, call_id) if call_id else None),
-                 interaction_id, projection.trace_id),
-            )
-        else:
-            tx.execute(
-                """
-                UPDATE capture_publications SET revision = revision + 1,
-                    evidence = evidence || '{"withdrawn":true}'
-                WHERE interaction_id = %s
-                """,
-                (interaction_id,),
-            )
+    for (interaction_id,) in retracted:
+        tx.execute(
+            """
+            UPDATE capture_publications SET revision = revision + 1,
+                evidence = evidence || '{"withdrawn":true}'
+            WHERE interaction_id = %s
+            """,
+            (interaction_id,),
+        )
         retract_native(tx, interaction_id)
     for proposal in projection.proposals:
         call_id = proposal.evidence["call_id"]
@@ -667,12 +669,37 @@ def _publish_proposals(tx: db.Transaction, prepared: Snapshot, projection: Proje
 def publish(tx: db.Transaction, prepared: Snapshot, projection: Projection) -> None:
     interaction_id = prepared.interaction_id
     source = prepared.exchange[0]
-    write_publication(tx, prepared.exchange, interaction_id, projection.trace_id, projection.evidence)
-    _publish_declarations(tx, source, interaction_id, projection)
-    if projection.payloads:
+    evidence = projection.evidence
+    removed = [phase.phase for phase in prepared.phases if not phase.raw_available]
+    retained_legs = []
+    if removed:
+        old = tx.fetch_one("SELECT evidence FROM capture_publications WHERE interaction_id = %s", (interaction_id,))
+        if old:
+            previous = old[0]
+            for phase in removed:
+                facts = evidence["phases"][phase]
+                if prior := previous.get("phases", {}).get(phase):
+                    evidence["phases"][phase] = prior | {
+                        "raw_availability": "removed",
+                        "cancellation_observed_at": facts["cancellation_observed_at"],
+                    }
+            evidence["has_tool_activity"] |= previous.get("has_tool_activity", False)
+        retained_legs = tx.fetch_all(
+            """
+            SELECT leg_type FROM interaction_legs
+            WHERE interaction_id = %s AND leg_type::text = ANY(%s)
+            """,
+            (interaction_id, removed),
+        )
+    write_publication(tx, prepared.exchange, interaction_id, projection.trace_id, evidence)
+    if "request" not in removed:
+        _publish_declarations(tx, source, interaction_id, projection)
+    if projection.payloads or retained_legs:
         write_interaction(tx, source, interaction_id, projection.trace_id, projection.caller, projection.target,
                           "LLM exchange")
         for phase in ("request", "response"):
+            if phase in removed:
+                continue
             payload = projection.payloads.get(phase)
             if payload is None:
                 tx.execute(

@@ -24,6 +24,8 @@ _CREDENTIAL_PARTS = {
     "sig", "signature", "token",
 }
 _UNSAFE_HEADER_NAMES = {"referer", "location", "content-location", "link"}
+MAX_DECISION_WAIT_SECONDS = 30
+
 _DEFAULTS = {"status_code": 0, "content_type": "", "model": "", "decision_timeout_ms": 300000}
 _REQUIRED = {"id", "exchange_id", "phase", "state", "method", "url", "headers"}
 

@@ -30,7 +30,7 @@ def _claim(lock: db.SessionLock, owner: UUID) -> tuple[store.CaptureInput, str, 
             SELECT i.source_id, i.capture_id, w.ending
             FROM capture_work AS w JOIN capture_inputs AS i USING (capture_id)
             WHERE w.attempt_owner IS NULL AND w.completed_at IS NULL
-              AND w.input_revision = i.input_revision
+              AND w.input_revision = i.input_revision AND i.raw_available
             ORDER BY w.queued_at, w.capture_id
             LIMIT 1 FOR UPDATE OF w SKIP LOCKED
             """
@@ -66,7 +66,7 @@ def _complete(
             tx.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
             prepared = publication.snapshot(tx, exchange, with_content=True)
         phase = next((phase for phase in prepared.phases if phase.capture_id == capture.capture_id), None)
-        if phase is None or (phase.input_revision, phase.raw_available, phase.work_ending) != (
+        if phase is None or not phase.raw_available or (phase.input_revision, phase.raw_available, phase.work_ending) != (
             capture.input_revision, capture.raw_available, ending,
         ):
             with lock.transaction() as tx:

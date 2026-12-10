@@ -258,3 +258,40 @@ def test_coordination_acknowledgment_is_independent_of_the_recipient_message(api
         assert outer["data"]["parent_interaction_id"] is None
         assert [leg["leg_type"] for leg in outer["data"]["legs"]] == ["request"]
         assert [leg["leg_type"] for leg in inner["data"]["legs"]] == ["request"]
+
+
+def test_new_agent_message_cannot_match_by_a_removed_body(api_server, configured_db, monkeypatch):
+    from uuid import UUID
+
+    from data_governance.capture_source import retention
+    from tests.api.test_cortex_retention import _diagnostic, _drain_analysis, _operator
+
+    monkeypatch.setenv("DG_CAPTURE_RESPONSE_WINDOW_SECONDS", "0")
+    monkeypatch.setenv("RISK_INHERITED_LABELS", "on")
+    with (
+        httpx.Client(base_url=f"http://127.0.0.1:{api_server.port}") as api,
+        _processor(configured_db) as process,
+    ):
+        _capture(api, process, "reviewer", {"input": "identity"}, thread="r", name="reviewer")
+        first = _capture(api, process, "mail", {"input": [_MESSAGE]}, thread="w", name="writer")
+        first_routes = _routes(api, first)
+        first_ids = {route["data"]["id"] for route in first_routes}
+        sibling = _capture(api, process, "mail-copy", {"input": [_MESSAGE]}, thread="w", name="writer")
+        assert {route["data"]["id"] for route in _routes(api, sibling)} == first_ids
+        _drain_analysis()
+        capture = _diagnostic(api, "mail-copy")
+        assert retention.clean("cortex", UUID(capture["id"]))["captures"] == 1
+
+        repeated = _capture(api, process, "repeated", {"input": [_MESSAGE]}, thread="w", name="writer")
+        repeated_ids = {route["data"]["id"] for route in _routes(api, repeated)}
+        assert len(repeated_ids) == 2
+        assert repeated_ids.isdisjoint(first_ids)
+        original = _diagnostic(api, "mail")
+        assert _operator(configured_db, "retract", "cortex", original["id"])["status"] == "withdrawn"
+        for route in first_routes:
+            current = api.get(route["links"]["self"]).json()
+            assert current["data"]["legs"] == route["data"]["legs"]
+            facts = _facts(current)
+            assert facts["links"]["exchange_interaction"] == sibling["links"]["self"]
+            (occurrence,) = facts["evidence"]["items"]
+            assert occurrence["raw_availability"] == "removed"

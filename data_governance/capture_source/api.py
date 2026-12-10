@@ -135,7 +135,7 @@ async def _decision(request: Request) -> Response:
         seconds = int(request.query_params.get("wait_seconds", "0"))
     except ValueError:
         raise CaptureError("invalid_wait_seconds") from None
-    if not 0 <= seconds <= 30:
+    if not 0 <= seconds <= protocol.MAX_DECISION_WAIT_SECONDS:
         raise CaptureError("invalid_wait_seconds")
     deadline = time.monotonic() + seconds
     while True:

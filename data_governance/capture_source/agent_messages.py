@@ -234,6 +234,24 @@ def publish(tx: db.Transaction, prepared: Snapshot, projection: Projection) -> N
     refresh(tx, prepared.exchange[0], traces, previous)
 
 
+def _replace_withdrawn_owner(tx: db.Transaction, route: str, survivor: Report) -> None:
+    interactions = [native_id("agent-message-interaction", route, stage) for stage in ("outer", "inner")]
+    _, instance, exchange = survivor.exchange
+    replaced = tx.fetch_all(
+        """
+        UPDATE capture_publications p
+        SET owner_interaction_id = %s, instance_id = %s, exchange_id = %s, revision = p.revision + 1
+        FROM capture_publications owner
+        WHERE p.interaction_id = ANY(%s)
+          AND owner.interaction_id = p.owner_interaction_id AND owner.evidence ? 'retracted'
+        RETURNING p.trace_id, p.interaction_id
+        """,
+        (survivor.owner, instance, exchange, interactions),
+    )
+    for trace, interaction in replaced:
+        publication.refresh_analysis(tx, trace, interaction)
+
+
 def refresh(tx: db.Transaction, source: str, traces: set[str], previous: set[str]) -> list[str]:
     rows = tx.fetch_all(
         """
@@ -252,14 +270,28 @@ def refresh(tx: db.Transaction, source: str, traces: set[str], previous: set[str
         """,
         (source, sorted(traces)),
     )) if rows else AgentIndex([])
+    reports = [
+        Report(occurrence, trace, route, owner, (source, instance, exchange), evidence, content, digest)
+        for occurrence, trace, route, owner, source, instance, exchange, evidence, content, digest in rows
+    ]
+    # Keep published routes whose retained occurrences no longer have bodies.
+    # Their hashes and IDs cannot establish equality with a newly seen report.
+    protected = {}
+    for report in reports:
+        if report.previous_route and report.evidence["raw_availability"] == "removed":
+            protected.setdefault(report.previous_route, report)
+    for route, survivor in protected.items():
+        _replace_withdrawn_owner(tx, route, survivor)
+
     groups = defaultdict(list)
-    for occurrence_id, trace, route, owner, source, instance, exchange, evidence, content, digest in rows:
-        report = Report(occurrence_id, trace, route, owner, (source, instance, exchange), evidence, content, digest)
+    for report in reports:
+        if report.previous_route is not None:
+            previous.add(report.previous_route)
+        if report.previous_route in protected or report.evidence["raw_availability"] == "removed":
+            continue
         author, author_thread = agents.resolve(report, "author")
         recipient, recipient_thread = agents.resolve(report, "recipient")
         groups[_correlation(report, author_thread, recipient_thread)].append((report, author, recipient))
-        if route is not None:
-            previous.add(route)
 
     states = {
         interaction: tuple(state)
@@ -277,7 +309,7 @@ def refresh(tx: db.Transaction, source: str, traces: set[str], previous: set[str
             (source, sorted(traces)),
         )
     } if groups else {}
-    used = set()
+    used = set(protected)
     for batch in groups.values():
         # Preserve an existing ID even when an earlier capture becomes eligible
         # later. On a split the oldest occurrence keeps the prior ID.

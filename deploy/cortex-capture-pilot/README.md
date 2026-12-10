@@ -183,3 +183,34 @@ exchanges and previously failed phases whose bodies are kept. The capture
 worker republishes each exchange as work completes, then the downstream
 processors refresh analysis. Check current interactions and analysis through
 the Source detail links.
+
+## Remove retained capture content
+
+Use the capture worker's database and response-window configuration. Set
+`RISK_INHERITED_LABELS` to the mode used by the risk worker, so cleanup checks
+the same correction work. Copy the exact phase UUID from Cortex Source
+diagnostics.
+
+```sh
+python -m data_governance.processors.capture cleanup cortex <capture-uuid>
+python -m data_governance.processors.capture cleanup cortex <capture-uuid> --metadata
+```
+
+The first command removes the selected phase's original bytes and parsed
+values. Retained capture metadata and replay decisions remain readable.
+Existing Raw, item and value links return HTTP 410 `content_removed`.
+Previously published native payloads retain their own availability. The
+command reports a count of zero if the selected phase's bodies were already
+removed.
+
+The `--metadata` command releases both phases of the selected exchange when
+the control windows have ended and no native publication, analysis history,
+or retained reference depends on them. It removes the diagnostics and
+replay bindings. New submissions can then reuse those external IDs with new
+capture UUIDs. A Raw prefix token from the prior capture cannot read their
+bytes.
+
+Both commands refuse when the exchange is open, its response is still
+expected, or related processing has outstanding work. Refusals return
+a nonzero exit status and identify the blocker as `capture_active`,
+`processing_pending`, or `capture_referenced`.

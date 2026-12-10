@@ -358,6 +358,17 @@ def _record_resolution(tx: db.Transaction, reference: str) -> None:
     )
 
 
+def _link_occurrences(tx: db.Transaction, reference: str) -> None:
+    tx.execute(
+        """
+        INSERT INTO capture_tool_report_references (reference_id, occurrence_id)
+        SELECT reference_id, occurrence_id FROM capture_tool_reports WHERE reference_id = %s AND active
+        ON CONFLICT DO NOTHING
+        """,
+        (reference,),
+    )
+
+
 def _resolve_key(tx: db.Transaction, source: str, key: str) -> list[str]:
     withdrawn = []
     origins = [Origin(*row) for row in tx.fetch_all(
@@ -412,12 +423,34 @@ def _resolve_key(tx: db.Transaction, source: str, key: str) -> list[str]:
         "SELECT capture_id, qualifiers FROM capture_tool_report_context WHERE capture_id = ANY(%s::uuid[])",
         (list(context_ids),),
     )) if context_ids else {}
+    # A published association carries independent native evidence. Once its
+    # source bytes are gone, preserve that association and its variants instead
+    # of trying to derive a replacement from an incomplete set of bodies.
+    removed_origins = {origin.id for origin in origins if not origin.available}
+    retained = {
+        reference: resolution
+        for reference, owner, resolution, withdrawn in tx.fetch_all(
+            """
+            SELECT p.interaction_id, p.owner_interaction_id, p.evidence -> 'resolution',
+                   COALESCE(canonical.evidence ? 'withdrawn', false)
+            FROM capture_publications p LEFT JOIN capture_publications canonical
+                ON canonical.interaction_id = p.evidence #>> '{resolution,canonical_interaction_id}'
+            WHERE p.interaction_id = ANY(%s) AND p.evidence ? 'resolution'
+            """,
+            (list(groups),),
+        )
+        if (not withdrawn and any(report.owner == owner for report in groups[reference])
+            and (resolution["canonical_interaction_id"] in removed_origins
+                 or any(not available.get(report.capture_id, False) for report in groups[reference])))
+    }
+    protected_payloads = {resolution["canonical_interaction_id"] for resolution in retained.values()}
     resolutions = {
         reference: _resolution(reference, reports, origins, contexts[reports[0].capture_id])
-        for reference, reports in groups.items()
+        for reference, reports in groups.items() if reference not in retained
     }
     unqualified = native_id("tool-report-reference", key, _EMPTY_REFERENCE_KEY, _EMPTY_REFERENCE_KEY)
-    if base := resolutions.get(unqualified):
+    base = resolutions.get(unqualified)
+    if base and removed_origins.isdisjoint(base["candidate_interaction_ids"]):
         compatible = [
             resolution for reference, resolution in resolutions.items()
             if reference != unqualified
@@ -428,9 +461,11 @@ def _resolve_key(tx: db.Transaction, source: str, key: str) -> list[str]:
         if len(compatible) == 1:
             compatible[0]["canonical_interaction_id"] = unqualified
     matched: dict[str, list[Occurrence]] = defaultdict(list)
-    for reference, reports in groups.items():
+    for reference in retained:
+        _link_occurrences(tx, reference)
+    for reference, resolution in resolutions.items():
+        reports = groups[reference]
         first = reports[0]
-        resolution = resolutions[reference]
         canonical = resolution["canonical_interaction_id"]
         evidence = {
             "mapping_version": publication.MAPPING_VERSION, "lookup_key": key, "provenance": "reported",
@@ -442,14 +477,7 @@ def _resolve_key(tx: db.Transaction, source: str, key: str) -> list[str]:
             kind="tool", owner_interaction_id=first.owner,
         )
         _record_resolution(tx, reference)
-        tx.execute(
-            """
-            INSERT INTO capture_tool_report_references (reference_id, occurrence_id)
-            SELECT reference_id, occurrence_id FROM capture_tool_reports WHERE reference_id = %s AND active
-            ON CONFLICT DO NOTHING
-            """,
-            (reference,),
-        )
+        _link_occurrences(tx, reference)
         tx.execute(
             "UPDATE capture_tool_reports SET interaction_id = %s WHERE reference_id = %s AND active",
             (canonical, reference),
@@ -477,7 +505,7 @@ def _resolve_key(tx: db.Transaction, source: str, key: str) -> list[str]:
         if publication.retract_native(tx, reference):
             withdrawn.append(reference)
     for origin in origins:
-        if origin.available:
+        if origin.available and origin.id not in protected_payloads:
             reports = matched[origin.id]
             _publish_request(tx, origin, reports)
             _publish_return(tx, origin.id, reports)

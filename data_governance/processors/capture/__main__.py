@@ -11,7 +11,7 @@ from threading import Event
 from uuid import UUID
 
 from data_governance import db
-from data_governance.capture_source import maintenance
+from data_governance.capture_source import maintenance, retention
 from data_governance.capture_source.interpretation import configured_limits
 from data_governance.capture_source.protocol import SOURCE_ID, CaptureError
 from data_governance.db.schema_version import check_schema_version
@@ -27,6 +27,13 @@ def main() -> int:
     retract.add_argument("capture_id", type=UUID, help="Capture phase UUID from Source diagnostics.")
     rebuild = actions.add_parser("rebuild", help="Rebuild the Source's native contributions from retained captures.")
     rebuild.add_argument("source", choices=[SOURCE_ID])
+    cleanup = actions.add_parser("cleanup", help="Remove original bytes and the parsed view of one capture phase.")
+    cleanup.add_argument("source", choices=[SOURCE_ID])
+    cleanup.add_argument("capture_id", type=UUID, help="Capture phase UUID from Source diagnostics.")
+    cleanup.add_argument(
+        "--metadata", action="store_true",
+        help="Release the entire exchange, including its replay metadata, when it has no retained references.",
+    )
     args = parser.parse_args()
 
     logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"))
@@ -42,6 +49,8 @@ def main() -> int:
             print(json.dumps(maintenance.retract(args.source, args.capture_id)))
         elif args.action == "rebuild":
             print(json.dumps(maintenance.rebuild(args.source)))
+        elif args.action == "cleanup":
+            print(json.dumps(retention.clean(args.source, args.capture_id, metadata=args.metadata)))
         else:
             try:
                 limits = configured_limits()
