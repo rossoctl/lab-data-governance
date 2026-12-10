@@ -2,7 +2,7 @@
 
 - ``sentry.data_rules.opa_input.strictest``: the strictest decision of one snapshot asked tier by tier, and the tier that decided it;
   a later allow never replaces a block, and a lower tier's allow never replaces a full answer the order does not
-  rank (none, or a type outside ``ENFORCEMENT_ORDER``), which ranks with allow.
+  rank (none, or a type outside ``ENFORCEMENT_ORDER``), which is restrictive (sentry fails closed on it).
 - ``labels.tiers``: what each tier hands the policy; tier 1 leaves out every edge that rests on a crossing, a
   crossing inside one conversation (R7) included.
 - The engine asks a lower tier only when its input differs, caches the full evidence's decision only, writes one
@@ -369,15 +369,17 @@ def test_a_lower_allow_never_replaces_an_unranked_full_decision(monkeypatch, ful
     assert _decide(monkeypatch, ON_CROSS, "allow", "unranked-type", full) == (full, 2, "t2")
 
 
-def test_a_change_between_an_unranked_type_and_allow_is_not_late(interaction: str, monkeypatch) -> None:
-    """Inherited labels off, one leg, each version a new classification of it: a version going from no enforcement
-    type or an unranked one to allow, or back, is not late; a block after them is."""
+def test_a_change_from_allow_to_an_unranked_type_or_none_is_late(interaction: str, monkeypatch) -> None:
+    """Inherited labels off, one leg, each version a new classification of it. No enforcement type, or one the
+    order does not rank, is restrictive (sentry's fail-closed enforcement_rank, after escalate): a version going
+    from allow to it is late, as a block after it is; one going from it to allow is not, and neither is the first
+    version."""
     metrics.make_registry()
     for version, answer in enumerate((None, "allow", "unranked-type", "allow", None, "block"), start=1):
         _compute(monkeypatch, _evidence(dataclasses.replace(CLEAN, model_version=version)), _ByTier(answer))
     assert [(e, late) for _v, e, _r, _t, late in _rows(interaction)] == [
-        (None, False), ("allow", False), ("unranked-type", False), ("allow", False), (None, False), ("block", True)]
-    assert metrics.late_findings_total._value.get() == 1
+        (None, False), ("allow", False), ("unranked-type", True), ("allow", False), (None, True), ("block", True)]
+    assert metrics.late_findings_total._value.get() == 3
 
 
 # --- an unusable answer at a lower tier ----------------------------------------------------------------
