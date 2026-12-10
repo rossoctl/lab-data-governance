@@ -352,6 +352,7 @@ def test_conflicting_history_item_never_attaches_return_to_call_id_match(api_ser
         assert proposal["id"] == origin["id"]
         assert [leg["leg_type"] for leg in proposal["legs"]] == ["request"]
         _, facts, _ = _source_tool(api, report["id"])
+        assert facts["mapping_version"] == "capture-native-5"
         assert facts["resolution"] == {
             "status": "ambiguous",
             "canonical_interaction_id": report["id"],

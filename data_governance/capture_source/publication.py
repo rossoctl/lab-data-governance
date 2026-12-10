@@ -21,7 +21,7 @@ from .location import location_for
 from .native_identity import ExchangeIdentity, lock_exchange, native_id, natural_key
 
 
-MAPPING_VERSION = "capture-native-4"
+MAPPING_VERSION = "capture-native-5"
 _EXCHANGE_FILTER = "(source_id, instance_id, exchange_id) = (%s, %s, %s)"
 _LEG_CONTENT_KIND = {"request": "llm_chat_prompt", "response": "llm_completion"}
 _BINARY_REFERENCE_FIELDS = {"input_audio", "file_data", "data"}
