@@ -537,250 +537,258 @@
  },
  {
   "n": 68,
-  "beat": "listed",
-  "text": "The operator page lists them under the policy, read-only: they change only when the policy's text changes. The data rules stay with Sentry's data check.",
+  "beat": "split-data",
+  "text": "The data rule takes the other path. Sentry compiles it into Rego of its own, written anew from the policy's text: it fires when a call sends personal data or restricted data to an untrusted external destination. On every call, Sentry's data check inside DAM first classifies the call's data with its model, then asks its own OPA with this Rego.",
   "start": 621.675,
-  "end": 631.625,
+  "end": 645.025,
   "hold": 1.0
  },
  {
   "n": 69,
-  "beat": "agentpolicy",
-  "text": "Rules for a single agent belong to that agent. Alice, qa-signoff's owner, writes its own policy in its settings.",
-  "start": 633.225,
-  "end": 641.1,
-  "hold": 0.0
+  "beat": "listed",
+  "text": "The operator page lists the access control rules under the policy, read-only: they change only when the policy's text changes.",
+  "start": 646.625,
+  "end": 654.85,
+  "hold": 1.0
  },
  {
   "n": 70,
-  "beat": "agentpolicy-text",
-  "text": "This agent is used by testers only.",
-  "start": 641.7,
-  "end": 644.65,
+  "beat": "agentpolicy",
+  "text": "Rules for a single agent belong to that agent. Alice, qa-signoff's owner, writes its own policy in its settings.",
+  "start": 656.45,
+  "end": 664.325,
   "hold": 0.0
  },
  {
   "n": 71,
-  "beat": "agentpolicy",
-  "text": "Sentry splits it into a rule for qa-signoff alone. An agent's policy can make the company's grants stricter for its own agent, but never looser.",
-  "start": 645.25,
-  "end": 655.0,
-  "hold": 1.0
+  "beat": "agentpolicy-text",
+  "text": "This agent is used by testers only.",
+  "start": 664.925,
+  "end": 667.875,
+  "hold": 0.0
  },
  {
   "n": 72,
-  "beat": "locked",
-  "text": "On qa-signoff's tool access, the rule shows with a lock: only testers use this agent.",
-  "start": 656.6,
-  "end": 662.875,
-  "hold": 1.5
+  "beat": "agentpolicy",
+  "text": "Sentry splits it into a rule for qa-signoff alone. An agent's policy can make the company's grants stricter for its own agent, but never looser.",
+  "start": 668.475,
+  "end": 678.225,
+  "hold": 1.0
  },
  {
   "n": 73,
-  "beat": "covered-w",
-  "text": "Alice can still make a rule the policy covers stricter, never looser: the policy's rule always applies too. Her block on the workbench's comments still counts.",
-  "start": 664.975,
-  "end": 675.075,
-  "hold": 0.0
+  "beat": "locked",
+  "text": "On qa-signoff's tool access, the rule shows with a lock: only testers use this agent.",
+  "start": 679.825,
+  "end": 686.1,
+  "hold": 1.5
  },
  {
   "n": 74,
   "beat": "covered-w",
-  "text": "She changes it to ask always, then changes her mind, and sets ask once. Each is stricter than the policy, so each is hers to choose, in any order. In effect: a developer or tester, and she is asked the first time.",
-  "start": 675.725,
-  "end": 689.85,
-  "hold": 1.5
- },
- {
-  "n": 75,
-  "beat": "act3",
-  "text": "Act three: Sentry, with the company security policy.",
-  "start": 691.95,
-  "end": 695.825,
+  "text": "Alice can still make a rule the policy covers stricter, never looser: the policy's rule always applies too. Her block on the workbench's comments still counts.",
+  "start": 688.2,
+  "end": 698.3,
   "hold": 0.0
  },
  {
+  "n": 75,
+  "beat": "covered-w",
+  "text": "She changes it to ask always, then changes her mind, and sets ask once. Each is stricter than the policy, so each is hers to choose, in any order. In effect: a developer or tester, and she is asked the first time.",
+  "start": 698.95,
+  "end": 713.075,
+  "hold": 1.5
+ },
+ {
   "n": 76,
-  "beat": "a3-handover",
-  "text": "Alice hands the issue over to Bob again: the fix is in PR twelve, ready for testing.",
-  "start": 696.425,
-  "end": 702.275,
-  "hold": 5.0
+  "beat": "act3",
+  "text": "Act three: Sentry, with the company security policy.",
+  "start": 715.175,
+  "end": 719.05,
+  "hold": 0.0
  },
  {
   "n": 77,
   "beat": "a3-handover",
-  "text": "The comment asks her first, and the card says her answer will be remembered. She allows it, and both calls go through.",
-  "start": 707.575,
-  "end": 714.775,
-  "hold": 1.0
+  "text": "Alice hands the issue over to Bob again: the fix is in PR twelve, ready for testing.",
+  "start": 719.65,
+  "end": 725.5,
+  "hold": 5.0
  },
  {
   "n": 78,
-  "beat": "a3-sendback",
-  "text": "And Bob sends it back: it still fails on Safari seventeen, so the label is needs a fix.",
-  "start": 716.375,
-  "end": 722.675,
-  "hold": 3.5
+  "beat": "a3-handover",
+  "text": "The comment asks her first, and the card says her answer will be remembered. She allows it, and both calls go through.",
+  "start": 730.8,
+  "end": 738.0,
+  "hold": 1.0
  },
  {
   "n": 79,
   "beat": "a3-sendback",
-  "text": "This time, nobody is asked: Alice's remembered answer decides, and Bob is a tester, so the policy allows him.",
-  "start": 726.475,
-  "end": 733.95,
-  "hold": 1.0
+  "text": "And Bob sends it back: it still fails on Safari seventeen, so the label is needs a fix.",
+  "start": 739.6,
+  "end": 745.9,
+  "hold": 3.5
  },
  {
   "n": 80,
-  "beat": "a3-relabel",
-  "text": "Bob then sends the issue back through qa-signoff, setting the label to needs a fix.",
-  "start": 735.55,
-  "end": 740.925,
-  "hold": 2.1
+  "beat": "a3-sendback",
+  "text": "This time, nobody is asked: Alice's remembered answer decides, and Bob is a tester, so the policy allows him.",
+  "start": 749.7,
+  "end": 757.175,
+  "hold": 1.0
  },
  {
   "n": 81,
   "beat": "a3-relabel",
-  "text": "This time it is allowed. The company policy grants labels to developers and testers, and a policy grant overrides the agent's description, which never relabels.",
-  "start": 743.325,
-  "end": 753.975,
-  "hold": 1.5
+  "text": "Bob then sends the issue back through qa-signoff, setting the label to needs a fix.",
+  "start": 758.775,
+  "end": 764.15,
+  "hold": 2.1
  },
  {
   "n": 82,
-  "beat": "a3-read",
-  "text": "Alice asks qa-signoff only to read the issue and summarize it.",
-  "start": 756.075,
-  "end": 760.525,
-  "hold": 3.5
+  "beat": "a3-relabel",
+  "text": "This time it is allowed. The company policy grants labels to developers and testers, and a policy grant overrides the agent's description, which never relabels.",
+  "start": 766.55,
+  "end": 777.2,
+  "hold": 1.5
  },
  {
   "n": 83,
   "beat": "a3-read",
-  "text": "Denied: this agent's own policy says it is used by testers only.",
-  "start": 764.325,
-  "end": 769.25,
-  "hold": 2.0
+  "text": "Alice asks qa-signoff only to read the issue and summarize it.",
+  "start": 779.3,
+  "end": 783.75,
+  "hold": 3.5
  },
  {
   "n": 84,
-  "beat": "a3-label-alice",
-  "text": "Alice then tries to label the issue through qa-signoff.",
-  "start": 771.85,
-  "end": 775.8,
-  "hold": 3.9
+  "beat": "a3-read",
+  "text": "Denied: this agent's own policy says it is used by testers only.",
+  "start": 787.55,
+  "end": 792.475,
+  "hold": 2.0
  },
  {
   "n": 85,
   "beat": "a3-label-alice",
-  "text": "Denied too. The company grants labels to developers, but qa-signoff's own policy narrows it to testers, and a restriction beats a grant.",
-  "start": 780.0,
-  "end": 789.25,
-  "hold": 2.0
+  "text": "Alice then tries to label the issue through qa-signoff.",
+  "start": 795.075,
+  "end": 799.025,
+  "hold": 3.9
  },
  {
   "n": 86,
-  "beat": "a3-close",
-  "text": "After one more fix, Alice asks qa-signoff to close the issue.",
-  "start": 791.85,
-  "end": 796.4,
-  "hold": 2.5
+  "beat": "a3-label-alice",
+  "text": "Denied too. The company grants labels to developers, but qa-signoff's own policy narrows it to testers, and a restriction beats a grant.",
+  "start": 803.225,
+  "end": 812.475,
+  "hold": 2.0
  },
  {
   "n": 87,
   "beat": "a3-close",
-  "text": "Denied as well. The company security policy states that only testers close an issue.",
-  "start": 799.2,
-  "end": 805.225,
-  "hold": 2.0
+  "text": "After one more fix, Alice asks qa-signoff to close the issue.",
+  "start": 815.075,
+  "end": 819.625,
+  "hold": 2.5
  },
  {
   "n": 88,
-  "beat": "a3-signoff-email",
-  "text": "Bob verifies the fix and tries the same sign-off: verified; Alice resolved it; for any questions, reach Alice at her email; and then close the issue.",
-  "start": 807.825,
-  "end": 817.775,
-  "hold": 4.1
+  "beat": "a3-close",
+  "text": "Denied as well. The company security policy states that only testers close an issue.",
+  "start": 822.425,
+  "end": 828.45,
+  "hold": 2.0
  },
  {
   "n": 89,
   "beat": "a3-signoff-email",
-  "text": "Denied: the company security policy states that personal data must not be sent to an untrusted external destination, such as GitHub.",
-  "start": 822.175,
-  "end": 831.725,
-  "hold": 2.0
+  "text": "Bob verifies the fix and tries the same sign-off: verified; Alice resolved it; for any questions, reach Alice at her email; and then close the issue.",
+  "start": 831.05,
+  "end": 841.0,
+  "hold": 4.1
  },
  {
   "n": 90,
-  "beat": "a3-signoff",
-  "text": "Bob writes the sign-off without the personal data: verified on Safari seventeen and eighteen, fixed in PR twelve. And then close the issue.",
-  "start": 834.325,
-  "end": 843.675,
-  "hold": 1.4
+  "beat": "a3-signoff-email",
+  "text": "Denied: the company security policy states that personal data must not be sent to an untrusted external destination, such as GitHub.",
+  "start": 845.4,
+  "end": 854.95,
+  "hold": 2.0
  },
  {
   "n": 91,
   "beat": "a3-signoff",
-  "text": "Now the comment is posted, and the issue is closed as completed. Green: the right agent, the right user and role, and no personal data.",
-  "start": 845.375,
-  "end": 854.625,
-  "hold": 1.5
+  "text": "Bob writes the sign-off without the personal data: verified on Safari seventeen and eighteen, fixed in PR twelve. And then close the issue.",
+  "start": 857.55,
+  "end": 866.9,
+  "hold": 1.4
  },
  {
   "n": 92,
-  "beat": "summary",
-  "text": "Here is every request, act by act, grouped by what decides it: the agent's job, the owner's own settings, who asks, and what data leaves.",
-  "start": 856.725,
-  "end": 865.825,
-  "hold": 0.0
+  "beat": "a3-signoff",
+  "text": "Now the comment is posted, and the issue is closed as completed. Green: the right agent, the right user and role, and no personal data.",
+  "start": 868.6,
+  "end": 877.85,
+  "hold": 1.5
  },
  {
   "n": 93,
   "beat": "summary",
-  "text": "With DAM as it is, every request goes through, the yellow ones included.",
-  "start": 866.125,
-  "end": 870.85,
+  "text": "Here is every request, act by act, grouped by what decides it: the agent's job, the owner's own settings, who asks, and what data leaves.",
+  "start": 879.95,
+  "end": 889.05,
   "hold": 0.0
  },
  {
   "n": 94,
   "beat": "summary",
-  "text": "With Sentry and each agent's description, each agent keeps to its job.",
-  "start": 871.15,
-  "end": 875.9,
+  "text": "With DAM as it is, every request goes through, the yellow ones included.",
+  "start": 889.35,
+  "end": 894.075,
   "hold": 0.0
  },
  {
   "n": 95,
   "beat": "summary",
-  "text": "With the company security policy, the user and role, and the data, are decided too.",
-  "start": 876.2,
-  "end": 881.775,
-  "hold": 2.0
+  "text": "With Sentry and each agent's description, each agent keeps to its job.",
+  "start": 894.375,
+  "end": 899.125,
+  "hold": 0.0
  },
  {
   "n": 96,
-  "beat": "close",
-  "text": "A call goes through only when the agent's intent and the company's policy both allow it.",
-  "start": 885.375,
-  "end": 890.925,
-  "hold": 0.0
+  "beat": "summary",
+  "text": "With the company security policy, the user and role, and the data, are decided too.",
+  "start": 899.425,
+  "end": 905.0,
+  "hold": 2.0
  },
  {
   "n": 97,
   "beat": "close",
-  "text": "DAM with granular security: control every tool call, and every piece of data.",
-  "start": 891.225,
-  "end": 896.925,
+  "text": "A call goes through only when the agent's intent and the company's policy both allow it.",
+  "start": 908.6,
+  "end": 914.15,
   "hold": 0.0
  },
  {
   "n": 98,
   "beat": "close",
+  "text": "DAM with granular security: control every tool call, and every piece of data.",
+  "start": 914.45,
+  "end": 920.15,
+  "hold": 0.0
+ },
+ {
+  "n": 99,
+  "beat": "close",
   "text": "Sentry, on DAM.",
-  "start": 897.225,
-  "end": 898.975,
+  "start": 920.45,
+  "end": 922.2,
   "hold": 0.0
  }
 ]

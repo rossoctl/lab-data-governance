@@ -65,7 +65,8 @@ policy-text|Developers and testers may read issues, comment on them and label th
 split|Sentry takes in the security policy and builds the corresponding rules. Some grant: developers and testers may read, comment and label. Some restrict: only testers close an issue. And a data governance rule, for personal data.
 split|The access control rules are data in DAM's database too, decided by the same fixed policy, for the user and role of the person the agent acts for. The roles come from Keycloak. {hold=1}
 split-rego|And this is the part of the fixed policy that decides them, in Rego. Every grant opens the call for a person who holds one of its roles. Every restriction refuses it for a person who holds none. A restriction always beats a grant, and both beat the agent's description. {hold=1}
-listed|The operator page lists them under the policy, read-only: they change only when the policy's text changes. The data rules stay with Sentry's data check. {hold=1}
+split-data|The data rule takes the other path. Sentry compiles it into Rego of its own, written anew from the policy's text: it fires when a call sends personal data or restricted data to an untrusted external destination. On every call, Sentry's data check inside DAM first classifies the call's data with its model, then asks its own OPA with this Rego. {hold=1}
+listed|The operator page lists the access control rules under the policy, read-only: they change only when the policy's text changes. {hold=1}
 agentpolicy|Rules for a single agent belong to that agent. Alice, qa-signoff's owner, writes its own policy in its settings.
 agentpolicy-text|This agent is used by testers only.
 agentpolicy|Sentry splits it into a rule for qa-signoff alone. An agent's policy can make the company's grants stricter for its own agent, but never looser. {hold=1}

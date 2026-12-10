@@ -374,6 +374,25 @@ function companyRegoHTML() {
     `${k("restrict_denials")} := [denial |`, `  ${k("some")} rule ${k("in")} restrict_rules`, `  ops := covered_operations(rule)`,
     `  count(ops) > 0`, `  ${k("some")} person ${k("in")} unmet(rule)`, `  denial := restrict_denial(rule, ops[0], person)`, `]`].join("\n");
 }
+// The company's data sentence, as Sentry compiles it with dg's compiler (sentry.data_rules.written,
+// compose_policy): the generated rule blocks from the store's written_rules, trimmed of the combining.
+function dataRegoHTML() {
+  const k = (x) => `<span class="k">${x}</span>`, c = (x) => `<span class="c"># ${x}</span>`;
+  const dest = (id) => [`  ${k("some")} _org_${id}_dest_0 ${k("in")} flow.data_destinations`,
+    `  _org_${id}_dest_0.data_destination_trust_level == ${q("UNTRUSTED_EXTERNAL")}`,
+    `  count([c | ${k("some")} c ${k("in")} [${q("external")}]; c ${k("in")} _org_${id}_dest_0.data_destination_categories]) > 0`];
+  const head = (id) => [`${k("triggered_rules contains")} ${q(`org/${id}`)} ${k("if")} {`, `  ${k("some")} flow ${k("in")} input.flows`,
+    `  flow.event_type == ${q("external_sharing")}`, `  ${k("some")} _org_${id}_item_0 ${k("in")} flow.data_items`];
+  const block = (lines) => `<span data-k>${lines.join("\n")}</span>`;
+  return [`${k("package")} data_governance`, "",
+    block([c("personal data"), ...head("R1"),
+      `  count([t | ${k("some")} t ${k("in")} [${q("PII")}]; t ${k("in")} _org_R1_item_0.regulatory_tags]) > 0`, ...dest("R1"), "}"]), "",
+    block([c("restricted data"), ...head("R2"),
+      `  _org_R2_item_0.classification_level == ${q("RESTRICTED")}`, ...dest("R2"), "}"]), "",
+    block([`${k("_rule_decisions")} := {`,
+      `  ${q("org/R1")}: {${q("risk_level")}: ${q("high")}, ${q("enforcement_type")}: <span class="d">"block"</span>, …},`,
+      `  ${q("org/R2")}: {${q("risk_level")}: ${q("high")}, ${q("enforcement_type")}: <span class="d">"block"</span>, …},`, `}`])].join("\n");
+}
 function reasonHTML(text) {
   return text.replace(/^([^:“]+:) /, "<b>$1</b> ");
 }
@@ -396,7 +415,8 @@ const ELEMENTS = [
   ["onboard-rego", L("Sentry writes these").start - 0.2, B.rulesW + O, { dy: 20 }],
   ["split-rules", B.split + 0.3, B.listed + O, { dx: -30 }],
   ["split-rego", L("The access control rules are").start - 0.2, L("And this is the part").start + 0.3, { dx: 30 }],
-  ["split-policy", L("And this is the part").start - 0.1, B.listed + O, { dx: 30 }],
+  ["split-policy", L("And this is the part").start - 0.1, L("The data rule takes").start + 0.3, { dx: 30 }],
+  ["split-data", L("The data rule takes").start - 0.1, B.listed + O, { dx: 30 }],
   ["sum-title", B.summary + 0.2, B.close + O, { dy: 20 }],
   ["sum-table", B.summary + 0.4, B.close + O, { dy: 20 }],
   ["sum-key", L("With DAM as it is").start, B.close + O, { dy: 10 }],
@@ -532,6 +552,9 @@ function seek(t) {
   stagger($("ops-w"), W("The workbench may", "workbench") - 0.2, 0.14);
   stagger($("ops-q"), W("The workbench may", "may", 2) - 0.2, 0.14);
   stagger($("rules"), W("Sentry takes in", "grant") - 0.3, 0.9);
+  // the data rule's Rego: each rule as the narration names its data, then the decision as it names OPA
+  const dataAt = [W("The data rule takes", "personal") - 0.3, W("The data rule takes", "restricted") - 0.3, W("The data rule takes", "asks") - 0.3];
+  $("rego-data").querySelectorAll("[data-k]").forEach((e, i) => (e.style.opacity = 0.12 + 0.88 * ramp(t, dataAt[i], 0.4)));
 
   // the summary table: each act's column comes in as the narration names it
   const colAt = [L("With DAM as it is").start - 0.2, L("With Sentry and each").start - 0.2, L("With the company security").start - 0.2];
@@ -581,6 +604,7 @@ window.layout = () => {
   $("rules").innerHTML = rulesHTML();
   $("rego-rules").innerHTML = regoHTML();
   $("rego-company").innerHTML = companyRegoHTML();
+  $("rego-data").innerHTML = dataRegoHTML();
 };
 
 for (const w of WARN) console.warn("timing:", w);
