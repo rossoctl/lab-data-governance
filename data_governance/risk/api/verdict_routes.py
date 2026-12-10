@@ -120,7 +120,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import BaseRoute, Route
 
-from data_governance import db, retrieval
+from data_governance import db, json_numbers, retrieval
 from data_governance.processors.classification.projection import project
 from data_governance.processors.interactions.procedure import _interaction_id
 
@@ -375,18 +375,26 @@ class PriorityClassifier:
 
         with db.transaction() as tx:
             row = tx.fetch_one(
-                "SELECT p.content, p.seq, pc.content_hash IS NOT NULL "
-                "  FROM interaction_payloads p "
-                "  LEFT JOIN payload_classifications pc ON pc.content_hash = p.content_hash "
-                " WHERE p.content_hash = %s",
+                "SELECT content::text, seq FROM interaction_payloads WHERE content_hash = %s FOR UPDATE",
                 (content_hash,),
             )
-            if row is None or row[2]:
-                return None  # gone, or the cursor loop got there first
+            if row is None:
+                return None
+            if tx.fetch_one(
+                """
+                SELECT 1 FROM payload_classifications WHERE content_hash = %s
+                UNION ALL
+                SELECT 1 FROM payload_classification_attempts
+                WHERE content_hash = %s AND payload_seq = %s AND current AND state <> 'complete'
+                LIMIT 1
+                """,
+                (content_hash, content_hash, row[1]),
+            ):
+                return None
             started = time.monotonic()
             process_payload(
                 tx,
-                Payload(content_hash=content_hash, content=row[0], seq=int(row[1])),
+                Payload(content_hash=content_hash, content=json_numbers.loads(row[0]), seq=int(row[1])),
                 detector=self._detector,
                 model_version=self._model_version,
             )

@@ -1,0 +1,1079 @@
+{
+  "runtime": "b4fb140ef271da536cc4e523570407d7b861632d",
+  "schema": "0044_source_live",
+  "analysis": [
+    {
+      "cortex_permission": "allow",
+      "data_lineage": [
+        {
+          "leg": "request",
+          "source_count": 1
+        },
+        {
+          "leg": "response",
+          "source_count": 1
+        }
+      ],
+      "exchange": "/api/sources/cortex/sessions/7c8ecb43009a52bf8ee56eb82f4066d8/threads/820465b145a657a6854e02f7652e1845/exchanges/61943ca65e9a5a0ebcde95f71bac32fb",
+      "fixture": "public",
+      "interaction": "/api/sources/cortex/interactions/82629a51bb5958f68a2513bf42639167",
+      "label_lineage": [
+        {
+          "carried": null,
+          "leg": "request"
+        },
+        {
+          "carried": null,
+          "leg": "response"
+        }
+      ],
+      "legs": {
+        "request": {
+          "canonical_bytes": 174,
+          "coverage": {
+            "counts": {
+              "items": {
+                "accounted": 1,
+                "encountered": 1,
+                "omitted": 0,
+                "opaque": 0,
+                "reference_only": 0,
+                "represented": 1,
+                "unsupported": 0
+              },
+              "parts": {
+                "accounted": 1,
+                "encountered": 1,
+                "omitted": 0,
+                "opaque": 0,
+                "reference_only": 0,
+                "represented": 1,
+                "unsupported": 0
+              },
+              "tools": {
+                "accounted": 0,
+                "encountered": 0,
+                "omitted": 0,
+                "opaque": 0,
+                "reference_only": 0,
+                "represented": 0,
+                "unsupported": 0
+              }
+            },
+            "diagnostics_limited": false,
+            "diagnostics_omitted": 0,
+            "inventory": "known",
+            "limits": {
+              "max_content_parts": 4096,
+              "max_contributors": 4096,
+              "max_contributors_per_value": 64,
+              "max_depth": 64,
+              "max_diagnostics": 128,
+              "max_items": 2048,
+              "max_json_nodes": 100000,
+              "max_number_chars": 256,
+              "max_sse_events": 100000,
+              "max_tools": 512
+            },
+            "scope": "selected_content"
+          },
+          "findings": [],
+          "model_version": 2,
+          "payload_hash": "4641ed6efe756d2036f57996b30693a0e7f8bba6122901f3a0aaaed3931fcbc9",
+          "raw_bytes": 105,
+          "raw_sha256": "b12b61a75af7ac45084501d055cbe1c81bd5c466bec0dd88aee4303582b68c93",
+          "readiness": {
+            "classified": true,
+            "ready": true
+          },
+          "sensitivity_level": "PUBLIC"
+        },
+        "response": {
+          "canonical_bytes": 210,
+          "coverage": {
+            "counts": {
+              "items": {
+                "accounted": 1,
+                "encountered": 1,
+                "omitted": 0,
+                "opaque": 0,
+                "reference_only": 0,
+                "represented": 1,
+                "unsupported": 0
+              },
+              "parts": {
+                "accounted": 1,
+                "encountered": 1,
+                "omitted": 0,
+                "opaque": 0,
+                "reference_only": 0,
+                "represented": 1,
+                "unsupported": 0
+              },
+              "tools": {
+                "accounted": 0,
+                "encountered": 0,
+                "omitted": 0,
+                "opaque": 0,
+                "reference_only": 0,
+                "represented": 0,
+                "unsupported": 0
+              }
+            },
+            "diagnostics_limited": false,
+            "diagnostics_omitted": 0,
+            "inventory": "known",
+            "limits": {
+              "max_content_parts": 4096,
+              "max_contributors": 4096,
+              "max_contributors_per_value": 64,
+              "max_depth": 64,
+              "max_diagnostics": 128,
+              "max_items": 2048,
+              "max_json_nodes": 100000,
+              "max_number_chars": 256,
+              "max_sse_events": 100000,
+              "max_tools": 512
+            },
+            "scope": "selected_content"
+          },
+          "findings": [],
+          "model_version": 2,
+          "payload_hash": "17d46a33a4317585eba65a24bb27d05b530dbf4ef7da0c7f0f7340f58cba2a67",
+          "raw_bytes": 186,
+          "raw_sha256": "4f11b5306e318d61a82ba0d86c44a76163d7e6209a55d84adcd05137603b4b6a",
+          "readiness": {
+            "classified": true,
+            "ready": true
+          },
+          "sensitivity_level": "PUBLIC"
+        }
+      },
+      "policy": {
+        "enforcement": "allow",
+        "rules": [],
+        "version": 2
+      }
+    },
+    {
+      "cortex_permission": "allow",
+      "data_lineage": [
+        {
+          "leg": "request",
+          "source_count": 1
+        },
+        {
+          "leg": "response",
+          "source_count": 1
+        }
+      ],
+      "exchange": "/api/sources/cortex/sessions/7c8ecb43009a52bf8ee56eb82f4066d8/threads/ea101783731b5a33965235d239f5c040/exchanges/09db4f6478045ab1b329cd0211dc4582",
+      "fixture": "sensitive",
+      "interaction": "/api/sources/cortex/interactions/a35fc0128090506ab0b9232d89286ec7",
+      "label_lineage": [
+        {
+          "carried": null,
+          "leg": "request"
+        },
+        {
+          "carried": {
+            "max_level": "RESTRICTED",
+            "origin_count": 1,
+            "regulatory_tags": [
+              "PII"
+            ]
+          },
+          "leg": "response"
+        }
+      ],
+      "legs": {
+        "request": {
+          "canonical_bytes": 232,
+          "coverage": {
+            "counts": {
+              "items": {
+                "accounted": 1,
+                "encountered": 1,
+                "omitted": 0,
+                "opaque": 0,
+                "reference_only": 0,
+                "represented": 1,
+                "unsupported": 0
+              },
+              "parts": {
+                "accounted": 1,
+                "encountered": 1,
+                "omitted": 0,
+                "opaque": 0,
+                "reference_only": 0,
+                "represented": 1,
+                "unsupported": 0
+              },
+              "tools": {
+                "accounted": 0,
+                "encountered": 0,
+                "omitted": 0,
+                "opaque": 0,
+                "reference_only": 0,
+                "represented": 0,
+                "unsupported": 0
+              }
+            },
+            "diagnostics_limited": false,
+            "diagnostics_omitted": 0,
+            "inventory": "known",
+            "limits": {
+              "max_content_parts": 4096,
+              "max_contributors": 4096,
+              "max_contributors_per_value": 64,
+              "max_depth": 64,
+              "max_diagnostics": 128,
+              "max_items": 2048,
+              "max_json_nodes": 100000,
+              "max_number_chars": 256,
+              "max_sse_events": 100000,
+              "max_tools": 512
+            },
+            "scope": "selected_content"
+          },
+          "findings": [
+            "SSN",
+            "EMAIL"
+          ],
+          "model_version": 2,
+          "payload_hash": "ed653c8e665db619dbcabe048e16ee57e6f67edccbcf6e67a08c640a9f908600",
+          "raw_bytes": 163,
+          "raw_sha256": "bf75b53595eeaf15a76bb670950725fd4a0e56f26a0efecf615f24300b5f0eef",
+          "readiness": {
+            "classified": true,
+            "ready": true
+          },
+          "sensitivity_level": "RESTRICTED"
+        },
+        "response": {
+          "canonical_bytes": 268,
+          "coverage": {
+            "counts": {
+              "items": {
+                "accounted": 1,
+                "encountered": 1,
+                "omitted": 0,
+                "opaque": 0,
+                "reference_only": 0,
+                "represented": 1,
+                "unsupported": 0
+              },
+              "parts": {
+                "accounted": 1,
+                "encountered": 1,
+                "omitted": 0,
+                "opaque": 0,
+                "reference_only": 0,
+                "represented": 1,
+                "unsupported": 0
+              },
+              "tools": {
+                "accounted": 0,
+                "encountered": 0,
+                "omitted": 0,
+                "opaque": 0,
+                "reference_only": 0,
+                "represented": 0,
+                "unsupported": 0
+              }
+            },
+            "diagnostics_limited": false,
+            "diagnostics_omitted": 0,
+            "inventory": "known",
+            "limits": {
+              "max_content_parts": 4096,
+              "max_contributors": 4096,
+              "max_contributors_per_value": 64,
+              "max_depth": 64,
+              "max_diagnostics": 128,
+              "max_items": 2048,
+              "max_json_nodes": 100000,
+              "max_number_chars": 256,
+              "max_sse_events": 100000,
+              "max_tools": 512
+            },
+            "scope": "selected_content"
+          },
+          "findings": [
+            "SSN",
+            "EMAIL"
+          ],
+          "model_version": 2,
+          "payload_hash": "fc54572e8c431e941b23ab4df07e87ed38ca0f5c3caa76482ef47404c19e90b8",
+          "raw_bytes": 244,
+          "raw_sha256": "8eeaef33db4505f7da248a00270f0e38c194e698f283739b16db7374ab349b78",
+          "readiness": {
+            "classified": true,
+            "ready": true
+          },
+          "sensitivity_level": "RESTRICTED"
+        }
+      },
+      "policy": {
+        "enforcement": "block",
+        "rules": [
+          "DG-001",
+          "DG-004"
+        ],
+        "version": 2
+      }
+    }
+  ],
+  "conversation": {
+    "checked_at_unix": 1796925296,
+    "pod": "codex-cortex-pilot-final-b",
+    "instance": "2a0e8918f50f4690a3c831914a963565",
+    "thread": "01a26117-f41f-7ac3-a00f-5a407e877e01",
+    "turn_seconds": 7.283,
+    "reported_exchange": "15-8da798",
+    "captures": [
+      {
+        "phase": "request",
+        "permission": "allow",
+        "bytes": 56680,
+        "sha256": "d970a1cf75aba28c0201252a93af1ee262f84ff3c91ef06ec930922a57c28116",
+        "reported_phase": "15-8da798-request",
+        "diagnostic": "http://127.0.0.2:8080/api/sources/cortex/diagnostics/334bcc9a2f624404bda32eae398e431b",
+        "raw": "http://127.0.0.2:8080/api/sources/cortex/diagnostics/334bcc9a2f624404bda32eae398e431b/raw?prefix_token=334bcc9a2f624404bda32eae398e431b.56680",
+        "public_http_version": "HTTP/1.1"
+      },
+      {
+        "phase": "response",
+        "permission": "allow",
+        "bytes": 85416,
+        "sha256": "ffdef39a857848e8a617a4fd933463afce445c750fb0c6f1b38006a04f91f872",
+        "reported_phase": "15-8da798-response",
+        "diagnostic": "http://127.0.0.2:8080/api/sources/cortex/diagnostics/b55c2b62b0604ffaa00bb66501122043",
+        "raw": "http://127.0.0.2:8080/api/sources/cortex/diagnostics/b55c2b62b0604ffaa00bb66501122043/raw?prefix_token=b55c2b62b0604ffaa00bb66501122043.85416",
+        "public_http_version": "HTTP/1.1"
+      }
+    ],
+    "native": {
+      "instance": "2a0e8918f50f4690a3c831914a963565",
+      "thread": "01a26117-f41f-7ac3-a00f-5a407e877e01",
+      "caller": "ac53c43501bd561eb7ada5ed3bbd85fe",
+      "model": "1f8d1a3bb4315383be496fa5988530b0",
+      "reported_exchange": "15-8da798",
+      "exchange": "/api/sources/cortex/sessions/db7f5b7d71e750dfa36d4bb9b336d685/threads/d73b9895736a54299100b4f88b55f45b/exchanges/73adad5f1eac55be9f629b588f70d2b1",
+      "interaction": "/api/sources/cortex/interactions/586b040fa4235ac7a9dd0e169976b155",
+      "legs": {
+        "request": "3e5890bc0b2c46a10fce4ca303f01842214315156b67d9ef3a3c7aca3743b097",
+        "response": "a6026b9fe91d4179ec80166524b6d0c65d28be00ede1508f4dbe838c88b88c89"
+      },
+      "request_raw_sha256": "d970a1cf75aba28c0201252a93af1ee262f84ff3c91ef06ec930922a57c28116"
+    }
+  },
+  "resume": {
+    "checked_at_unix": 1796925313,
+    "pod": "codex-cortex-pilot-final-b",
+    "instance": "c44b1c2a790f4f93a27c9832e4c4b1da",
+    "thread": "01a26117-f41f-7ac3-a00f-5a407e877e01",
+    "turn_seconds": 8.635,
+    "reported_exchange": "3-6e3ba8",
+    "captures": [
+      {
+        "phase": "request",
+        "permission": "allow",
+        "bytes": 57131,
+        "sha256": "3ef185bd07b3f82ab8688ae075a1272ff5b8bb0896c6467b5b51b16aa932b10d",
+        "reported_phase": "3-6e3ba8-request",
+        "diagnostic": "http://127.0.0.2:8080/api/sources/cortex/diagnostics/96f2b9e4a34a4c3dace882fc1d567679",
+        "raw": "http://127.0.0.2:8080/api/sources/cortex/diagnostics/96f2b9e4a34a4c3dace882fc1d567679/raw?prefix_token=96f2b9e4a34a4c3dace882fc1d567679.57131",
+        "public_http_version": "HTTP/1.1"
+      },
+      {
+        "phase": "response",
+        "permission": "allow",
+        "bytes": 85672,
+        "sha256": "9d4c2224d8550701342e4c54404cc29ea8d61c6a9ff385a5731a2ad69c2baddd",
+        "reported_phase": "3-6e3ba8-response",
+        "diagnostic": "http://127.0.0.2:8080/api/sources/cortex/diagnostics/a9c3354a1c614fbb929837104f720d5e",
+        "raw": "http://127.0.0.2:8080/api/sources/cortex/diagnostics/a9c3354a1c614fbb929837104f720d5e/raw?prefix_token=a9c3354a1c614fbb929837104f720d5e.85672",
+        "public_http_version": "HTTP/1.1"
+      }
+    ],
+    "native": {
+      "instance": "c44b1c2a790f4f93a27c9832e4c4b1da",
+      "thread": "01a26117-f41f-7ac3-a00f-5a407e877e01",
+      "caller": "ac53c43501bd561eb7ada5ed3bbd85fe",
+      "model": "1f8d1a3bb4315383be496fa5988530b0",
+      "reported_exchange": "3-6e3ba8",
+      "exchange": "/api/sources/cortex/sessions/db7f5b7d71e750dfa36d4bb9b336d685/threads/d73b9895736a54299100b4f88b55f45b/exchanges/dfaa5b828dd65913912f6185995e6b06",
+      "interaction": "/api/sources/cortex/interactions/e6447a89bda35c33801244328a54ed31",
+      "legs": {
+        "request": "d3e42f0ef69bfaae42eb217f15dc55bf9c7fa81f44c6a894447179187798991d",
+        "response": "8a476c025d3e40c074c356d62f6edf6357b9277b43222c01b2cfda7666ec784f"
+      },
+      "request_raw_sha256": "3ef185bd07b3f82ab8688ae075a1272ff5b8bb0896c6467b5b51b16aa932b10d"
+    }
+  },
+  "peer": {
+    "instance": "5c87e9daee674f248e23066487ec8b5d",
+    "phases": [
+      {
+        "id": "be89727491c6409f86fd43e05bac83e7",
+        "affected_leg": "request",
+        "paired_capture_id": "135074b5e3f6415aa16eb3fc6c0f09c8",
+        "body_bytes": 63548,
+        "links": {
+          "self": "/api/sources/cortex/diagnostics/be89727491c6409f86fd43e05bac83e7",
+          "exchange": "/api/sources/cortex/sessions/38af589fb0bb5747808183608ed2eaf4/threads/0dbfbdd020705f438b47e6f259d34ac4/exchanges/a5d8c1a26ece566badf43b8236953e9a",
+          "raw": "/api/sources/cortex/diagnostics/be89727491c6409f86fd43e05bac83e7/raw?prefix_token=be89727491c6409f86fd43e05bac83e7.63548",
+          "interaction": "/api/sources/cortex/interactions/00766789c96254939fc4a7a60b09ceaa"
+        },
+        "sha256": "066bb4b21041bac9204bac6f0cc7130cab754a874abf6311ecbd31395b6e9aca",
+        "role": "recipient initial request"
+      },
+      {
+        "id": "64936b1340204349bfb0fdf2ce5d38bb",
+        "affected_leg": "response",
+        "paired_capture_id": "573150ad8fc74f9197bfefe8bb468e21",
+        "body_bytes": 88398,
+        "links": {
+          "self": "/api/sources/cortex/diagnostics/64936b1340204349bfb0fdf2ce5d38bb",
+          "exchange": "/api/sources/cortex/sessions/38af589fb0bb5747808183608ed2eaf4/threads/c6b9fb023fe052d5b202694da68d902d/exchanges/a2f1bd7abf2a5f98a04795d394b76625",
+          "raw": "/api/sources/cortex/diagnostics/64936b1340204349bfb0fdf2ce5d38bb/raw?prefix_token=64936b1340204349bfb0fdf2ce5d38bb.88398",
+          "interaction": "/api/sources/cortex/interactions/127eb33a48c755d6a0157c8b833e35c3"
+        },
+        "sha256": "b561bfd875170ef0a0def6307fd4bfcdf62a83275cca65c985578ac678a22c3d",
+        "role": "token proposal"
+      },
+      {
+        "id": "2a4b264d763b4ebfa548b9fb789d4590",
+        "affected_leg": "request",
+        "paired_capture_id": "c6c2bbb0ab664134bb89cfba4d710316",
+        "body_bytes": 66613,
+        "links": {
+          "self": "/api/sources/cortex/diagnostics/2a4b264d763b4ebfa548b9fb789d4590",
+          "exchange": "/api/sources/cortex/sessions/38af589fb0bb5747808183608ed2eaf4/threads/c6b9fb023fe052d5b202694da68d902d/exchanges/b7c8129607765f3f96c43f18e67741ea",
+          "raw": "/api/sources/cortex/diagnostics/2a4b264d763b4ebfa548b9fb789d4590/raw?prefix_token=2a4b264d763b4ebfa548b9fb789d4590.66613",
+          "interaction": "/api/sources/cortex/interactions/4bb81d2346c1553f809e52aa51bffe75"
+        },
+        "sha256": "31cf7e17f77bb15f1905b1093029931e47f040f0e5889a1335b2b5d9f1b3f7bb",
+        "role": "reported typed return"
+      },
+      {
+        "id": "a8f3dd3bf431478d90156596b572faba",
+        "affected_leg": "request",
+        "paired_capture_id": "1ca1fe932c37403cac4b6f768600b8d5",
+        "body_bytes": 67174,
+        "links": {
+          "self": "/api/sources/cortex/diagnostics/a8f3dd3bf431478d90156596b572faba",
+          "exchange": "/api/sources/cortex/sessions/38af589fb0bb5747808183608ed2eaf4/threads/c6b9fb023fe052d5b202694da68d902d/exchanges/780cf093037d54bcbbf52b5b22900b57",
+          "raw": "/api/sources/cortex/diagnostics/a8f3dd3bf431478d90156596b572faba/raw?prefix_token=a8f3dd3bf431478d90156596b572faba.67174",
+          "interaction": "/api/sources/cortex/interactions/bd1502ffddc75817a2336e02379e8f6e"
+        },
+        "sha256": "fd5835c755d3353ad4e308c6465be38378b6c45d3d79be1d15b822efe1de65f5",
+        "role": "sender coordination report"
+      },
+      {
+        "id": "1796a0710325477d9b4837c94c5514f6",
+        "affected_leg": "request",
+        "paired_capture_id": "3f81625797324bf7a9b7080020bf46e2",
+        "body_bytes": 64787,
+        "links": {
+          "self": "/api/sources/cortex/diagnostics/1796a0710325477d9b4837c94c5514f6",
+          "exchange": "/api/sources/cortex/sessions/38af589fb0bb5747808183608ed2eaf4/threads/0dbfbdd020705f438b47e6f259d34ac4/exchanges/8adca002a29656959bdb55ea13f7c100",
+          "raw": "/api/sources/cortex/diagnostics/1796a0710325477d9b4837c94c5514f6/raw?prefix_token=1796a0710325477d9b4837c94c5514f6.64787",
+          "interaction": "/api/sources/cortex/interactions/7ff15364e76459069676350301c5418d"
+        },
+        "sha256": "78db7ab80b7446385ee3be6b7d2a412e7c16f76a8f0fa5d97ccb6bf569acf55d",
+        "role": "recipient agent_message request"
+      },
+      {
+        "id": "3f81625797324bf7a9b7080020bf46e2",
+        "affected_leg": "response",
+        "paired_capture_id": "1796a0710325477d9b4837c94c5514f6",
+        "body_bytes": 86481,
+        "links": {
+          "self": "/api/sources/cortex/diagnostics/3f81625797324bf7a9b7080020bf46e2",
+          "exchange": "/api/sources/cortex/sessions/38af589fb0bb5747808183608ed2eaf4/threads/0dbfbdd020705f438b47e6f259d34ac4/exchanges/8adca002a29656959bdb55ea13f7c100",
+          "raw": "/api/sources/cortex/diagnostics/3f81625797324bf7a9b7080020bf46e2/raw?prefix_token=3f81625797324bf7a9b7080020bf46e2.86481",
+          "interaction": "/api/sources/cortex/interactions/7ff15364e76459069676350301c5418d"
+        },
+        "sha256": "0d72a990e54c23238ba00ac2fb1b08f3c5bc0b5edfd122495770de4f4793bf3b",
+        "role": "recipient matched reply"
+      }
+    ],
+    "message": {
+      "provider_item_id": "amsg_01a26118-c2c5-7d00-8712-4243b7c348c8",
+      "coordination_call_id": "call_Nm7MCkB7Xc6Aa31mcilKmrKd",
+      "ciphertext_sha256": "d0e8c3d486c55fccca0c8d4f7813f2aea6014555fab2e5b43244ef28b860d3cd",
+      "native_payload_sha256": "c8034ce1061deeb42806018b64966d147fe62e5bb734884da6e870876f45b455",
+      "native_routes": [
+        "/api/sources/cortex/interactions/ec52b9ccf0405126bb12a4f58b9edb94",
+        "/api/sources/cortex/interactions/fae1a28b13f35a83ac4feb5ab6dcf4be"
+      ]
+    },
+    "tool": {
+      "provider_call_id": "call_HPdKR5kCCDkUphBAnhGcougM",
+      "native_interaction": "/api/sources/cortex/interactions/b98ef04772ed5950b898e5c5fa2f7026",
+      "native_original_caller_and_reporter": "d92e37203a1454b7ac4c073e2e2f9d16",
+      "native_request_payload_sha256": "b2a67db33d85c6dbafc74403735c5549cfabfc3519fe2e954ca2d8359762a413",
+      "native_response_payload_sha256": "412bb50fccae0aa171128f82014f3e6c1488b919576c3c967a46b58e17b1bc3a"
+    }
+  },
+  "controls": {
+    "instance": "control-4db132ada44045c18bbb28e4753f1b0e",
+    "controls_ms": [
+      [
+        "POST",
+        "reviews",
+        201,
+        32.72
+      ],
+      [
+        "POST",
+        "reviews",
+        200,
+        25.75
+      ],
+      [
+        "POST",
+        "reviews",
+        409,
+        31.47
+      ],
+      [
+        "GET",
+        "decision?wait_seconds=25",
+        200,
+        18.76
+      ],
+      [
+        "GET",
+        "decision",
+        404,
+        63.1
+      ],
+      [
+        "POST",
+        "reviews",
+        201,
+        53.86
+      ],
+      [
+        "PATCH",
+        "capture",
+        200,
+        43.92
+      ],
+      [
+        "PATCH",
+        "capture",
+        200,
+        14.05
+      ],
+      [
+        "GET",
+        "decision?wait_seconds=0",
+        202,
+        19.23
+      ],
+      [
+        "POST",
+        "ready",
+        200,
+        47.21
+      ],
+      [
+        "POST",
+        "ready",
+        200,
+        78.32
+      ],
+      [
+        "POST",
+        "reviews",
+        201,
+        28.69
+      ],
+      [
+        "PATCH",
+        "capture",
+        200,
+        14.02
+      ],
+      [
+        "PATCH",
+        "capture",
+        200,
+        42.06
+      ],
+      [
+        "GET",
+        "decision?wait_seconds=0",
+        202,
+        24.98
+      ],
+      [
+        "POST",
+        "cancel",
+        200,
+        34.49
+      ],
+      [
+        "POST",
+        "cancel",
+        200,
+        42.99
+      ],
+      [
+        "GET",
+        "decision?wait_seconds=25",
+        200,
+        40.61
+      ],
+      [
+        "POST",
+        "reviews",
+        201,
+        251.57
+      ],
+      [
+        "POST",
+        "reviews",
+        201,
+        107.84
+      ]
+    ],
+    "captures": {
+      "response": {
+        "bytes": 100,
+        "sha256": "758604bd97893072f2068d8c24bd116d2f9b62ac709965e27520431e4d685e22",
+        "transport_eof": true,
+        "links": {
+          "self": "/api/sources/cortex/diagnostics/1da561842ac54c0ea3dcb193361a1017",
+          "source": "/api/sources/cortex",
+          "exchange": "/api/sources/cortex/sessions/73356bcfaaa05acfbe366fbb42ceaf72/threads/2cfda39ceb7356e3ad888858daff5ec5/exchanges/a96c289e678654cc8017c52cce8a1fcd",
+          "phase": "/api/sources/cortex/sessions/73356bcfaaa05acfbe366fbb42ceaf72/threads/2cfda39ceb7356e3ad888858daff5ec5/exchanges/a96c289e678654cc8017c52cce8a1fcd/response",
+          "content": "/api/sources/cortex/sessions/73356bcfaaa05acfbe366fbb42ceaf72/threads/2cfda39ceb7356e3ad888858daff5ec5/exchanges/a96c289e678654cc8017c52cce8a1fcd/response/content",
+          "raw": "/api/sources/cortex/diagnostics/1da561842ac54c0ea3dcb193361a1017/raw?prefix_token=1da561842ac54c0ea3dcb193361a1017.100",
+          "interaction": "/api/sources/cortex/interactions/c58b2efebd1d5161ac8aaea994e69fcc"
+        }
+      },
+      "cancelled": {
+        "bytes": 100,
+        "sha256": "758604bd97893072f2068d8c24bd116d2f9b62ac709965e27520431e4d685e22",
+        "transport_eof": false,
+        "links": {
+          "self": "/api/sources/cortex/diagnostics/2be4b4d916404f51bf2af52826e59d13",
+          "source": "/api/sources/cortex",
+          "exchange": "/api/sources/cortex/sessions/73356bcfaaa05acfbe366fbb42ceaf72/threads/2cfda39ceb7356e3ad888858daff5ec5/exchanges/b66e9a0f270a5020900aec26a9ba169e",
+          "phase": "/api/sources/cortex/sessions/73356bcfaaa05acfbe366fbb42ceaf72/threads/2cfda39ceb7356e3ad888858daff5ec5/exchanges/b66e9a0f270a5020900aec26a9ba169e/response",
+          "content": "/api/sources/cortex/sessions/73356bcfaaa05acfbe366fbb42ceaf72/threads/2cfda39ceb7356e3ad888858daff5ec5/exchanges/b66e9a0f270a5020900aec26a9ba169e/response/content",
+          "raw": "/api/sources/cortex/diagnostics/2be4b4d916404f51bf2af52826e59d13/raw?prefix_token=2be4b4d916404f51bf2af52826e59d13.100"
+        }
+      },
+      "at-cap": {
+        "bytes": 262144,
+        "sha256": "5013a86561a8831303f84ed3fce1dd35dd075f2da4d07348f7cb3882eada0c0a",
+        "transport_eof": null,
+        "links": {
+          "self": "/api/sources/cortex/diagnostics/bbdf74d572044aedba6fd2b46af1b14d",
+          "source": "/api/sources/cortex",
+          "exchange": "/api/sources/cortex/sessions/73356bcfaaa05acfbe366fbb42ceaf72/threads/2cfda39ceb7356e3ad888858daff5ec5/exchanges/02e2c909f9a5506984e60e31573e5ba7",
+          "phase": "/api/sources/cortex/sessions/73356bcfaaa05acfbe366fbb42ceaf72/threads/2cfda39ceb7356e3ad888858daff5ec5/exchanges/02e2c909f9a5506984e60e31573e5ba7/request",
+          "content": "/api/sources/cortex/sessions/73356bcfaaa05acfbe366fbb42ceaf72/threads/2cfda39ceb7356e3ad888858daff5ec5/exchanges/02e2c909f9a5506984e60e31573e5ba7/request/content",
+          "raw": "/api/sources/cortex/diagnostics/bbdf74d572044aedba6fd2b46af1b14d/raw?prefix_token=bbdf74d572044aedba6fd2b46af1b14d.262144",
+          "interaction": "/api/sources/cortex/interactions/43ff0d51146f5d4383dc9a6d2347d29e"
+        },
+        "interpretation": "complete"
+      },
+      "above-cap": {
+        "bytes": 262145,
+        "sha256": "2a66ced5317c53b4104c2908debd3306e721a9021953d702dedb83a9b379b7bc",
+        "transport_eof": null,
+        "links": {
+          "self": "/api/sources/cortex/diagnostics/99f63d1816be4bc297de520e1d1ad2e8",
+          "source": "/api/sources/cortex",
+          "exchange": "/api/sources/cortex/sessions/73356bcfaaa05acfbe366fbb42ceaf72/threads/2cfda39ceb7356e3ad888858daff5ec5/exchanges/0b86e6f830395e4282170cb310f6534b",
+          "phase": "/api/sources/cortex/sessions/73356bcfaaa05acfbe366fbb42ceaf72/threads/2cfda39ceb7356e3ad888858daff5ec5/exchanges/0b86e6f830395e4282170cb310f6534b/request",
+          "content": "/api/sources/cortex/sessions/73356bcfaaa05acfbe366fbb42ceaf72/threads/2cfda39ceb7356e3ad888858daff5ec5/exchanges/0b86e6f830395e4282170cb310f6534b/request/content",
+          "raw": "/api/sources/cortex/diagnostics/99f63d1816be4bc297de520e1d1ad2e8/raw?prefix_token=99f63d1816be4bc297de520e1d1ad2e8.262145"
+        },
+        "interpretation": "limited"
+      }
+    }
+  },
+  "review_probes": {
+    "conflicting_direct_reference": {
+      "proposed": "/api/sources/cortex/interactions/32f00965a43a532ca6804e41bb712170",
+      "independent": "/api/sources/cortex/interactions/af33c6cafd805f53942d8691a806da71"
+    },
+    "unrelated_previous_response": {
+      "exact": "/api/sources/cortex/interactions/786a39ceb71d5a4884baca09410d2e82"
+    },
+    "typed_fraction_exponent": {
+      "diagnostic": "/api/sources/cortex/diagnostics/58400d388a9f47dea7abb7b459cbac27",
+      "raw_sha256": "ecc2499d530aa84e004cafcb48933fb6de67d06be66bfab9be1f6d5c61a8414f",
+      "distinct_variant_hashes": [
+        "9a231cfb0d51e2f991115fe5c0986856ac6e4796f4664637c38239e8ff1deacd",
+        "f1d447b8a15f6d32d73bb42c11dfdac4e376b34e913f2911c06bfcd2d134b11b",
+        "f542425ac2c3f7d7b2759b7809342210c7a5c678a80eb87ea07e42fe796d3a74",
+        "fa13a4caf2db39ca3cc09c41667a5663e7988b884747cd51b596544a86620c85"
+      ],
+      "native_payload_hash": "b263febc671534646e433b5578aef27720097701627731546f9c1b941965e797"
+    }
+  },
+  "fallback_direct_service": {
+    "fixture": "live-1796925459371",
+    "diagnostic": "/api/sources/cortex/diagnostics/f638e4fa669349e398cc7ec6ba306a89",
+    "append_status": 200,
+    "bytes_before": 2,
+    "bytes_after": 3,
+    "eof": false
+  },
+  "cohort": {
+    "runs": [
+      {
+        "pod": "codex-cortex-pilot-final-a",
+        "instance": "5c87e9daee674f248e23066487ec8b5d",
+        "session": "01a26122-ecc5-7093-b9df-bac40ec5c2c4",
+        "thread": "01a26122-ecc5-7093-b9df-bac40ec5c2c4",
+        "cli_started": 1796926007.8460736,
+        "cli_completed": 1796926017.2229662,
+        "tool": {
+          "link": "/api/sources/cortex/interactions/58bf6389385e5dab8044db39f711a30d",
+          "call_id": "call_6LFSbci2tpPbV6DFSuoHHNlc",
+          "tool_entity": "5832b47cc6335a65b123b6500808ce0b",
+          "tool_name": "exec",
+          "hashes": {
+            "request": "73d29e539cc5ff26bc4de3e3efeae7e86644402f3baf9b81ff24d89175fff26e",
+            "response": "a8f95aad42e41da76cb15178648511aa8dc75f7407377a18f2be5759b5a82227"
+          },
+          "caller": "1830be472167574f92a6861287af0656",
+          "reporter": "1830be472167574f92a6861287af0656",
+          "proposing_capture": "2907f0f533ff4fafb646bb05e33d70ff",
+          "reporting_capture": "e84d6b58bd8e464d9456e73262b14a34"
+        },
+        "captures": [
+          {
+            "affected_leg": "request",
+            "created_at": "2026-12-10T18:06:49.422954+00:00",
+            "completed_at": "2026-12-10T18:06:49.422954+00:00",
+            "body_bytes": 56832,
+            "links": {
+              "self": "/api/sources/cortex/diagnostics/03596d2b601344409ef1d65e42149bd5",
+              "exchange": "/api/sources/cortex/sessions/fca9d30a8f3c5437a06f64821b1b1d90/threads/9be1dc1e48ce52b28a458374eeba486c/exchanges/e1129aaeb91e53ccb44eeaa7151a3ab4",
+              "raw": "/api/sources/cortex/diagnostics/03596d2b601344409ef1d65e42149bd5/raw?prefix_token=03596d2b601344409ef1d65e42149bd5.56832",
+              "interaction": "/api/sources/cortex/interactions/9982b481244f5c6c8326fde91f19159a"
+            },
+            "sha256": "e9db1bc5374c908c84db7cac7db7ec1f1f83151319d21bfffae71a85d31a68b2"
+          },
+          {
+            "affected_leg": "response",
+            "created_at": "2026-12-10T18:06:51.841862+00:00",
+            "completed_at": "2026-12-10T18:06:52.471939+00:00",
+            "body_bytes": 85058,
+            "links": {
+              "self": "/api/sources/cortex/diagnostics/2907f0f533ff4fafb646bb05e33d70ff",
+              "exchange": "/api/sources/cortex/sessions/fca9d30a8f3c5437a06f64821b1b1d90/threads/9be1dc1e48ce52b28a458374eeba486c/exchanges/e1129aaeb91e53ccb44eeaa7151a3ab4",
+              "raw": "/api/sources/cortex/diagnostics/2907f0f533ff4fafb646bb05e33d70ff/raw?prefix_token=2907f0f533ff4fafb646bb05e33d70ff.85058",
+              "interaction": "/api/sources/cortex/interactions/9982b481244f5c6c8326fde91f19159a"
+            },
+            "sha256": "385e7e739bde06f5a5c2f7953dc70f787918da4ff0227f8403784fa91b5a8a9d"
+          },
+          {
+            "affected_leg": "request",
+            "created_at": "2026-12-10T18:06:52.854844+00:00",
+            "completed_at": "2026-12-10T18:06:52.854844+00:00",
+            "body_bytes": 57315,
+            "links": {
+              "self": "/api/sources/cortex/diagnostics/e84d6b58bd8e464d9456e73262b14a34",
+              "exchange": "/api/sources/cortex/sessions/fca9d30a8f3c5437a06f64821b1b1d90/threads/9be1dc1e48ce52b28a458374eeba486c/exchanges/c9c251016e4752748ac5581c6b24460c",
+              "raw": "/api/sources/cortex/diagnostics/e84d6b58bd8e464d9456e73262b14a34/raw?prefix_token=e84d6b58bd8e464d9456e73262b14a34.57315",
+              "interaction": "/api/sources/cortex/interactions/ce7f4cf591895d53a5eab23aab53db33"
+            },
+            "sha256": "6592d91bdfa86d091cde2e1def6ff13186ed576dc3cd6a12871ee3e5242ef828"
+          },
+          {
+            "affected_leg": "response",
+            "created_at": "2026-12-10T18:06:55.159563+00:00",
+            "completed_at": "2026-12-10T18:06:55.750103+00:00",
+            "body_bytes": 85180,
+            "links": {
+              "self": "/api/sources/cortex/diagnostics/ce9d65e124ce487386eee2914317c2d0",
+              "exchange": "/api/sources/cortex/sessions/fca9d30a8f3c5437a06f64821b1b1d90/threads/9be1dc1e48ce52b28a458374eeba486c/exchanges/c9c251016e4752748ac5581c6b24460c",
+              "raw": "/api/sources/cortex/diagnostics/ce9d65e124ce487386eee2914317c2d0/raw?prefix_token=ce9d65e124ce487386eee2914317c2d0.85180",
+              "interaction": "/api/sources/cortex/interactions/ce7f4cf591895d53a5eab23aab53db33"
+            },
+            "sha256": "e59ce226754ae68bc300f3478cc8adb8db2058f3fb804ca5ba68a0faad84b473"
+          }
+        ],
+        "first_exchange": [
+          "2026-12-10T18:06:49.422954+00:00",
+          "2026-12-10T18:06:52.471939+00:00"
+        ],
+        "phase_id": "3x-bcf8f1-request"
+      },
+      {
+        "pod": "codex-cortex-pilot-final-b",
+        "instance": "c44b1c2a790f4f93a27c9832e4c4b1da",
+        "session": "01a26122-ec0a-7d71-9877-f8a06cabcc61",
+        "thread": "01a26122-ec0a-7d71-9877-f8a06cabcc61",
+        "cli_started": 1796926007.8434918,
+        "cli_completed": 1796926016.417522,
+        "tool": {
+          "link": "/api/sources/cortex/interactions/21f25b4265b854e2be075b143b52b5de",
+          "call_id": "call_r8k1dm4XcIYyEDZ5RugQC5wq",
+          "tool_entity": "5832b47cc6335a65b123b6500808ce0b",
+          "tool_name": "exec",
+          "hashes": {
+            "request": "6e7caa3528243856ebbd4733f3cae366b97aaa79cb121b1af9dfa6b4ebe2c881",
+            "response": "931c56e19bb441578c099aca79f3ffa3d76f9bff5bf2ecb90b479d1c73a0c96f"
+          },
+          "caller": "5b16a948c4155911b7e78e68399ddd0e",
+          "reporter": "5b16a948c4155911b7e78e68399ddd0e",
+          "proposing_capture": "ea6bdedc928844aeaf40ab68439a695b",
+          "reporting_capture": "9b8e2a4dea934c089e39ede267027805"
+        },
+        "captures": [
+          {
+            "affected_leg": "request",
+            "created_at": "2026-12-10T18:06:49.418132+00:00",
+            "completed_at": "2026-12-10T18:06:49.418132+00:00",
+            "body_bytes": 56832,
+            "links": {
+              "self": "/api/sources/cortex/diagnostics/1d218cd59c544b75bf6ff3a08be5bf58",
+              "exchange": "/api/sources/cortex/sessions/efb4ff29cc3e5e8f9a632020f52966fb/threads/581f951bdf4857f99facbf6971018b68/exchanges/c88fc3b6d83859c5892ab26d85002e59",
+              "raw": "/api/sources/cortex/diagnostics/1d218cd59c544b75bf6ff3a08be5bf58/raw?prefix_token=1d218cd59c544b75bf6ff3a08be5bf58.56832",
+              "interaction": "/api/sources/cortex/interactions/158b9ba0486757758b59908285d7e852"
+            },
+            "sha256": "efa050ab4e68f3a4361fe66e6f94111520ba77baeb5c224ee579ff0d52355254"
+          },
+          {
+            "affected_leg": "response",
+            "created_at": "2026-12-10T18:06:51.162073+00:00",
+            "completed_at": "2026-12-10T18:06:51.741551+00:00",
+            "body_bytes": 85280,
+            "links": {
+              "self": "/api/sources/cortex/diagnostics/ea6bdedc928844aeaf40ab68439a695b",
+              "exchange": "/api/sources/cortex/sessions/efb4ff29cc3e5e8f9a632020f52966fb/threads/581f951bdf4857f99facbf6971018b68/exchanges/c88fc3b6d83859c5892ab26d85002e59",
+              "raw": "/api/sources/cortex/diagnostics/ea6bdedc928844aeaf40ab68439a695b/raw?prefix_token=ea6bdedc928844aeaf40ab68439a695b.85280",
+              "interaction": "/api/sources/cortex/interactions/158b9ba0486757758b59908285d7e852"
+            },
+            "sha256": "263146cb1c290c118dc76bc30e05cd70fc4cd71016ff78a0fa2eda8bb8f15eff"
+          },
+          {
+            "affected_leg": "request",
+            "created_at": "2026-12-10T18:06:52.094271+00:00",
+            "completed_at": "2026-12-10T18:06:52.094271+00:00",
+            "body_bytes": 57315,
+            "links": {
+              "self": "/api/sources/cortex/diagnostics/9b8e2a4dea934c089e39ede267027805",
+              "exchange": "/api/sources/cortex/sessions/efb4ff29cc3e5e8f9a632020f52966fb/threads/581f951bdf4857f99facbf6971018b68/exchanges/7ed58d6bdffc5e559dd422c1b68548bd",
+              "raw": "/api/sources/cortex/diagnostics/9b8e2a4dea934c089e39ede267027805/raw?prefix_token=9b8e2a4dea934c089e39ede267027805.57315",
+              "interaction": "/api/sources/cortex/interactions/1433dbfafd425f93885175c7fa7ee4c2"
+            },
+            "sha256": "e961284f3475cf0af86cc316fed0e3d549a67a5319e3a3750585f0948aa89200"
+          },
+          {
+            "affected_leg": "response",
+            "created_at": "2026-12-10T18:06:53.855759+00:00",
+            "completed_at": "2026-12-10T18:06:54.434036+00:00",
+            "body_bytes": 85434,
+            "links": {
+              "self": "/api/sources/cortex/diagnostics/1f86cc46ad544e4d9550f4917a85d76f",
+              "exchange": "/api/sources/cortex/sessions/efb4ff29cc3e5e8f9a632020f52966fb/threads/581f951bdf4857f99facbf6971018b68/exchanges/7ed58d6bdffc5e559dd422c1b68548bd",
+              "raw": "/api/sources/cortex/diagnostics/1f86cc46ad544e4d9550f4917a85d76f/raw?prefix_token=1f86cc46ad544e4d9550f4917a85d76f.85434",
+              "interaction": "/api/sources/cortex/interactions/1433dbfafd425f93885175c7fa7ee4c2"
+            },
+            "sha256": "c6b28907dc828ccb3c9e1ed662f005b29e30fb9578b5b01735771235ba121255"
+          }
+        ],
+        "first_exchange": [
+          "2026-12-10T18:06:49.418132+00:00",
+          "2026-12-10T18:06:51.741551+00:00"
+        ],
+        "phase_id": "a-106760-request"
+      },
+      {
+        "pod": "codex-cortex-pilot-final-c",
+        "instance": "625e3eb93ea641b592273043ddbb2bbd",
+        "session": "01a26122-ec61-7ee1-b811-4b9d5b9dce04",
+        "thread": "01a26122-ec61-7ee1-b811-4b9d5b9dce04",
+        "cli_started": 1796926007.8435674,
+        "cli_completed": 1796926016.3093896,
+        "tool": {
+          "link": "/api/sources/cortex/interactions/c3997f9d5e125bb08ee8c0a7dd007660",
+          "call_id": "call_Uinwyz9vrGxJX9pYQl2xELUl",
+          "tool_entity": "5832b47cc6335a65b123b6500808ce0b",
+          "tool_name": "exec",
+          "hashes": {
+            "request": "600835bae366af97cf800abf95384c93421aa9ea59edd6c37c0ea8ee1fc0c149",
+            "response": "a98f8dbf3c458e45fdf702a4f04836f94a1ae4b55d05879a866c04899d9633da"
+          },
+          "caller": "d1236b68bed85a498ed08577a5c9dca1",
+          "reporter": "d1236b68bed85a498ed08577a5c9dca1",
+          "proposing_capture": "172544c966dc4211a25fcea9c2b124d3",
+          "reporting_capture": "5424e7ffdcc84c42b0a3c9b5ee140427"
+        },
+        "captures": [
+          {
+            "affected_leg": "request",
+            "created_at": "2026-12-10T18:06:49.514257+00:00",
+            "completed_at": "2026-12-10T18:06:49.514257+00:00",
+            "body_bytes": 56832,
+            "links": {
+              "self": "/api/sources/cortex/diagnostics/eabc2b65b3334fecbbc81a892b8102f8",
+              "exchange": "/api/sources/cortex/sessions/e502dc84008d59b886307b23769e45ca/threads/e3fff4c956205b149686eb4d3bc08228/exchanges/0e4989b84f0c5823952a3c8ae114c488",
+              "raw": "/api/sources/cortex/diagnostics/eabc2b65b3334fecbbc81a892b8102f8/raw?prefix_token=eabc2b65b3334fecbbc81a892b8102f8.56832",
+              "interaction": "/api/sources/cortex/interactions/3e8d71670ec053998d647139c6152bde"
+            },
+            "sha256": "285b1994f8dda6de5a1c8fbab05fdfcf54695ec3acc226521d68b4477a3f1dc5"
+          },
+          {
+            "affected_leg": "response",
+            "created_at": "2026-12-10T18:06:51.474457+00:00",
+            "completed_at": "2026-12-10T18:06:51.987304+00:00",
+            "body_bytes": 84825,
+            "links": {
+              "self": "/api/sources/cortex/diagnostics/172544c966dc4211a25fcea9c2b124d3",
+              "exchange": "/api/sources/cortex/sessions/e502dc84008d59b886307b23769e45ca/threads/e3fff4c956205b149686eb4d3bc08228/exchanges/0e4989b84f0c5823952a3c8ae114c488",
+              "raw": "/api/sources/cortex/diagnostics/172544c966dc4211a25fcea9c2b124d3/raw?prefix_token=172544c966dc4211a25fcea9c2b124d3.84825",
+              "interaction": "/api/sources/cortex/interactions/3e8d71670ec053998d647139c6152bde"
+            },
+            "sha256": "8a29c5e6d22b4e8d502f54f91c40b4bfb6758f545516c41b54b62130bce0cab3"
+          },
+          {
+            "affected_leg": "request",
+            "created_at": "2026-12-10T18:06:52.332955+00:00",
+            "completed_at": "2026-12-10T18:06:52.332955+00:00",
+            "body_bytes": 57315,
+            "links": {
+              "self": "/api/sources/cortex/diagnostics/5424e7ffdcc84c42b0a3c9b5ee140427",
+              "exchange": "/api/sources/cortex/sessions/e502dc84008d59b886307b23769e45ca/threads/e3fff4c956205b149686eb4d3bc08228/exchanges/4c3d848f6bf059cebf97c55358ecaa8a",
+              "raw": "/api/sources/cortex/diagnostics/5424e7ffdcc84c42b0a3c9b5ee140427/raw?prefix_token=5424e7ffdcc84c42b0a3c9b5ee140427.57315",
+              "interaction": "/api/sources/cortex/interactions/2072f4bd67785cb196672bae0abed42c"
+            },
+            "sha256": "2d834c6d81cb835058f7691a44d4ff806a1ac8a89c1752144e5650a728d8902f"
+          },
+          {
+            "affected_leg": "response",
+            "created_at": "2026-12-10T18:06:54.162853+00:00",
+            "completed_at": "2026-12-10T18:06:54.706984+00:00",
+            "body_bytes": 84914,
+            "links": {
+              "self": "/api/sources/cortex/diagnostics/6391cef40e994a39b6f31a2d88d026f2",
+              "exchange": "/api/sources/cortex/sessions/e502dc84008d59b886307b23769e45ca/threads/e3fff4c956205b149686eb4d3bc08228/exchanges/4c3d848f6bf059cebf97c55358ecaa8a",
+              "raw": "/api/sources/cortex/diagnostics/6391cef40e994a39b6f31a2d88d026f2/raw?prefix_token=6391cef40e994a39b6f31a2d88d026f2.84914",
+              "interaction": "/api/sources/cortex/interactions/2072f4bd67785cb196672bae0abed42c"
+            },
+            "sha256": "835043e2b38142e12dd9d04b4d5a3991279da41a33b16dafdc49bce0db503d74"
+          }
+        ],
+        "first_exchange": [
+          "2026-12-10T18:06:49.514257+00:00",
+          "2026-12-10T18:06:51.987304+00:00"
+        ],
+        "phase_id": "x-96fb1e-request"
+      }
+    ],
+    "first_exchange_overlap_seconds": 2.227,
+    "controls": {
+      "codex-cortex-pilot-final-a": {
+        "POST create HTTP/1.1 201": 4,
+        "GET decision HTTP/1.1 200": 4,
+        "PATCH capture HTTP/1.1 200": 44,
+        "POST ready HTTP/1.1 200": 2
+      },
+      "codex-cortex-pilot-final-b": {
+        "POST create HTTP/1.1 201": 4,
+        "GET decision HTTP/1.1 200": 4,
+        "PATCH capture HTTP/1.1 200": 44,
+        "POST ready HTTP/1.1 200": 2,
+        "GET decision HTTP/1.1 404": 1
+      },
+      "codex-cortex-pilot-final-c": {
+        "POST create HTTP/1.1 201": 4,
+        "GET decision HTTP/1.1 200": 4,
+        "PATCH capture HTTP/1.1 200": 44,
+        "POST ready HTTP/1.1 200": 2
+      }
+    },
+    "cross_instance_wait_status": 404,
+    "peak_cpu_millicores_memory_working_set_mib_samples": {
+      "dg399-preview-risk-trace-trigger-7888978d68-pb8cw/risk-trace-trigger": [
+        1.9,
+        56.8,
+        7
+      ],
+      "dg399-preview-opa-76745cdb94-tgm8l/dg399-preview-opa": [
+        0.3,
+        18.2,
+        7
+      ],
+      "dg399-preview-classification-74c4cc57b4-lzqfz/classification": [
+        32.0,
+        424.5,
+        7
+      ],
+      "codex-cortex-pilot-final-c/codex": [
+        85.0,
+        13.1,
+        7
+      ],
+      "codex-cortex-pilot-final-c/cortex": [
+        200.7,
+        89.3,
+        7
+      ],
+      "dg399-preview-leg-ready-868b68bf68-pb49h/leg-ready": [
+        6.0,
+        61.6,
+        7
+      ],
+      "codex-cortex-pilot-final-b/codex": [
+        71.2,
+        13.4,
+        7
+      ],
+      "codex-cortex-pilot-final-b/cortex": [
+        203.9,
+        34.0,
+        7
+      ],
+      "dg399-preview-data-lineage-5fdd99c4dd-ngk2c/data-lineage": [
+        1.6,
+        47.7,
+        7
+      ],
+      "dg399-preview-label-lineage-5b57b777b8-4x8sf/label-lineage": [
+        932.4,
+        54.0,
+        7
+      ],
+      "dg399-preview-postgres-0/postgres": [
+        982.2,
+        208.5,
+        7
+      ],
+      "codex-cortex-pilot-final-a/cortex": [
+        182.0,
+        79.9,
+        7
+      ],
+      "codex-cortex-pilot-final-a/codex": [
+        19.3,
+        42.0,
+        7
+      ],
+      "dg399-preview-worker-585f9ddbfb-rx57t/capture": [
+        35.7,
+        52.7,
+        7
+      ],
+      "dg399-preview-api-5fdfdbbfd8-bmlz7/ui": [
+        49.5,
+        92.3,
+        7
+      ]
+    }
+  }
+}

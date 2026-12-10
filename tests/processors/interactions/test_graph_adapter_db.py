@@ -140,7 +140,7 @@ def test_enum_accepts_every_emitted_kind(configured_db: str) -> None:
 def test_graph_legs_persist_request_response_from_own_edges(configured_db: str) -> None:
     """ADR-0025: the graph adapter's request/response legs land in
     ``interaction_legs`` with each leg's OWN edge data — the request leg's ``seq``
-    (the request edge's ``order``) strictly precedes the response leg's, and step
+    strictly precedes the response leg's, and step
     4b never widens a graph-supplied leg. For the A2A-delegation trace the two
     legs anchor on different spans, so the response leg's ``occurred_at`` is the
     responding agent's own completion time, distinct from the request edge's."""
@@ -167,7 +167,7 @@ def test_graph_legs_persist_request_response_from_own_edges(configured_db: str) 
     for iid, legs in by_ix.items():
         assert set(legs) == {"request", "response"}, iid
         (req_occ, req_seq), (resp_occ, resp_seq) = legs["request"], legs["response"]
-        # order-derived seq: request edge precedes its response edge.
+        # The request edge is inserted before its response edge.
         assert req_seq < resp_seq, f"{iid}: req seq {req_seq} !< resp seq {resp_seq}"
         # step 4b left the graph-supplied occurred_at intact (response is the
         # responding span's completion, so never before the request's start).
@@ -239,9 +239,7 @@ def test_persisted_leg_seq_is_globally_unique_and_matches_expected_order(
     # (1) No two persisted legs share a seq — the exact invariant the self-pair
     # bug violated (72 legs / 50 distinct seq in the live DB before the fix).
     assert len(set(seqs)) == len(seqs), f"duplicate leg seq persisted: {seqs}"
-    assert seqs == sorted(seqs) and seqs[0] == 0 and seqs[-1] == len(seqs) - 1, (
-        f"seq is not the dense 0..N-1 ordinal: {seqs}"
-    )
+    assert seqs == sorted(seqs) and seqs[0] > 0
 
     # (2) The seq ordering reproduces the human-validated execution order. The
     # interaction stores caller→callee (the request sense); a response leg's

@@ -74,7 +74,7 @@ import os
 import threading
 from collections.abc import Callable, Mapping
 
-from data_governance import db
+from data_governance import db, json_numbers
 from data_governance.label_lineage import cross, find, fold
 from data_governance.label_lineage.units import Occurrence, Site, Unit
 from data_governance.label_lineage.value import Value
@@ -83,7 +83,7 @@ from data_governance.processors import _driver
 from data_governance.processors import readiness_cursor as rc
 from data_governance.processors.data_lineage import memory
 from data_governance.processors.data_lineage.traversal import Entity
-from data_governance.processors.trace_lock import lock_trace
+from data_governance.processors.trace_lock import lock_trace, lock_traces
 
 from . import store
 
@@ -125,10 +125,11 @@ def configured() -> Config:
 
 _FETCH_SQL = """
 SELECT i.trace_id, l.seq, l.leg_type::text,
-       (i.trace_id IS NOT NULL AND (l.payload_hash IS NULL OR pc.content_hash IS NOT NULL)) AS ready
+       (i.trace_id IS NOT NULL AND (l.payload_hash IS NULL OR pc.content_hash IS NOT NULL OR f.content_hash IS NOT NULL)) AS ready
   FROM interaction_legs l
   LEFT JOIN interactions i ON i.id = l.interaction_id
   LEFT JOIN payload_classifications pc ON pc.content_hash = l.payload_hash
+  LEFT JOIN payload_classification_failures f ON f.content_hash = l.payload_hash
  WHERE l.seq > %s
  ORDER BY l.seq ASC
  LIMIT %s
@@ -161,8 +162,12 @@ def load_trace(tx: db.Transaction, trace_id: str, config: Config | None = None) 
         for r in tx.fetch_all("SELECT id, natural_key, kind::text FROM entities WHERE id = ANY(%s)",
                               (entity_ids,))
     }
-    payloads = dict(tx.fetch_all(
-        "SELECT content_hash, content FROM interaction_payloads WHERE content_hash = ANY(%s)", (hashes,)))
+    payloads = {
+        payload_hash: json_numbers.loads(content)
+        for payload_hash, content in tx.fetch_all(
+            "SELECT content_hash, content::text FROM interaction_payloads WHERE content_hash = ANY(%s)", (hashes,),
+        )
+    }
     findings = {
         r[0]: list(r[1] or [])
         for r in tx.fetch_all(
@@ -360,11 +365,8 @@ def _drain_ready(spec: _driver.StreamSpec[ReadyLeg], cursor: int, config: Config
         by_seq = {leg.seq: leg for leg in batch}
         traces = sorted({by_seq[item.seq].trace_id for item in result.delivered})
         with db.transaction() as tx:
-            # Take every trace lock before queue/derived-row locks, in sorted
-            # order, because this cursor transaction can cover several traces.
-            # Then the fence, before anything is read or written.
-            for trace_id in traces:
-                lock_trace(tx, trace_id)
+            # Match the publisher's advisory lock order before taking row locks.
+            lock_traces(tx, traces)
             _driver.advance_from(tx, spec.processor_name, cursor, result.cursor, stamp)
             queued = tx.fetch_all(
                 "SELECT trace_id, generation FROM label_lineage_dirty_traces WHERE trace_id = ANY(%s)",

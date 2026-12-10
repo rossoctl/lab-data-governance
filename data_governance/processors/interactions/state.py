@@ -31,9 +31,11 @@ exercised (slice #73 adds the tripwire).
 
 from __future__ import annotations
 
+import json
 from typing import TYPE_CHECKING, Any
 
 from data_governance import db
+from data_governance.processors.native_publication import lock_publication
 from data_governance.retrieval import Span
 
 # _COLUMNS / _row_to_span are private helpers of the spans submodule; imported
@@ -494,40 +496,59 @@ def flush(
         them.
       - a ``{interaction_id: [LegRow, ...]}`` map — the GRAPH algorithm
         (``graph_driver.py``, built by ``graph_adapter.adapt``). Each leg carries
-        its OWN edge's occurred_at / payload / error / ``order``→seq; step 4b
+        its OWN edge's occurred_at / payload / error. The edge order governs
+        insertion order and the database assigns each stream sequence. Step 4b
         leaves these authoritative legs untouched.
     """
+    payload_rows = [
+        (p.content_hash, json.dumps(p.content, default=str), p.byte_size)
+        for p in proc.payloads.values()
+    ]
+    leg_rows = []
+    graph_legs = []
+    for ix in proc.interactions_by_anchor.values():
+        supplied = legs_by_ix.get(ix.id) if legs_by_ix is not None else None
+        if supplied is None:
+            leg_rows.extend(
+                (ix.id, leg_type, occurred_at, payload_hash, content_kind, ix.error)
+                for leg_type, occurred_at, payload_hash, content_kind in _legs_of(ix)
+            )
+        else:
+            graph_legs.extend((ix.id, leg) for leg in supplied)
+    leg_rows.extend(
+        (ix_id, leg.leg_type, leg.occurred_at, leg.payload_hash, leg.content_kind, leg.error)
+        for ix_id, leg in sorted(graph_legs, key=lambda row: row[1].seq)
+    )
+    lock_publication(tx, (span.trace_id,))
+
     # 1. entities — id is deterministic (uuid5 of natural_key), so re-derives
     #    collapse on natural_key.
     for e in proc.entities.values():
         tx.execute(
             "INSERT INTO entities (id, kind, natural_key, display_name, "
-            "project_name, detected_from, seq, original_seq) "
-            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s) "
+            "project_name, detected_from, original_seq) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s) "
             "ON CONFLICT (natural_key) DO UPDATE SET "
             "display_name = EXCLUDED.display_name, "
             "project_name = EXCLUDED.project_name, "
-            "detected_from = EXCLUDED.detected_from, "
-            "seq = EXCLUDED.seq",
+            "detected_from = EXCLUDED.detected_from",
             (e.id, e.kind, e.natural_key, e.display_name, e.project_name,
-             e.detected_from, e.seq, e.original_seq),
+             e.detected_from, e.original_seq),
         )
 
     # 2. payloads — content-addressed.
-    import json as _json
-
-    for p in proc.payloads.values():
+    for payload_row in payload_rows:
         tx.execute(
             "INSERT INTO interaction_payloads (content_hash, content, byte_size) "
             "VALUES (%s, %s::jsonb, %s) ON CONFLICT (content_hash) DO NOTHING",
-            (p.content_hash, _json.dumps(p.content, default=str), p.byte_size),
+            payload_row,
         )
 
     # 3. interactions + interaction_legs (ADR-0025 boundary projection).
     #    The verified in-memory Interaction is still ONE object per anchor;
     #    the split into a parent identity row + a request leg + a response leg
     #    happens HERE, at the write boundary, so procedure.py is unchanged.
-    #    id / seq deterministic; parent_interaction_id written directly.
+    #    Interaction IDs are deterministic and parent_interaction_id is written directly.
     #
     #    Parent = identity shared across both legs (id, trace_id,
     #    parent_interaction_id, caller/callee, summary). No seq on the parent.
@@ -549,62 +570,21 @@ def flush(
             (ix.id, ix.trace_id, ix.parent_interaction_id, ix.caller_entity_id,
              ix.callee_entity_id, ix.summary),
         )
-        # Explicit per-leg rows when the graph algorithm supplied them, else the
-        # streaming derived-leg projection. The two algorithms differ in ONE way
-        # the leg INSERT must respect (ADR-0027 reversal, issue #123):
-        #
-        #   - GRAPH (supplied is not None): each leg carries its OWN edge-derived
-        #     ``seq`` (its global ``order``, request < its response, dense 0..N-1),
-        #     so we insert ``seq`` EXPLICITLY and keep those authoritative values.
-        #   - STREAMING (supplied is None): the leg ``seq`` is now DB-owned — we
-        #     OMIT the ``seq`` column so the ``nextval('interaction_legs_seq')``
-        #     DEFAULT (migration 0009) assigns it. ``_legs_of`` emits the request
-        #     leg first, so ``nextval`` gives the request the lower seq — request
-        #     < response falls out of a plain ``ORDER BY seq`` with no ``leg_type``
-        #     tiebreaker. Each leg now has a distinct seq (the two legs no longer
-        #     share ``ix.seq``), which is what lets a leg-readiness consumer order
-        #     and cursor on a single BIGINT.
-        #
-        # In BOTH branches ``seq`` is DROPPED from the ``ON CONFLICT ... DO UPDATE
-        # SET``: a re-derive must PRESERVE a leg's once-assigned seq. For streaming
-        # that keeps the DB-owned nextval value stable across a cursor-reset
-        # re-drain (only cosmetic sequence gaps from the discarded insert attempt);
-        # for graph the supplied seq is deterministic, so leaving it out of the SET
-        # is a no-op (EXCLUDED.seq already equals the stored value). Preserving seq
-        # is what keeps replay determinism / crash recovery from reshuffling seqs a
-        # downstream consumer already delivered.
-        supplied = legs_by_ix.get(ix.id) if legs_by_ix is not None else None
-        if supplied is not None:
-            for leg in supplied:
-                tx.execute(
-                    "INSERT INTO interaction_legs (interaction_id, leg_type, "
-                    "occurred_at, payload_hash, content_kind, error, seq) "
-                    "VALUES (%s, %s, %s, %s, %s, %s, %s) "
-                    "ON CONFLICT (interaction_id, leg_type) DO UPDATE SET "
-                    "occurred_at = EXCLUDED.occurred_at, "
-                    "payload_hash = EXCLUDED.payload_hash, "
-                    "content_kind = EXCLUDED.content_kind, "
-                    "error = EXCLUDED.error",
-                    (ix.id, leg.leg_type, leg.occurred_at, leg.payload_hash,
-                     leg.content_kind, leg.error, leg.seq),
-                )
-        else:
-            # occurred_at may be NULL if the span had no start/end yet; the
-            # authoritative recompute (step 4b) folds the leg's territory in.
-            # ``seq`` is intentionally omitted → DB-owned nextval DEFAULT.
-            for leg_type, occurred_at, payload_hash, content_kind in _legs_of(ix):
-                tx.execute(
-                    "INSERT INTO interaction_legs (interaction_id, leg_type, "
-                    "occurred_at, payload_hash, content_kind, error) "
-                    "VALUES (%s, %s, %s, %s, %s, %s) "
-                    "ON CONFLICT (interaction_id, leg_type) DO UPDATE SET "
-                    "occurred_at = EXCLUDED.occurred_at, "
-                    "payload_hash = EXCLUDED.payload_hash, "
-                    "content_kind = EXCLUDED.content_kind, "
-                    "error = EXCLUDED.error",
-                    (ix.id, leg_type, occurred_at, payload_hash,
-                     content_kind, ix.error),
-                )
+
+    # First inserts take a stream sequence from the database. Corrections keep
+    # the original cursor position and continue to use the existing triggers.
+    for leg_row in leg_rows:
+        tx.execute(
+            "INSERT INTO interaction_legs (interaction_id, leg_type, "
+            "occurred_at, payload_hash, content_kind, error) "
+            "VALUES (%s, %s, %s, %s, %s, %s) "
+            "ON CONFLICT (interaction_id, leg_type) DO UPDATE SET "
+            "occurred_at = EXCLUDED.occurred_at, "
+            "payload_hash = EXCLUDED.payload_hash, "
+            "content_kind = EXCLUDED.content_kind, "
+            "error = EXCLUDED.error",
+            leg_row,
+        )
 
     # 4. interaction_spans — scoped to the span_ids _repair_after_arrival
     #    actually re-derived this dispatch (proc._repaired_span_ids), NOT the

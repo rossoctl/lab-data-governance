@@ -30,7 +30,7 @@ import re
 from typing import Any
 
 from data_governance import db
-from data_governance.processors.trace_lock import lock_trace
+from data_governance.processors.native_publication import lock_publication
 from data_governance.retrieval import Span
 from data_governance.retrieval.spans import _COLUMNS, _row_to_span
 from data_governance.sidecar_facts import Kinds, classify_attrs
@@ -168,7 +168,7 @@ class _Payload:
     0022). The same bytes referenced from two legs are one row with two kinds."""
 
     content_hash: str
-    content: Any
+    json_content: str
     byte_size: int
 
 
@@ -240,7 +240,7 @@ def _mk_payload(value: Any) -> _Payload | None:
         return None
     content = _coerce(value)
     canon = _canonical_bytes(content)
-    return _Payload(_hash_payload(canon), content, len(canon))
+    return _Payload(_hash_payload(canon), canon.decode("utf-8"), len(canon))
 
 
 def _outcome_error(resp: Span | None) -> bool | None:
@@ -377,11 +377,25 @@ def derive_trace(tx: db.Transaction, trace_id: str) -> None:
     the current span set, then retires only globally unreferenced provisional
     host:port agent/tool entities.
 
-    Takes the trace's writer lock first, so the span read, the plan and the
-    deletes all happen while no lineage derivation of the trace is in progress
-    (see :mod:`data_governance.processors.trace_lock`)."""
-    lock_trace(tx, trace_id)
-    _write(tx, plan_trace(trace_id, _fetch_trace_spans(tx, trace_id)))
+    Plan before taking publication and trace locks. Recheck the span versions
+    after waiting, so an older plan cannot overwrite a newer reconciliation.
+    Receiver finalization assigns a fresh span seq.
+    """
+    while True:
+        plan = plan_trace(trace_id, _fetch_trace_spans(tx, trace_id))
+        expected = {(span.span_id, span.seq) for span in plan.all_spans}
+        tx.execute("SAVEPOINT sidecar_publication")
+        lock_publication(tx, (trace_id,))
+        versions = tx.fetch_all(
+            "SELECT span_id, seq FROM spans WHERE trace_id = %s", (trace_id,)
+        )
+        if expected == set(versions):
+            _write(tx, plan)
+            tx.execute("RELEASE SAVEPOINT sidecar_publication")
+            return
+        # Rolling back the subtransaction also releases its advisory locks.
+        tx.execute("ROLLBACK TO SAVEPOINT sidecar_publication")
+        tx.execute("RELEASE SAVEPOINT sidecar_publication")
 
 
 def plan_trace(trace_id: str, all_spans: list[Span]) -> _Plan:
@@ -519,20 +533,12 @@ def _upsert_entity(tx: db.Transaction, ent: _Entity, seq: int) -> str:
     eid = _entity_id(ent.natural_key)
     tx.execute(
         "INSERT INTO entities (id, kind, natural_key, display_name, project_name, "
-        "namespace, detected_from, seq, original_seq) "
-        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) "
-        # seq is deliberately NOT in the update list: this algorithm re-derives
-        # the whole trace on every arriving span, and the entity_ready stream
-        # (ADR-0027) reads ``entities WHERE seq > cursor``. Taking the new seq
-        # (EXCLUDED.seq) would rewrite every entity to the newest span's seq on
-        # each drain, so a delivered entity kept reappearing ahead of the
-        # cursor; lowering it (LEAST) could instead drop a not-yet-read entity
-        # BELOW the cursor. Leaving seq exactly as inserted keeps first
-        # detection monotone and delivered exactly once.
+        "namespace, detected_from, original_seq) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s) "
         "ON CONFLICT (natural_key) DO UPDATE SET display_name = EXCLUDED.display_name, "
         "namespace = EXCLUDED.namespace, detected_from = EXCLUDED.detected_from",
         (eid, ent.kind, ent.natural_key, ent.ident, None, ent.namespace,
-         "sidecar lineage span", seq, seq),
+         "sidecar lineage span", seq),
     )
     return eid
 
@@ -543,7 +549,7 @@ def _upsert_payload(tx: db.Transaction, pl: _Payload | None) -> str | None:
     tx.execute(
         "INSERT INTO interaction_payloads (content_hash, content, byte_size) "
         "VALUES (%s, %s::jsonb, %s) ON CONFLICT (content_hash) DO NOTHING",
-        (pl.content_hash, json.dumps(pl.content, default=str), pl.byte_size),
+        (pl.content_hash, pl.json_content, pl.byte_size),
     )
     return pl.content_hash
 
@@ -565,8 +571,7 @@ def _legs_of(row: _Row) -> list[tuple[str, Any, str | None, str | None, bool | N
     consumer acting on the request leg must not read a verdict that arrived
     later as if it were request-time).
 
-    Leg ``seq`` is not projected here: it is DB-owned (``nextval``, the
-    migration-0009 DEFAULT) and assigned once at first INSERT. Request-seq <
+    The database allocates leg ``seq`` on first insert. Request-seq <
     response-seq holds structurally: a response leg is only derivable once its
     request span exists, and the request leg is inserted first — either in the
     same transaction (request emitted first) or in an earlier drain (response
@@ -640,11 +645,8 @@ def _write(tx: db.Transaction, plan: _Plan) -> None:
             (parent_ix, row.interaction_id, parent_ix),
         )
 
-    # 3. interaction_legs — observed legs (see _legs_of). ``seq`` is OMITTED so
-    #    the column DEFAULT (nextval, migration 0009) assigns it once at first
-    #    INSERT, and it is absent from DO UPDATE so a re-derive preserves the
-    #    once-assigned value — the post-#123 DB-owned model shared with the
-    #    streaming branch of state.flush (only cosmetic nextval gaps on replay).
+    # 3. interaction_legs — observed legs (see _legs_of). The column default
+    #    allocates seq and the update path keeps the original allocation.
     for row in want.values():
         for leg_type, occurred_at, payload_hash, content_kind, error in _legs_of(row):
             tx.execute(

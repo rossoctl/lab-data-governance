@@ -57,11 +57,12 @@ import json
 from collections.abc import Callable
 
 from data_governance import db
+from data_governance.capture_source.analysis_evidence import current_risk_input
 from data_governance.processors.leg_ready import metrics as leg_ready_metrics
 from data_governance.risk.engine import labels, utils
 from data_governance.risk.engine.evidence import gather_evidence
 from data_governance.risk.engine.opa import OpaClient, OpaError
-from data_governance.risk.rules.rego import FALLBACK_RULE_ID
+from data_governance.risk.rules.rego import CLASSIFICATION_FAILURE_RULE_ID, FALLBACK_RULE_ID
 
 __all__ = ["RecordWrite", "compute_interaction_risk", "prepare_early_block", "prepare_interaction_risk"]
 
@@ -311,6 +312,8 @@ def _get_or_refresh_decision(
 
     decision = _ask(opa_client, interaction_id, _opa_input(evidence, evidence.inherited))
     with db.transaction() as tx:
+        if not current_risk_input(tx, interaction_id, evidence.capture_input):
+            return decision
         tx.execute(_LOCK_SQL, (_lock_key(interaction_id),))
         cached = _cached_decision(tx, interaction_id, fingerprint)
         if cached is not None:
@@ -373,6 +376,7 @@ def _record_params(
     classifications: dict,
     decision: utils.PolicyDecision,
     inherited: labels.Inherited | None = None,
+    capture_input: dict | None = None,
 ) -> tuple[dict, dict]:
     """Build the params dict for both the insert and the idempotency
     comparison, returned together so callers can't drift them apart.
@@ -393,8 +397,10 @@ def _record_params(
     """
     legs_evidenced = utils.legs_evidenced(legs)
     classification_summary = utils.classification_summary(classifications, inherited)
+    if capture_input is not None:
+        classification_summary["capture_input"] = capture_input
     confidence = utils.quantize_confidence(decision.confidence)
-    fired_rule_ids = [r for r in decision.triggered_rules if r != FALLBACK_RULE_ID]
+    fired_rule_ids = [r for r in decision.triggered_rules if r not in {FALLBACK_RULE_ID, CLASSIFICATION_FAILURE_RULE_ID}]
     policy_event_count = 1 if fired_rule_ids else 0
     normalized = {
         "trace_id": trace_id,
@@ -475,9 +481,12 @@ def prepare_interaction_risk(
         classifications=evidence.classifications,
         decision=decision,
         inherited=evidence.inherited,
+        capture_input=evidence.capture_input,
     )
 
     def write(tx: db.Transaction) -> None:
+        if not current_risk_input(tx, interaction_id, evidence.capture_input):
+            return
         tx.execute(_LOCK_SQL, (_lock_key(interaction_id),))
         latest_row = tx.fetch_one(_LATEST_RISK_RECORD_SQL, (interaction_id,))
         if _normalized_latest_record(latest_row) == normalized:
@@ -529,9 +538,12 @@ def prepare_early_block(interaction_id: str, *, opa_client: OpaClient) -> Record
         classifications=evidence.classifications,
         decision=decision,
         inherited=None,
+        capture_input=evidence.capture_input,
     )
 
     def write(tx: db.Transaction) -> bool:
+        if not current_risk_input(tx, interaction_id, evidence.capture_input):
+            return False
         tx.execute(_LOCK_SQL, (_lock_key(interaction_id),))
         if tx.fetch_one(_ANY_SAME_LEGS_RECORD_SQL, (interaction_id, params["legs_evidenced"])) is not None:
             return False

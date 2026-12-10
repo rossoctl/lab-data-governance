@@ -53,6 +53,7 @@ coverage (ADR-0028 D6 "Reading the status").
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 
 from data_governance import db
@@ -217,7 +218,8 @@ def _trace_status(tx: db.Transaction, trace_id: str) -> tuple[str | None, int | 
 # ---------------------------------------------------------------------------
 
 
-def get_data_lineage(trace_id: str) -> GetDataLineageResult:
+def get_data_lineage(trace_id: str, *, tx: db.Transaction | None = None,
+                     interaction_id: str | None = None) -> GetDataLineageResult:
     """Read the persisted **Data lineage metadata** for every **Interaction
     leg** of *trace_id*, in the trace's causal leg order.
 
@@ -234,11 +236,13 @@ def get_data_lineage(trace_id: str) -> GetDataLineageResult:
     at and after the cutoff leg in that order). ``status=None`` is *unknown*,
     never ``complete``.
     """
-    with db.transaction() as tx:
+    with (db.transaction() if tx is None else nullcontext(tx)) as tx:
         if not _lineage_tables_exist(tx):
             return GetDataLineageResult()
 
         status, stopped_at_seq = _trace_status(tx, trace_id)
+        scope = " AND i.id = %s" if interaction_id is not None else ""
+        params = (trace_id, interaction_id) if interaction_id is not None else (trace_id,)
         rows = tx.fetch_all(
             "SELECT l.interaction_id::text, l.leg_type::text, l.payload_hash, "
             "       m.data_sources, m.source_transformations, m.entities, "
@@ -248,8 +252,8 @@ def get_data_lineage(trace_id: str) -> GetDataLineageResult:
             "LEFT JOIN lineage_metadata m "
             "  ON m.interaction_id = l.interaction_id "
             " AND m.leg_type = l.leg_type "
-            "WHERE i.trace_id = %s",
-            (trace_id,),
+            "WHERE i.trace_id = %s" + scope,
+            params,
         )
         position = leg_positions(
             LegOrderEvent(

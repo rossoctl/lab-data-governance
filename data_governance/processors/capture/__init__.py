@@ -1,0 +1,1 @@
+"""Cortex capture processor."""
