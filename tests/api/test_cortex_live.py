@@ -6,6 +6,8 @@ import asyncio
 import json
 import time
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
+from math import ceil
 
 import httpx
 import pytest
@@ -112,11 +114,15 @@ def test_conditional_exchange_read_changes_at_deadline_without_a_write(api_serve
         assert api.post(_COLLECTION, json=request).status_code == 201
         _content_link(api, process)
         exchange = _diagnostics(api)["request-1"]["links"]["exchange"]
+        created = datetime.fromisoformat(api.get(exchange).json()["data"]["first_observed_at"])
+        age = (datetime.now(UTC) - created).total_seconds()
+        monkeypatch.setenv("DG_CAPTURE_RESPONSE_WINDOW_SECONDS", str(ceil(age) + 2))
         before = api.get(exchange)
         assert before.json()["data"]["response_state"] == "waiting"
         headers = {"If-None-Match": before.headers["ETag"]}
         assert api.get(exchange, headers=headers).status_code == 304
-        monkeypatch.setenv("DG_CAPTURE_RESPONSE_WINDOW_SECONDS", "0")
+        deadline = datetime.fromisoformat(before.json()["data"]["response_due_at"])
+        time.sleep(max(0, (deadline - datetime.now(UTC)).total_seconds()) + 0.05)
         after = api.get(exchange, headers=headers)
         assert after.status_code == 200
         assert after.json()["data"]["response_state"] == "timed_out"
