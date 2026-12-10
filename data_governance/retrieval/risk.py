@@ -970,7 +970,11 @@ def get_trace_risk_detail(trace_id: str) -> TraceRiskDetail | None:
             f"FROM interaction_risk_records "
             f"WHERE interaction_id IN (SELECT id FROM interactions WHERE trace_id = %s) "
             f"ORDER BY interaction_id, version DESC"
-            f") SELECT {_SELECT_COLS} FROM current WHERE trace_id = %s",
+            f") SELECT {_SELECT_COLS} FROM current WHERE trace_id = %s "
+            "AND NOT EXISTS ("
+            "SELECT 1 FROM capture_publications p WHERE p.interaction_id = current.interaction_id "
+            "AND p.revision::text IS DISTINCT FROM current.classification_summary #>> '{capture_input,publication_revision}'"
+            ")",
             (trace_id, trace_id),
         )
 

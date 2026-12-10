@@ -139,3 +139,27 @@ ID to filter DG API access logs when checking HTTP/1.1 and control statuses.
 When finished, delete the disposable pilot pods by their explicit names and
 their rendered NetworkPolicy from `data-governance`. The preview policy is
 `dg399-preview-api-cortex-pilot-ingress`. See the [recorded Kind pilot](verification-399.md).
+
+## Retract or rebuild native Source publications
+
+Use the matching DG capture-worker environment with `DATABASE_URL` pointing
+to the intended database. Copy a capture UUID from the Cortex Source
+diagnostics. Either phase's UUID selects the whole exchange.
+
+```sh
+python -m data_governance.processors.capture retract cortex <capture-uuid>
+python -m data_governance.processors.capture rebuild cortex
+```
+
+Retraction atomically withdraws the exchange and its owned native
+contributions. The command returns the producer/exchange IDs and the native
+interaction IDs it withdrew. Surviving reports and participants can still
+support an interaction, and references reflect the remaining evidence.
+Source diagnostics, Raw, permissions, and analysis history remain readable.
+Later capture phases are interpreted while the exchange stays withdrawn.
+
+Rebuild queues retained phases across the Cortex Source, including withdrawn
+exchanges and previously failed phases whose bodies are kept. The capture
+worker republishes each exchange as work completes, then the downstream
+processors refresh analysis. Check current interactions and analysis through
+the Source detail links.

@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime
+from hashlib import sha256
 from itertools import count
 from typing import TYPE_CHECKING
 from uuid import UUID
@@ -189,7 +190,11 @@ def _write_route(
     tool = publication._tool_participant(report.exchange[0], "", "agent_message")
     content = next((item.content for item, _, _ in batch if item.content is not None), None)
     payload = (_hash_payload(content), content) if content else None
+    fingerprint = sha256()
+    for occurrence, _, _ in batch:
+        fingerprint.update(_canonical_bytes([occurrence.occurrence_id, occurrence.evidence]))
     common = {
+        "occurrence_fingerprint": fingerprint.hexdigest(),
         "mapping_version": publication.MAPPING_VERSION,
         "provenance": "reported",
         "execution": "unknown",
@@ -226,21 +231,26 @@ def publish(tx: db.Transaction, prepared: Snapshot, projection: Projection) -> N
     traces = {projection.trace_id}
     if prepared.head:
         traces.add(prepared.head[0])
+    refresh(tx, prepared.exchange[0], traces, previous)
+
+
+def refresh(tx: db.Transaction, source: str, traces: set[str], previous: set[str]) -> list[str]:
     rows = tx.fetch_all(
         """
         SELECT m.occurrence_id, m.trace_id, m.route_id, m.owner_interaction_id,
                p.source_id, p.instance_id, p.exchange_id, m.evidence, m.content, m.exact_content_hash
         FROM capture_agent_messages m JOIN capture_publications p ON p.interaction_id = m.owner_interaction_id
-        WHERE m.trace_id = ANY(%s) ORDER BY m.observed_at, m.occurrence_id
+        WHERE p.source_id = %s AND m.trace_id = ANY(%s) AND NOT (p.evidence ? 'retracted')
+        ORDER BY m.observed_at, m.occurrence_id
         """,
-        (sorted(traces),),
+        (source, sorted(traces)),
     )
     agents = AgentIndex(tx.fetch_all(
         """
         SELECT trace_id, evidence->'reported_identity' FROM capture_publications
-        WHERE trace_id = ANY(%s) AND kind = 'llm' AND evidence ? 'reported_identity'
+        WHERE source_id = %s AND trace_id = ANY(%s) AND kind = 'llm' AND evidence ? 'reported_identity'
         """,
-        (sorted(traces),),
+        (source, sorted(traces)),
     )) if rows else AgentIndex([])
     groups = defaultdict(list)
     for occurrence_id, trace, route, owner, source, instance, exchange, evidence, content, digest in rows:
@@ -261,9 +271,10 @@ def publish(tx: db.Transaction, prepared: Snapshot, projection: Projection) -> N
             JOIN interaction_legs l USING (interaction_id)
             JOIN capture_entity_contributions caller ON caller.interaction_id = p.interaction_id AND caller.role = 'caller'
             JOIN capture_entity_contributions target ON target.interaction_id = p.interaction_id AND target.role = 'target'
-            WHERE p.trace_id = ANY(%s) AND p.evidence ? 'agent_message' AND l.leg_type = 'request'
+            WHERE p.source_id = %s AND p.trace_id = ANY(%s) AND p.evidence ? 'agent_message'
+              AND l.leg_type = 'request'
             """,
-            (sorted(traces),),
+            (source, sorted(traces)),
         )
     } if groups else {}
     used = set()
@@ -284,8 +295,18 @@ def publish(tx: db.Transaction, prepared: Snapshot, projection: Projection) -> N
                 "UPDATE capture_agent_messages SET route_id = %s WHERE occurrence_id = ANY(%s)", (route, moved),
             )
         _write_route(tx, route, batch, states)
+    withdrawn = []
     for route in sorted(previous - used):
         for stage in ("inner", "outer"):
             interaction = native_id("agent-message-interaction", route, stage)
-            tx.execute("DELETE FROM capture_publications WHERE interaction_id = %s", (interaction,))
-            publication._delete_interaction(tx, interaction)
+            tx.execute(
+                """
+                UPDATE capture_publications
+                SET revision = revision + 1, evidence = evidence || '{"withdrawn":true}'
+                WHERE interaction_id = %s AND NOT (evidence ? 'withdrawn')
+                """,
+                (interaction,),
+            )
+            if publication.retract_native(tx, interaction):
+                withdrawn.append(interaction)
+    return withdrawn

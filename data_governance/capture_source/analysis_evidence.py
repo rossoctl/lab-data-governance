@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from data_governance import db
+from data_governance.processors.native_publication import lock_publication
 
 
 def reported_facts(evidence: dict, caller: dict | None) -> dict:
@@ -44,3 +45,20 @@ def read_input(tx: db.Transaction, interaction_id: str, payload_hashes: dict) ->
         "payload_hashes": payload_hashes,
         "facts": reported_facts(evidence, caller),
     }
+
+
+def lock_risk_write(tx: db.Transaction, interaction_id: str) -> None:
+    """Coordinate a Source risk write before claiming any cursor or correction row."""
+    if tx.fetch_one("SELECT 1 FROM capture_publications WHERE interaction_id = %s", (interaction_id,)):
+        lock_publication(tx, ())
+
+
+def current_risk_input(tx: db.Transaction, interaction_id: str, inputs: dict | None) -> bool:
+    if inputs is None:
+        return True
+    lock_publication(tx, ())
+    rows = tx.fetch_all(
+        "SELECT leg_type::text, payload_hash FROM interaction_legs WHERE interaction_id = %s",
+        (interaction_id,),
+    )
+    return bool(rows) and read_input(tx, interaction_id, dict(rows)) == inputs
