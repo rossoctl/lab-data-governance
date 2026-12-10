@@ -170,7 +170,7 @@ test('refresh a native window after rapid Source publications and keep the selec
   await page.goto('/ui/sources/cortex');
   await expect(page.getByText('Live', { exact: true })).toBeVisible();
   const interactions = page.getByRole('grid', { name: 'Interactions' });
-  await interactions.getByText(model(0), { exact: true }).click();
+  await interactions.getByRole('row', { name: new RegExp(model(0)) }).click();
   const detail = page.getByRole('region', { name: 'Native record' });
   const original = detail.getByRole('link', { name: 'Original request' });
   await expect(original).toBeVisible();
@@ -179,7 +179,7 @@ test('refresh a native window after rapid Source publications and keep the selec
 
   const published = await Promise.all([capture(1), capture(2), capture(3)]);
   expect(published.map(reply => reply.status())).toEqual([201, 201, 201]);
-  await expect(interactions.getByText(model(3), { exact: true })).toBeVisible({ timeout: 8_000 });
+  await expect(interactions.getByRole('row', { name: new RegExp(model(3)) })).toBeVisible({ timeout: 8_000 });
   await expect(page).toHaveURL(selected);
   await expect(original).toHaveAttribute('href', originalAddress!);
   await page.getByRole('tab', { name: 'Graph' }).click();
