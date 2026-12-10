@@ -10,7 +10,7 @@ from psycopg.types.json import Jsonb
 
 from data_governance import db
 
-from .protocol import CaptureError, CreateEnvelope
+from .protocol import RESPONSE_BYTES, CaptureError, CreateEnvelope
 
 _ALLOW = {
     "action": "allow",
@@ -18,10 +18,23 @@ _ALLOW = {
     "reason": "Capture accepted; policy has not been evaluated.",
     "replacement_body_base64": None,
 }
+_DENY_CANCELLED = {
+    "action": "deny",
+    "state": "cancelled",
+    "reason": "The originating exchange ended before capture completed.",
+    "replacement_body_base64": None,
+}
 _INPUT_COLUMNS = """
-    capture_id, source_id, instance_id, phase_id, exchange_id, phase,
-    body_bytes, raw_available, input_revision, created_at, updated_at,
-    completed_at, cancelled_at, permission
+    capture.capture_id, capture.source_id, capture.instance_id, capture.phase_id,
+    capture.exchange_id, capture.phase, capture.body_bytes, capture.raw_available,
+    capture.input_revision, capture.created_at, capture.updated_at,
+    capture.completed_at, capture.cancelled_at, capture.permission, paired.capture_id
+"""
+_INPUT_WITH_PAIR = """
+    FROM capture_inputs AS capture
+    LEFT JOIN capture_inputs AS paired
+        ON paired.source_id = capture.source_id AND paired.instance_id = capture.instance_id
+        AND paired.exchange_id = capture.exchange_id AND paired.phase <> capture.phase
 """
 
 
@@ -41,6 +54,7 @@ class CaptureInput:
     completed_at: datetime | None
     cancelled_at: datetime | None
     permission: dict | None
+    paired_capture_id: UUID | None
     metadata: dict | None = None
 
 
@@ -99,6 +113,81 @@ def create(source_id: str, instance_id: str, envelope: CreateEnvelope) -> bool:
     return True
 
 
+@dataclass(frozen=True)
+class _CaptureControl:
+    capture_id: UUID
+    phase: str
+    body_bytes: int
+    completed_at: datetime | None
+    cancel_fingerprint: str | None
+
+    @property
+    def is_open_response(self) -> bool:
+        return self.phase == "response" and self.completed_at is None and self.cancel_fingerprint is None
+
+
+def _lock_control(tx: db.Transaction, source_id: str, instance_id: str, phase_id: str) -> _CaptureControl:
+    row = tx.fetch_one(
+        """
+        SELECT capture_id, phase, body_bytes, completed_at, cancel_fingerprint
+        FROM capture_inputs
+        WHERE source_id = %s AND instance_id = %s AND phase_id = %s
+        FOR UPDATE
+        """,
+        (source_id, instance_id, phase_id),
+    )
+    if row is None:
+        raise CaptureError("capture_not_found", 404)
+    return _CaptureControl(*row)
+
+
+def append(source_id: str, instance_id: str, phase_id: str, body: bytes) -> None:
+    with db.transaction() as tx:
+        capture = _lock_control(tx, source_id, instance_id, phase_id)
+        if not capture.is_open_response:
+            raise CaptureError("invalid_capture_transition", 409)
+        length = capture.body_bytes + len(body)
+        if length > RESPONSE_BYTES:
+            raise CaptureError("capture_limit", 413)
+        # There is no producer chunk ID. Each accepted Append is an occurrence.
+        tx.execute(
+            """
+            INSERT INTO capture_chunks (capture_id, ordinal, byte_start, body)
+            SELECT %s, max(ordinal) + 1, %s, %s
+            FROM capture_chunks WHERE capture_id = %s
+            """,
+            (capture.capture_id, capture.body_bytes, body, capture.capture_id),
+        )
+        tx.execute(
+            """
+            UPDATE capture_inputs
+            SET body_bytes = %s, input_revision = input_revision + 1, updated_at = clock_timestamp()
+            WHERE capture_id = %s
+            """,
+            (length, capture.capture_id),
+        )
+
+
+def ready(source_id: str, instance_id: str, phase_id: str) -> None:
+    with db.transaction() as tx:
+        capture = _lock_control(tx, source_id, instance_id, phase_id)
+        if capture.phase == "response" and capture.completed_at is not None:
+            return
+        if not capture.is_open_response:
+            raise CaptureError("invalid_capture_transition", 409)
+        row = tx.fetch_one(
+            """
+            UPDATE capture_inputs
+            SET completed_at = clock_timestamp(), updated_at = clock_timestamp(),
+                permission = %s, input_revision = input_revision + 1
+            WHERE capture_id = %s
+            RETURNING input_revision
+            """,
+            (Jsonb(_ALLOW), capture.capture_id),
+        )
+        _queue_work(tx, capture.capture_id, row[0], "complete")
+
+
 def decision(source_id: str, instance_id: str, phase_id: str) -> dict | None:
     with db.transaction() as tx:
         row = tx.fetch_one(
@@ -115,31 +204,26 @@ def decision(source_id: str, instance_id: str, phase_id: str) -> dict | None:
 
 def cancel(source_id: str, instance_id: str, phase_id: str, fingerprint: str) -> None:
     with db.transaction() as tx:
-        row = tx.fetch_one(
-            """
-            SELECT capture_id, phase, cancel_fingerprint FROM capture_inputs
-            WHERE source_id = %s AND instance_id = %s AND phase_id = %s
-            FOR UPDATE
-            """,
-            (source_id, instance_id, phase_id),
-        )
-        if row is None:
-            raise CaptureError("capture_not_found", 404)
-        capture_id, phase, previous = row
-        if previous == fingerprint:
+        capture = _lock_control(tx, source_id, instance_id, phase_id)
+        if capture.cancel_fingerprint == fingerprint:
             return
-        if previous is not None or phase != "request":
+        if capture.cancel_fingerprint is not None:
             raise CaptureError("invalid_capture_transition", 409)
-        # Cancellation is an observation distinct from the committed permission.
-        tx.execute(
+        partial = capture.is_open_response
+        # Late cancellation only records abandonment; earlier permission and EOF stand.
+        row = tx.fetch_one(
             """
             UPDATE capture_inputs
             SET cancelled_at = clock_timestamp(), updated_at = clock_timestamp(),
-                cancel_fingerprint = %s
+                cancel_fingerprint = %s, permission = COALESCE(permission, %s),
+                input_revision = input_revision + %s
             WHERE capture_id = %s
+            RETURNING input_revision
             """,
-            (fingerprint, capture_id),
+            (fingerprint, Jsonb(_DENY_CANCELLED), int(partial), capture.capture_id),
         )
+        if partial:
+            _queue_work(tx, capture.capture_id, row[0], "partial")
 
 
 def source_catalogue() -> list[dict]:
@@ -168,9 +252,9 @@ def list_diagnostics(source_id: str, after: UUID | None, limit: int) -> list[Cap
         rows = tx.fetch_all(
             f"""
             SELECT {_INPUT_COLUMNS}
-            FROM capture_inputs
-            WHERE source_id = %s AND (%s::uuid IS NULL OR capture_id > %s)
-            ORDER BY capture_id LIMIT %s
+            {_INPUT_WITH_PAIR}
+            WHERE capture.source_id = %s AND (%s::uuid IS NULL OR capture.capture_id > %s)
+            ORDER BY capture.capture_id LIMIT %s
             """,
             (source_id, after, after, limit),
         )
@@ -179,7 +263,11 @@ def list_diagnostics(source_id: str, after: UUID | None, limit: int) -> list[Cap
 
 def _load_input(tx: db.Transaction, source_id: str, capture_id: UUID) -> CaptureInput:
     row = tx.fetch_one(
-        f"SELECT {_INPUT_COLUMNS}, metadata FROM capture_inputs WHERE source_id = %s AND capture_id = %s",
+        f"""
+        SELECT {_INPUT_COLUMNS}, capture.metadata
+        {_INPUT_WITH_PAIR}
+        WHERE capture.source_id = %s AND capture.capture_id = %s
+        """,
         (source_id, capture_id),
     )
     if row is None:
