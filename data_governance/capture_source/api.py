@@ -22,7 +22,7 @@ from starlette.routing import Route
 
 from data_governance import db
 
-from . import content_view, native_detail, navigation, protocol, store
+from . import content_view, native_analysis, native_detail, navigation, protocol, store
 from .location import Location
 from .protocol import CaptureError
 
@@ -204,6 +204,7 @@ def _metadata_error(scope: dict, links: dict, code: str, status: int, *, token=N
         "invalid_page": "The requested page parameters are invalid.",
         "view_too_large": "The view exceeds the reply limit.",
         "content_removed": "The selected capture content was removed.",
+        "invalid_analysis_scope": "The requested analysis scope is invalid.",
     }
     return _ReadJSON({
         "error": {"code": code, "message": messages[code]},
@@ -760,9 +761,75 @@ def _native_detail_endpoint(kind: str, load: Callable[[str, str], dict | None]):
         data = await asyncio.to_thread(load, source_id, object_id) if re.fullmatch(r"[0-9a-f]{32}", object_id) else None
         if data is None:
             return _metadata_error(scope, links, "not_found", 404)
+        if kind == "interaction":
+            links |= data["links"]
         return _metadata_reply(request, {"data": data, "scope": scope, "links": links}, _token(scope, data, links))
 
     return endpoint
+
+
+@_capture_endpoint
+async def _native_analysis(request: Request) -> Response:
+    source_id = _source_id(request)
+    object_id = request.path_params["interaction_id"]
+    kind = request.path_params["analysis_kind"]
+    history = request.url.path.endswith("/history")
+    scope = dict(request.path_params) | {"view": "interaction_analysis", "history": history}
+    links = {
+        "self": request.url.path,
+        "source": _source_link(source_id),
+        "interaction": native_detail.interaction_link(source_id, object_id),
+    }
+    after_version = None
+    limit = 100
+    if history:
+        try:
+            limit = int(request.query_params.get("limit", "100"))
+            after_version = int(request.query_params.get("after_version", "0"))
+            if not 1 <= limit <= 500 or not 0 <= after_version <= 2**31 - 1:
+                raise ValueError
+        except ValueError:
+            return _metadata_error(scope, links, "invalid_page", 400)
+    data = (
+        await asyncio.to_thread(
+            native_analysis.interaction, source_id, object_id, kind,
+            history=history, after_version=after_version, limit=limit,
+        )
+        if re.fullmatch(r"[0-9a-f]{32}", object_id) else None
+    )
+    if data is None:
+        return _metadata_error(scope, links, "not_found", 404)
+    if history:
+        next_key = data.pop("next_key")
+        if next_key:
+            links["next"] = links["self"] + "?" + urlencode({"limit": limit, "after_version": next_key["version"]})
+    elif kind == "risk":
+        links["history"] = links["self"] + "/history"
+    return _metadata_reply(request, {"data": data, "scope": scope, "links": links}, _token(scope, data, links))
+
+
+@_capture_endpoint
+async def _native_entity_analysis(request: Request) -> Response:
+    source_id = _source_id(request)
+    entity_id = request.path_params["entity_id"]
+    scope = dict(request.path_params) | {"view": "entity_analysis"}
+    analysis_scope = request.query_params.get("analysis_scope", "")
+    direction = request.query_params.get("direction")
+    data_source = request.query_params.get("source", "")
+    links = {
+        "self": request.url.path + "?" + urlencode(request.query_params),
+        "source": _source_link(source_id),
+        "entity": f"{_source_link(source_id)}/entities/{entity_id}",
+    }
+    if not re.fullmatch(r"[0-9a-f]{32}", entity_id):
+        return _metadata_error(scope, links, "not_found", 404)
+    if not re.fullmatch(r"[0-9a-f]{32}", analysis_scope) or direction not in {"fanin", "fanout"} or not data_source:
+        return _metadata_error(scope, links, "invalid_analysis_scope", 400)
+    data = await asyncio.to_thread(native_analysis.entity, source_id, entity_id, analysis_scope, direction, data_source)
+    if data is None:
+        return _metadata_error(scope, links, "not_found", 404)
+    return _metadata_reply(request, {"data": data, "scope": scope, "links": links}, _token(scope, data, links))
+
 
 
 def routes() -> list[Route]:
@@ -774,7 +841,10 @@ def routes() -> list[Route]:
         Route(_PRODUCER + "/{phase_id}/cancel", _cancel, methods=["POST"]),
         Route("/api/sources", _catalogue_endpoint("sources"), methods=["GET"]),
         Route(_SOURCE, _catalogue_endpoint("sources", detail=True), methods=["GET"]),
+        Route(_SOURCE + "/interactions/{interaction_id}/analysis/{analysis_kind}/history", _native_analysis, methods=["GET"]),
+        Route(_SOURCE + "/interactions/{interaction_id}/analysis/{analysis_kind}", _native_analysis, methods=["GET"]),
         Route(_SOURCE + "/interactions/{interaction_id}", _native_detail_endpoint("interaction", native_detail.interaction), methods=["GET"]),
+        Route(_SOURCE + "/entities/{entity_id}/analysis/lineage", _native_entity_analysis, methods=["GET"]),
         Route(_SOURCE + "/entities/{entity_id}", _native_detail_endpoint("entity", native_detail.entity), methods=["GET"]),
         Route(_SESSIONS, _catalogue_endpoint("sessions"), methods=["GET"]),
         Route(_SESSION, _catalogue_endpoint("sessions", detail=True), methods=["GET"]),

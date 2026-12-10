@@ -16,6 +16,7 @@ for the whole read (the REST layer maps that to 404).
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from dataclasses import dataclass
 from typing import Any
 
@@ -78,11 +79,11 @@ def _classification_view(row: tuple) -> ClassificationView | None:
     )
 
 
-def get_payload(content_hash: str) -> PayloadView | None:
+def get_payload(content_hash: str, *, tx: db.Transaction | None = None) -> PayloadView | None:
     """Read a **Payload** by content hash, with its inline **Classification**
     verdict. ``None`` when no payload with that hash exists.
     """
-    with db.transaction() as tx:
+    with (db.transaction() if tx is None else nullcontext(tx)) as tx:
         row = tx.fetch_one(
             "SELECT p.content_hash, p.content, p.byte_size, "
             "       c.sensitivity_level, c.regulatory_tags, "

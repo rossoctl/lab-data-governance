@@ -20,6 +20,7 @@ import {
 import { Table, Tbody, Td, Th, Thead, Tr } from '@patternfly/react-table';
 
 import { SourceContent, type ContentSelection } from './SourceContent';
+import { NativeEntityLineage, NativeSourceDetail } from './NativeSourceDetail';
 import { useSourceRead as useRead, type Links, type Page, type ReadError } from '../lib/sourceRead';
 
 type Phase = 'request' | 'response';
@@ -198,6 +199,7 @@ function PhaseView({ url, contentSelection, selectContent }: {
         </StackItem>
       )}
       {links.raw && <StackItem><a href={links.raw} download>Download Raw</a></StackItem>}
+      {links.interaction && <StackItem><Link to={uiPath(links.interaction)}>Native interaction and DG analysis</Link></StackItem>}
       <StackItem>
         <Title headingLevel="h3" size="lg">Content</Title>
         {links.content ? <SourceContent url={links.content} selection={contentSelection} select={selectContent} /> : <p>Readable content unavailable.</p>}
@@ -222,7 +224,7 @@ function Exchange({ url }: { url: string }) {
   return (
     <Stack hasGutter>
       <StackItem><Title headingLevel="h2">Exchange {data.reported_id}</Title></StackItem>
-      <StackItem><Related links={links} names={[[ 'source', 'Source' ], [ 'session', 'Session' ], [ 'thread', 'Thread' ]]} /></StackItem>
+      <StackItem><Related links={links} names={[[ 'source', 'Source' ], [ 'session', 'Session' ], [ 'thread', 'Thread' ], [ 'interaction', 'Native interaction' ]]} /></StackItem>
       <StackItem>
         <Tabs aria-label="Exchange phases" activeKey={phase} onSelect={(_event, key) => {
           setParameters(previous => {
@@ -256,7 +258,7 @@ function Detail({ url, kind }: { url: string; kind: 'source' | 'session' | 'thre
       <StackItem>
         <Related links={links} names={[
           ['source', 'Source'], ['session', 'Session'], ['sessions', 'Sessions'],
-          ['threads', 'Threads'], ['diagnostics', 'Diagnostics'], ['phase', 'Exchange'],
+          ['threads', 'Threads'], ['diagnostics', 'Diagnostics'], ['phase', 'Exchange'], ['interaction', 'Native interaction'],
         ]} />
       </StackItem>
       <StackItem>
@@ -283,7 +285,7 @@ function Detail({ url, kind }: { url: string; kind: 'source' | 'session' | 'thre
 }
 
 export function SourcesPage() {
-  const { pathname } = useLocation();
+  const { pathname, search } = useLocation();
   const url = `/api${pathname}`;
   const parts = pathname.split('/').filter(Boolean);
   const last = parts[parts.length - 1];
@@ -298,6 +300,10 @@ export function SourcesPage() {
     );
   } else if (parts[parts.length - 2] === 'exchanges') {
     view = <Exchange key={`${parts[1]}/${last}`} url={url} />;
+  } else if (parts[2] === 'entities' && parts[4] === 'analysis' && last === 'lineage') {
+    view = <NativeEntityLineage url={url + search} />;
+  } else if (['interactions', 'entities'].includes(parts[2]) && parts.length === 4) {
+    view = <NativeSourceDetail key={url} url={url} kind={parts[2] === 'interactions' ? 'interaction' : 'entity'} />;
   } else {
     const section = parts[parts.length - 2];
     const kind = section === 'sessions' ? 'session' : section === 'threads' ? 'thread' : section === 'diagnostics' ? 'diagnostic' : 'source';

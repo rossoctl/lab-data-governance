@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from data_governance import db
 
+from .native_analysis import entity_lineage_link, interaction_links
+
 
 def interaction_link(source_id: str, interaction_id: str) -> str:
     return f"/api/sources/{source_id}/interactions/{interaction_id}"
@@ -52,6 +54,7 @@ def interaction(source_id: str, interaction_id: str) -> dict | None:
     return {
         "id": interaction_id,
         "kind": "llm",
+        "links": interaction_links(source_id, interaction_id),
         "summary": summary,
         "publication_revision": revision,
         "producer_instance_id": instance,
@@ -81,10 +84,13 @@ def entity(source_id: str, entity_id: str) -> dict | None:
     with db.transaction() as tx:
         rows = tx.fetch_all(
             """
-            SELECT e.kind, e.display_name, p.interaction_id, p.revision, c.role, c.evidence, count(*) OVER ()
+            SELECT e.kind, e.display_name, p.interaction_id, p.revision, p.trace_id,
+                   c.role, c.evidence, caller.natural_key, count(*) OVER ()
             FROM capture_entity_contributions c
             JOIN entities e ON e.id = c.entity_id
             JOIN capture_publications p USING (interaction_id)
+            JOIN interactions i ON i.id = p.interaction_id
+            JOIN entities caller ON caller.id = i.caller_entity_id
             WHERE p.source_id = %s AND c.entity_id = %s
             ORDER BY p.interaction_id, c.role LIMIT 100
             """,
@@ -99,8 +105,14 @@ def entity(source_id: str, entity_id: str) -> dict | None:
             {
                 "interaction_id": interaction_id, "publication_revision": revision, "role": role,
                 "facts": facts,
-                "links": {"interaction": interaction_link(source_id, interaction_id)},
+                "links": {
+                    "interaction": interaction_link(source_id, interaction_id),
+                    "lineage": entity_lineage_link(
+                        source_id, entity_id, analysis_scope,
+                        direction="fanout" if role == "caller" else "fanin", data_source=data_source,
+                    ),
+                },
             }
-            for _, _, interaction_id, revision, role, facts, _ in rows
+            for _, _, interaction_id, revision, analysis_scope, role, facts, data_source, _ in rows
         ],
     }
