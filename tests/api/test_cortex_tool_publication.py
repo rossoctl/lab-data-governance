@@ -183,6 +183,8 @@ def test_stream_call_ids_cannot_collapse_distinct_output_occurrences(api_server,
         _event("response.function_call_arguments.delta", call_id="same", delta="ambiguous"),
         _event("response.function_call_arguments.done", output_index=3, arguments='{"which":3}'),
         _event("response.function_call_arguments.done", output_index=6, arguments='{"which":6}'),
+        _event("response.output_item.done", output_index=7,
+               item=first | {"id": "third", "call_id": "x" * 513, "arguments": '{"which":7}'}),
         _event("response.completed", response={"output": []}),
     ])
     with (
@@ -195,8 +197,9 @@ def test_stream_call_ids_cannot_collapse_distinct_output_occurrences(api_server,
         _content_link(api, process, "response-1")
         exchange = _native(api, "response-1")["data"]
         proposals = [api.get(link["links"]["interaction"]).json()["data"] for link in exchange["tool_proposals"]]
-        assert [call["proposal"]["source"]["output_index"] for call in proposals] == [3, 6]
-        assert [call["proposal"]["source"]["event_index"] for call in proposals] == [1, 2]
+        assert [call["proposal"]["source"]["output_index"] for call in proposals] == [3, 6, 7]
+        assert [call["proposal"]["source"]["event_index"] for call in proposals] == [1, 2, 6]
+        assert [call["proposal"]["call_id"] for call in proposals] == ["same", "same", None]
         for call in proposals:
             claim, = call["proposal"]["timing"]["response_supplied"]
             assert claim["source"]["event_index"] == 0
@@ -204,4 +207,32 @@ def test_stream_call_ids_cannot_collapse_distinct_output_occurrences(api_server,
         assert {
             api.get(call["legs"]["request"]["links"]["payload"]).json()["content"]["value"]["which"]
             for call in proposals
-        } == {3, 6}
+        } == {3, 6, 7}
+
+
+def test_proposal_retains_full_source_value_when_jsonb_cannot_hold_it(api_server, configured_db):
+    body = json.dumps({"object": "response", "status": "completed", "output": [
+        {"type": "custom_tool_call", "name": "lookup", "call_id": "null-byte", "input": "zero\x00 byte"},
+    ]}).encode()
+    with (
+        httpx.Client(base_url=f"http://127.0.0.1:{api_server.port}") as api,
+        _processor(configured_db) as process,
+    ):
+        assert api.post(_COLLECTION, json=_response(body, content_type="application/json")).status_code == 201
+        assert api.post(f"{_COLLECTION}/response-1/ready", json={}).status_code == 200
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline and process.poll() is None:
+            diagnostic = _diagnostics(api)["response-1"]
+            if diagnostic["interpretation"]["status"] == "complete":
+                break
+            time.sleep(0.05)
+        else:
+            raise AssertionError("The response was not published")
+        assert diagnostic["native_leg"] is False
+        exchange = api.get(diagnostic["links"]["interaction"]).json()["data"]
+        assert exchange["native_present"] is False and exchange["legs"] == {}
+        proposal, = exchange["tool_proposals"]
+        call = api.get(proposal["links"]["interaction"]).json()["data"]
+        assert call["proposal"]["input_availability"] == "native_json_unrepresentable"
+        assert call["legs"]["request"]["payload_hash"] is None
+        assert api.get(call["legs"]["request"]["links"]["raw"]).content == body

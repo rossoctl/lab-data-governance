@@ -442,6 +442,7 @@ def prepare(prepared: Snapshot, capture_id: UUID, result: dict) -> Projection:
         proposals = _proposals(
             source, instance, views["response"], response, declarations, location.leg(source, "response") if location else None,
         )
+    evidence["has_tool_activity"] = bool(declarations or proposals)
     return Projection(trace_id, caller, target, evidence, payloads, declarations, proposals)
 
 

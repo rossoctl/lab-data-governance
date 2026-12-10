@@ -40,15 +40,16 @@ def interaction(source_id: str, interaction_id: str) -> dict | None:
         head = tx.fetch_one(
             """
             SELECT p.revision, p.evidence, p.instance_id, p.exchange_id, i.summary,
-                   p.kind, p.owner_interaction_id
-            FROM capture_publications p JOIN interactions i ON i.id = p.interaction_id
+                   p.kind, p.owner_interaction_id, i.id IS NOT NULL
+            FROM capture_publications p LEFT JOIN interactions i ON i.id = p.interaction_id
             WHERE p.source_id = %s AND p.interaction_id = %s
+              AND (i.id IS NOT NULL OR p.evidence ->> 'has_tool_activity' = 'true')
             """,
             (source_id, interaction_id),
         )
         if head is None:
             return None
-        revision, evidence, instance, exchange, summary, kind, owner = head
+        revision, evidence, instance, exchange, summary, kind, owner, native_present = head
         participants = tx.fetch_all(
             """
             SELECT c.role, e.id, e.kind, e.display_name, c.evidence
@@ -81,6 +82,7 @@ def interaction(source_id: str, interaction_id: str) -> dict | None:
             (interaction_id,),
         )
 
+    evidence.pop("has_tool_activity", None)
     phases = evidence.get("phases", {})
     for phase in phases.values():
         phase["links"] = _source_links(source_id, phase, capture_id=phase["capture_id"])
@@ -90,7 +92,8 @@ def interaction(source_id: str, interaction_id: str) -> dict | None:
     return {
         "id": interaction_id,
         "kind": kind,
-        "summary": summary,
+        "summary": summary or "LLM exchange",
+        "native_present": native_present,
         "publication_revision": revision,
         "producer_instance_id": instance,
         "reported_exchange_id": exchange,

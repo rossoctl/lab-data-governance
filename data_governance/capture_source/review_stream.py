@@ -261,12 +261,10 @@ class ResponsesStream:
             return None
         labels = {}
         for key, member in (("item_id", "id"), ("call_id", "call_id")):
-            outer = payload.get(key)
-            inner = value.get(member)
-            for label, location in ((outer, "/" + key), (inner, pointer + "/" + member)):
-                if label is not None and not parser._label(label, location):
-                    parser._inventory_unknown = True
-                    return None
+            outer = parser._label(payload.get(key), "/" + key)
+            inner = parser._label(value.get(member), pointer + "/" + member)
+            if (payload.get(key) is not None and outer is None) or (value.get(member) is not None and inner is None):
+                parser._inventory_unknown = True
             if inner and outer and inner != outer:
                 return self._conflict(pointer)
             labels[key] = inner or outer
@@ -361,7 +359,9 @@ class ResponsesStream:
         item.location = self._trace(item.location, pointer, replace=done)
         for key, member in value.items():
             location = pointer + _pointer(key)
-            if key in {"id", "call_id", "type"} and member is None:
+            if key in {"id", "call_id"} and (member is None or member != item.value.get(key)):
+                continue
+            if key == "type" and member is None:
                 continue
             if key in {"content", "summary"} and isinstance(member, list):
                 for index, part in enumerate(member):

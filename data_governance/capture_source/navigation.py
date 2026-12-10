@@ -17,7 +17,7 @@ _INPUTS = f"""
            capture.phase, capture.created_at, capture.updated_at, capture.input_revision,
            capture.cancelled_at, capture.completed_at, capture.raw_available,
            capture.body_bytes, interpretation.status, interpretation.projection,
-           interpretation.analysis, native.id AS native_interaction_id,
+           interpretation.analysis, {store._SOURCE_INTERACTION_ID} AS native_interaction_id,
            publication.revision AS publication_revision, native_leg.leg_type IS NOT NULL AS native_leg,
            context.capture_id AS context_id, context.session_key, context.thread_key, context.exchange_key,
            paired.capture_id AS paired_id,

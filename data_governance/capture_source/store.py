@@ -62,9 +62,16 @@ _INPUT_WITH_PAIR = """
                     ELSE paired_request.exchange_key END AS exchange_key
     ) AS context
 """
-_INTERPRETATION_COLUMNS = """
+# A capture can establish a declaration or proposal while its LLM leg
+# remains unavailable. Keep the exchange publication reachable in that case.
+_SOURCE_INTERACTION_ID = """
+    COALESCE(native.id, CASE WHEN publication.evidence ->> 'has_tool_activity' = 'true'
+                             THEN publication.interaction_id END)
+"""
+_INTERPRETATION_COLUMNS = f"""
     context.session_key, context.thread_key, context.exchange_key,
-    interpretation.status, interpretation.projection, interpretation.analysis, native.id, native_leg.leg_type IS NOT NULL
+    interpretation.status, interpretation.projection, interpretation.analysis,
+    {_SOURCE_INTERACTION_ID}, native_leg.leg_type IS NOT NULL
 """
 
 
