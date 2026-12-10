@@ -396,6 +396,9 @@ class ReviewParser:
             self._diagnostic("malformed_item", "Item type must be a string.", pointer + "/type")
             target.append(self._item("unrepresented", value, pointer, target) | {"disposition": "unsupported"})
             return
+        if item_type == "agent_message":
+            target.append(self._agent_message(value, pointer, target))
+            return
         if item_type == "item_reference":
             self._reference("item", value.get("id"), pointer, target)
             return
@@ -447,6 +450,39 @@ class ReviewParser:
         item["speaker"] = self._speaker(value, pointer)
         item["content"] = self._content(value.get("content"), pointer + "/content")
         target.append(item)
+
+    def _agent_message(self, value, pointer, target):
+        item = self._item("agent_message", value, pointer, target)
+        item["native_type"] = "agent_message"
+        for field in ("author", "recipient", "author_thread_id", "recipient_thread_id"):
+            if field in value or field in {"author", "recipient"}:
+                item[field] = self._label(value.get(field), f"{pointer}/{field}")
+        item["content"] = []
+        parts = value.get("content")
+        if not isinstance(parts, list):
+            self._diagnostic("malformed_content", "Agent message content must be an array.", pointer + "/content")
+            item["content_complete"] = False
+            return item
+
+        for index, part in enumerate(parts):
+            location = f"{pointer}/content/{index}"
+            if not self._can_part(location):
+                continue
+            native_type = part.get("type") if isinstance(part, dict) else None
+            if native_type == "input_text" and isinstance(part.get("text"), str):
+                selected = {"kind": "text", "native_type": native_type, "text": part["text"],
+                            "source": self._source(location)}
+            elif native_type == "encrypted_content" and isinstance(part.get("encrypted_content"), str):
+                selected = {"kind": "opaque", "native_type": native_type, "value": part["encrypted_content"],
+                            "disposition": "opaque", "source": self._source(location + "/encrypted_content")}
+            else:
+                self._diagnostic("unsupported_content", "Agent message part is outside the represented scope.", location)
+                selected = {"kind": "unrepresented", "source": self._source(location), "disposition": "unsupported"}
+            item["content"].append(selected)
+        item["content_complete"] = len(parts) == len(item["content"]) and all(
+            part["kind"] != "unrepresented" for part in item["content"]
+        )
+        return item
 
     def _reference(self, kind, reference_id, pointer, target):
         if not self._can_item(pointer):
