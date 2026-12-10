@@ -454,9 +454,12 @@ class ReviewParser:
     def _agent_message(self, value, pointer, target):
         item = self._item("agent_message", value, pointer, target)
         item["native_type"] = "agent_message"
-        for field in ("author", "recipient", "author_thread_id", "recipient_thread_id"):
-            if field in value or field in {"author", "recipient"}:
+        item["claim_sources"] = {}
+        for field in ("id", "author", "recipient", "author_thread_id", "recipient_thread_id"):
+            if field != "id" and (field in value or field in {"author", "recipient"}):
                 item[field] = self._label(value.get(field), f"{pointer}/{field}")
+            if field in value:
+                item["claim_sources"][field] = self._source(f"{pointer}/{field}") | {"carrier": "body"}
         item["content"] = []
         parts = value.get("content")
         if not isinstance(parts, list):

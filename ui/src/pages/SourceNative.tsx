@@ -21,6 +21,8 @@ type Evidence = {
   origin_leg: 'request' | 'response';
   reported_phase_id?: string;
   call_id?: string;
+  provider_item_id?: string;
+  route_stage?: number;
   name?: string;
   links: Links;
 };
@@ -32,6 +34,9 @@ type Facts = {
   target?: { display_name: string; links: Links };
   evidence?: { count: number; items: Evidence[] };
   evidence_count?: number;
+  agent_message?: { stage: number };
+  delivery?: string;
+  execution?: string;
 };
 type NativeEnvelope<T> = Envelope<T> & {
   change_token: string;
@@ -222,12 +227,15 @@ function EvidenceLinks({ item }: { item: Evidence }) {
   ];
   return (
     <li>
-      {item.name ?? item.call_id ?? item.reported_phase_id ?? item.evidence_kind}{' '}
+      {item.name ?? item.call_id ?? item.provider_item_id ?? item.reported_phase_id ?? item.evidence_kind}{' '}
       {roles.map(([name, label]) => item.links[name] &&
         <Link className="pf-v5-u-mr-sm" key={name} to={sourceUiPath(item.links[name])}>{label}</Link>)}
       {item.links.diagnostic && !item.links.leg && <Link to={sourceUiPath(item.links.diagnostic)}>Original capture</Link>}
       {item.evidence_kind === 'related_proposal' && item.links.interaction && (
         <Link to={sourceUiPath(item.links.interaction)}>Tool interaction</Link>
+      )}
+      {item.evidence_kind === 'related_agent_message' && item.links.interaction && (
+        <Link to={sourceUiPath(item.links.interaction)}>{item.route_stage === 1 ? 'Author to tool' : 'Tool to recipient'}</Link>
       )}
       {item.links.entity && <Link to={sourceUiPath(item.links.entity)}>Declared tool</Link>}
     </li>
@@ -254,6 +262,12 @@ export function SourceNativeDetail({ url, onClose }: { url: string; onClose?: ()
   const fields: [string, string][] = data && 'kind' in data ? [
     ['Kind', data.kind], ['Detected from', data.detected_from ?? '—'],
   ] : [['Caller', baseFacts.caller?.display_name ?? '—'], ['Callee', baseFacts.target?.display_name ?? '—']];
+  if (baseFacts.agent_message) {
+    fields.push(
+      ['Delivery', baseFacts.delivery ?? 'unknown'],
+      ['Execution', baseFacts.execution ?? 'unknown'],
+    );
+  }
   return (
     <section className="dg-detail-card" aria-label="Native record">
       <Stack hasGutter>
@@ -262,6 +276,11 @@ export function SourceNativeDetail({ url, onClose }: { url: string; onClose?: ()
           {onClose && <Button variant="plain" onClick={onClose} aria-label="Close details">×</Button>}
           {!onClose && base?.links.source && <Link to={sourceUiPath(base.links.source)}>Source</Link>}
           <DetailList pairs={fields} />
+          {baseFacts.agent_message && baseFacts.links.route_peer && (
+            <Link className="pf-v5-u-mr-sm" to={sourceUiPath(baseFacts.links.route_peer)}>
+              {baseFacts.agent_message.stage === 1 ? 'Tool to recipient' : 'Author to tool'}
+            </Link>
+          )}
           {Object.entries(baseFacts.legs ?? {}).map(([phase, leg]) => leg.links.native_payload && (
             <a className="pf-v5-u-mr-sm" key={phase} href={leg.links.native_payload}>Native {phase} payload</a>
           ))}
