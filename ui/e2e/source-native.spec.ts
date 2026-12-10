@@ -92,14 +92,32 @@ test('Source entity catalogue opens a declaration-only tool and its original ite
     body_base64: Buffer.from(JSON.stringify(body)).toString('base64'),
   } });
   expect(capture.status()).toBe(201);
+  let targetPage = 0;
   await expect.poll(async () => {
-    const result = await request.get('/api/sources/cortex/entities');
-    return result.ok() && (await result.json()).items.some((item: { display_name: string }) => item.display_name === tool);
+    let next: string | undefined = '/api/sources/cortex/entities';
+    for (let number = 1; next && number <= 20; number++) {
+      const result = await request.get(next);
+      if (!result.ok()) return false;
+      const catalogue = await result.json();
+      if (catalogue.items.some((item: { display_name: string }) => item.display_name === tool)) {
+        targetPage = number;
+        return true;
+      }
+      next = catalogue.links.next;
+    }
+    return false;
   }).toBe(true);
 
   await page.goto('/ui/sources/cortex');
   await page.getByRole('tab', { name: 'Entities' }).click();
-  await page.getByRole('grid', { name: 'Entities' }).getByText(tool, { exact: true }).click();
+  const grid = page.getByRole('grid', { name: 'Entities' });
+  for (let number = 1; number < targetPage; number++) {
+    const previous = page.url();
+    await page.getByRole('button', { name: 'Next page', exact: true }).click();
+    await expect(page).not.toHaveURL(previous);
+    await expect(grid).toBeVisible();
+  }
+  await grid.getByText(tool, { exact: true }).click();
   await expect(page.getByRole('heading', { name: tool, exact: true })).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Source evidence (1)' })).toBeVisible();
   await page.getByRole('link', { name: 'Captured item' }).click();

@@ -94,7 +94,7 @@ python deploy/cortex-capture-pilot/render-preview.py --image "$DG_IMAGE" \
 python deploy/cortex-capture-pilot/verify-analysis.py --origin "$DG_ORIGIN"
 ```
 
-The [final Kind acceptance](verification-416.md) records the configured producer, browser and real analysis runs against matched builds.
+The [corrected Kind acceptance](verification-416-corrected.md) records the reviewed runtime, configured producer, browser and real analysis runs. The [original acceptance](verification-416.md) preserves the earlier matched build and measurements.
 
 The analysis verifier uses the public capture API to submit both phases of
 a public and a sensitive text exchange. It checks current Source-scoped

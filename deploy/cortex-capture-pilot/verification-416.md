@@ -1,5 +1,7 @@
 # Final Cortex capture pilot on Kind
 
+The [corrected-runtime rerun](verification-416-corrected.md) is the current acceptance record. This report preserves the original `23fed77` experiment.
+
 The final runtime used DG `23fed77c42bdc9f09cc1e1b2f6682e499a298f0a` and one Alembic head, `0044_source_live`. The `dg399-preview-*` workloads ran in `data-governance` on the existing `kind-dg` cluster with their own PostgreSQL 16.16 database and PVC. Only preview workloads were scaled down for their database migration. Three disposable pairs ran in `harnesses`. The existing port-8080 DG route on `127.0.0.1` continued returning `200 ok` and the existing terminal service remained active.
 
 ## Build and routing
