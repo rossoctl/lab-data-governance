@@ -228,7 +228,9 @@ function PhaseView({ url, contentSelection, selectContent }: {
           </details>
         </StackItem>
       )}
-      {links.raw && <StackItem><SourceRaw url={links.raw} complete={Boolean(data.completed_at)} /></StackItem>}
+      {links.raw && (
+        <StackItem><SourceRaw url={links.raw_diagnostic ?? links.raw} complete={Boolean(data.completed_at)} /></StackItem>
+      )}
       <StackItem>
         <Title headingLevel="h3" size="lg">Content</Title>
         {links.content ? <SourceContent url={links.content} selection={contentSelection} select={selectContent} /> : <p>Readable content unavailable.</p>}

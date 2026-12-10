@@ -51,3 +51,47 @@ test('inspect an open diagnostic prefix in pieces and download its exact bytes',
   const download = await downloadPromise;
   expect(await readFile(await download.path())).toEqual(body);
 });
+
+test('keep the original Raw leg available after its nested context moves', async ({ page, request }) => {
+  test.skip(process.env.DG_CAPTURE_E2E !== '1', 'Requires a local DG API and running capture processor.');
+
+  const instance = `browser-raw-moved-${Date.now()}`;
+  const reviews = `/api/v1/sources/cortex/instances/${instance}/reviews`;
+  const body = '{"object":"response","output":[]}';
+  const input = {
+    exchange_id: 'raw-moved', method: 'POST', url: 'https://provider.invalid/v1/responses',
+  };
+  const lookup = async () => {
+    const result = await (await request.get('/api/sources/cortex/diagnostics')).json();
+    return result.items.find((item: { producer_instance_id: string; affected_leg: string }) =>
+      item.producer_instance_id === instance && item.affected_leg === 'response');
+  };
+  expect((await request.post(reviews, { data: {
+    ...input, id: 'response', phase: 'response', state: 'capturing',
+    headers: { 'X-Codex-Session-Id': ['response-session'], 'X-Codex-Thread-Id': ['response-thread'] },
+    body_base64: Buffer.from(body).toString('base64'),
+  } })).status()).toBe(201);
+  expect((await request.post(`${reviews}/response/ready`, { data: {} })).status()).toBe(200);
+  await expect.poll(async () => (await lookup()).links.exchange).toBeTruthy();
+  const original = (await lookup()).links.exchange;
+  await page.goto(original.replace('/api/', '/ui/') + '?phase=response');
+  await expect(page.getByRole('button', { name: 'Preview Raw' })).toBeVisible();
+
+  expect((await request.post(reviews, { data: {
+    ...input, id: 'request', phase: 'request', state: 'pending',
+    headers: { 'X-Codex-Session-Id': ['request-session'], 'X-Codex-Thread-Id': ['request-thread'] },
+    body_base64: Buffer.from('{"input":"moved"}').toString('base64'),
+  } })).status()).toBe(201);
+  await expect.poll(async () => {
+    const current = (await lookup()).links.exchange;
+    return Boolean(current && current !== original);
+  }).toBe(true);
+  expect((await request.get(original + '/response/raw')).status()).toBe(409);
+
+  await page.getByRole('button', { name: 'Preview Raw' }).click();
+  await expect(page.getByLabel('Raw text preview')).toHaveText(body);
+  const downloadPromise = page.waitForEvent('download');
+  await page.getByRole('link', { name: 'Download Raw' }).click();
+  const download = await downloadPromise;
+  expect(await readFile(await download.path(), 'utf8')).toBe(body);
+});

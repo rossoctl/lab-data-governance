@@ -632,6 +632,7 @@ def _exchange_view(request: Request, *, raw=False) -> Response:
                 links["content"] = diagnostic_links["content"]
             if capture.raw_available:
                 links["raw"] = f"{links['self']}/raw?prefix_token={capture.capture_id.hex}.{capture.body_bytes}"
+                links["raw_diagnostic"] = diagnostic_links["raw"]
             data |= {"saved": True, "capture_mode": "capture_only"}
             history = navigation.capture_history(capture, observed_at)
     if current != location:
