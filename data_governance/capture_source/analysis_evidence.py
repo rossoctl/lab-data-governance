@@ -7,19 +7,21 @@ from data_governance import db
 
 def reported_facts(evidence: dict, caller: dict | None) -> dict:
     endpoint = evidence.get("endpoint")
+    phases = evidence.get("phases", {})
     protocol = (
         {"value": endpoint["value"]["scheme"], "source": endpoint["source"]}
         if endpoint else None
     )
     return {
         "assurance": "reported",
+        "provenance": evidence.get("provenance"),
         "protocol": protocol,
         "destination": endpoint,
         "model": evidence.get("effective_model"),
         "identity": caller if caller and caller.get("assurance") == "reported" else None,
-        "method": evidence["phases"].get("request", {}).get("http", {}).get("method"),
-        "http_status": evidence["phases"].get("response", {}).get("http", {}).get("status_code"),
-        "provider_status": evidence["phases"].get("response", {}).get("provider_status"),
+        "method": phases.get("request", {}).get("http", {}).get("method"),
+        "http_status": phases.get("response", {}).get("http", {}).get("status_code"),
+        "provider_status": phases.get("response", {}).get("provider_status"),
     }
 
 

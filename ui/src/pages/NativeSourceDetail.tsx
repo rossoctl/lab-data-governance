@@ -25,7 +25,6 @@ type Analysis = {
   legs?: Record<string, ClassificationLeg>;
   result?: { enforcement_type?: string; risk_level?: string; triggered_rule_ids?: string[] };
   input?: { facts: object };
-  items?: object[];
 };
 
 function state(value: string) {
@@ -40,7 +39,7 @@ function RiskHistory({ url }: { url: string }) {
   const query = useSourceRead<Analysis>(url);
   if (query.isPending) return <Spinner aria-label="Loading risk history" />;
   if (query.isError) return <Alert isInline variant="danger" title={query.error.message} />;
-  const items = query.data.data?.items;
+  const items = query.data.items;
   return items && <JsonEvidence label="Risk history" value={items} />;
 }
 

@@ -49,7 +49,7 @@ def send(api, collection, seed, case, text):
 
 
 
-def _request_diagnostic(api, instance, phase_id):
+def _diagnostic_link(api, instance, phase_id):
     url = "/api/sources/cortex/diagnostics"
     while url:
         page = api.get(url).raise_for_status().json()
@@ -60,22 +60,25 @@ def _request_diagnostic(api, instance, phase_id):
     raise AssertionError(f"Durably accepted fixture {phase_id} is missing from diagnostics")
 
 
-def verify(api, expected, case, retained, request_diagnostic, timeout):
+def verify(api, expected, case, retained, diagnostics, timeout):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        response = api.get(request_diagnostic).raise_for_status().json()
+        response = api.get(diagnostics["request"]).raise_for_status().json()
         interaction = response["links"].get("interaction")
         if interaction:
             envelope = api.get(interaction).raise_for_status().json()
-            native = envelope["data"]
-            if len(native["legs"]) == 2:
-                links = envelope["links"] | native.get("links", {})
-                analyses = {
-                    kind: api.get(links[kind]).raise_for_status().json()["data"]
-                    for kind in ("classification", "lineage", "labels", "risk")
-                }
-                if all(analyses[key]["status"] == "current" for key in ("lineage", "labels", "risk")):
-                    break
+            links = envelope["links"] | envelope["data"].get("links", {})
+            analyses = {
+                kind: api.get(links[kind]).raise_for_status().json()["data"]
+                for kind in ("classification", "lineage", "labels", "risk")
+            }
+            classified = analyses["classification"]["legs"]
+            if (
+                set(classified) == {"request", "response"}
+                and all(leg["status"] == "current" for leg in classified.values())
+                and all(analyses[key]["status"] == "current" for key in ("lineage", "labels", "risk"))
+            ):
+                break
         time.sleep(1)
     else:
         raise SystemExit(f"Timed out waiting for native analysis of {case}")
@@ -87,7 +90,8 @@ def verify(api, expected, case, retained, request_diagnostic, timeout):
         verdict = result["classification"]
         assert verdict["model_version"] == 2, verdict
         assert result["coverage"], result
-        assert api.get(native["legs"][phase]["links"]["raw"]).raise_for_status().content == retained[phase]
+        raw = api.get(diagnostics[phase]).raise_for_status().json()["links"]["raw"]
+        assert api.get(raw).raise_for_status().content == retained[phase]
         payload = api.get(result["links"]["payload"]).raise_for_status().json()
         canonical = json.dumps(payload["content"], sort_keys=True).encode("utf-8")
         assert sha256(canonical).hexdigest() == result["payload_hash"]
@@ -138,8 +142,10 @@ def main():
         for case, text, expected in fixtures:
             fixture = f"{text} {args.marker}."
             retained = send(api, collection, f"synthetic-analysis-{args.run_id}", case, fixture)
-            diagnostic = _request_diagnostic(api, instance, f"{case}-request")
-            print(json.dumps(verify(api, expected, case, retained, diagnostic, args.timeout), sort_keys=True), flush=True)
+            diagnostics = {
+                phase: _diagnostic_link(api, instance, f"{case}-{phase}") for phase in retained
+            }
+            print(json.dumps(verify(api, expected, case, retained, diagnostics, args.timeout), sort_keys=True), flush=True)
 
 
 if __name__ == "__main__":

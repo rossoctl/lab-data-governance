@@ -3,13 +3,12 @@
 from __future__ import annotations
 
 import json
-import os
-from datetime import datetime, timedelta
+from datetime import datetime
 from uuid import UUID
 
 from data_governance import db
 
-from . import store
+from . import observations, store
 
 # Metadata queries share a snapshot and the same current association as content.
 # Avoid pulling the interpretation document into the catalogue aggregate.
@@ -18,18 +17,18 @@ _INPUTS = f"""
            capture.phase, capture.created_at, capture.updated_at, capture.input_revision,
            capture.cancelled_at, capture.completed_at, capture.raw_available,
            capture.body_bytes, interpretation.status, interpretation.projection,
-           interpretation.analysis, native.id AS native_interaction_id,
+           interpretation.analysis, {store._SOURCE_INTERACTION_ID} AS native_interaction_id,
            publication.revision AS publication_revision, native_leg.leg_type IS NOT NULL AS native_leg,
            context.capture_id AS context_id, context.session_key, context.thread_key, context.exchange_key,
            paired.capture_id AS paired_id,
            CASE
                WHEN capture.phase = 'request' AND paired.capture_id IS NULL
-                    AND now() - capture.created_at >= make_interval(secs => %(response_window)s)
+                    AND %(observed_at)s::timestamptz - capture.created_at >= make_interval(secs => %(response_window)s)
                     THEN 'timed_out'
                WHEN capture.phase = 'response' THEN CASE
                    WHEN capture.completed_at IS NOT NULL THEN 'complete'
                    WHEN capture.cancelled_at IS NOT NULL THEN 'cancelled'
-                   WHEN now() - capture.updated_at >= make_interval(secs => %(stall_window)s) THEN 'stalled'
+                   WHEN %(observed_at)s::timestamptz - capture.updated_at >= make_interval(secs => %(stall_window)s) THEN 'stalled'
                    ELSE 'capturing'
                END
            END AS observation
@@ -81,18 +80,6 @@ _HARNESS_CLAIMS = """
 """
 
 
-def _windows() -> tuple[int, int]:
-    return (
-        int(os.environ.get("DG_CAPTURE_RESPONSE_WINDOW_SECONDS", "1200")),
-        int(os.environ.get("DG_CAPTURE_RESPONSE_STALL_SECONDS", "600")),
-    )
-
-
-def _params(source=None, session=None, thread=None) -> dict:
-    response_window, stall_window = _windows()
-    return dict(source=source, session=session, thread=thread, response_window=response_window, stall_window=stall_window)
-
-
 def _summary(row: tuple) -> dict:
     first, last, captures, instances, exchanges, sessions, threads, opened, complete, cancelled, stalled, timed_out, *status = row
     parsing_pending, parsed, parsing_other, analysis_pending, analysis_failed, analysis_current = status
@@ -116,8 +103,13 @@ class Browse:
 
     def __init__(self, tx: db.Transaction, source=None, session=None, thread=None) -> None:
         self.tx = tx
-        self.params = _params(source, session, thread)
         self.tx.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        self.observed_at = observations.now(tx)
+        response_window, stall_window = observations.windows()
+        self.params = {
+            "source": source, "session": session, "thread": thread, "observed_at": self.observed_at,
+            "response_window": response_window, "stall_window": stall_window,
+        }
 
     def state(self) -> tuple[int, int]:
         # A commutative, fixed-memory aggregate over current metadata revisions.
@@ -225,15 +217,31 @@ def phases(request: bool, response: bool, native_request: bool, native_response:
     }
 
 
-def response_state(captures: list[store.CaptureInput], observed_at: datetime) -> str:
-    response_window, stall_window = _windows()
-    by_phase = {record.phase: record for record in captures}
-    response = by_phase.get("response")
-    if response:
-        if response.completed_at:
+def response_state(capture: store.CaptureInput, observed_at: datetime) -> str:
+    if capture.phase == "response":
+        if capture.completed_at:
             return "complete"
-        if response.cancelled_at:
+        if capture.cancelled_at:
             return "cancelled"
-        return "stalled" if observed_at - response.updated_at >= timedelta(seconds=stall_window) else "capturing"
-    request = by_phase["request"]
-    return "timed_out" if observed_at - request.created_at >= timedelta(seconds=response_window) else "waiting"
+        return "stalled" if observations.stall_deadline(capture.updated_at) <= observed_at else "capturing"
+    return "timed_out" if observations.missing_deadline(capture.created_at) <= observed_at else "waiting"
+
+
+def capture_history(capture: store.CaptureInput, observed_at: datetime) -> list[dict]:
+    history = [observations.event(f"{capture.phase}_created", capture.created_at)] + capture.observation_history
+    if capture.completed_at and capture.phase == "response":
+        history.append(observations.event("ready", capture.completed_at))
+    if capture.cancelled_at:
+        history.append(observations.event("cancelled", capture.cancelled_at))
+    state = response_state(capture, observed_at)
+    if capture.phase == "response" and state == "stalled":
+        history.append(observations.event("stalled", observations.stall_deadline(capture.updated_at)))
+    if capture.phase == "request" and capture.paired_capture_id is None and state == "timed_out":
+        history.append(observations.event("timed_out", observations.missing_deadline(capture.created_at)))
+    return history
+
+
+def latest_history(items: list[dict]) -> list[dict]:
+    return sorted(
+        items, key=lambda item: datetime.fromisoformat(item["observed_at"]), reverse=True,
+    )[:observations.HISTORY_LIMIT]

@@ -491,16 +491,22 @@ class ReviewParser:
         item = self._item("tool_call", value, pointer, target)
         input_pointer = pointer + "/" + field
         input_status = "complete" if input_pointer in self._complete_inputs else item["status"]
+        namespace = self._label(value.get("namespace"), pointer + "/namespace")
+        namespace_unusable = value.get("namespace") is not None and (not namespace or not namespace.strip())
         item.update({
             "provenance": "history" if self.phase == "request" or instruction else "proposed",
             "call_id": self._label(value.get("call_id"), pointer + "/call_id"),
             "tool": {"type": "custom" if custom else "function",
                      "name": self._label(value.get("name"), pointer + "/name"),
-                     "namespace": self._label(value.get("namespace"), pointer + "/namespace")},
+                     "namespace": namespace},
+            "timestamps": self._timestamps(value, pointer),
             "input": self._tool_input(value.get(field), input_pointer, input_status, custom),
         })
-        if self._body_sources and field in value:
-            item["input"]["source"] = self._source(input_pointer)
+        if namespace_unusable:
+            item["tool"]["namespace_unusable"] = True
+        item["input"]["availability"] = "supplied" if field in value else "unavailable"
+        if field in value:
+            item["input"]["source"] = self._source(input_pointer) | {"carrier": "body"}
         if not isinstance(item["call_id"], str) or not item["call_id"]:
             self._diagnostic("missing_call_id", "Tool call has no usable call ID.", pointer + "/call_id")
         return item
@@ -508,7 +514,7 @@ class ReviewParser:
     def _tool_input(self, value, pointer, status, custom=False):
         input_status = status
         argument_value = None
-        if not custom and input_status == "complete":
+        if not custom and input_status == "complete" and value is not None:
             try:
                 limit = self._scan_limits(value) if isinstance(value, str) else None
                 if limit:
@@ -523,7 +529,7 @@ class ReviewParser:
         return {"format": "literal" if custom else "json", "literal": value,
                 "value": argument_value, "status": input_status}
 
-    def _tools(self, values, pointer, namespace=None, namespace_pointers=()):
+    def _tools(self, values, pointer, namespace=None, namespace_pointers=(), *, namespace_unusable=False):
         if not isinstance(values, list):
             self._inventory_unknown = True
             self._diagnostic("malformed_tool_definition", "Tool list must be an array.", pointer)
@@ -549,15 +555,34 @@ class ReviewParser:
             source = self._source(tool_pointer)
             if namespace_pointers:
                 source["namespace_pointers"] = list(namespace_pointers)
+            declared_namespace = self._label(value.get("namespace", namespace), tool_pointer + "/namespace")
+            supplied_namespace = value.get("namespace", namespace)
+            invalid_namespace = supplied_namespace is not None and (
+                not declared_namespace or not declared_namespace.strip()
+            )
             tool = {
                 "id": "json:" + tool_pointer,
                 "type": tool_type, "name": self._label(value.get("name"), tool_pointer + "/name"),
-                "namespace": self._label(value.get("namespace", namespace), tool_pointer + "/namespace"),
+                "namespace": declared_namespace,
                 "description": value.get("description"),
                 "input_schema": copy.deepcopy(value.get("parameters")),
                 "custom_format": copy.deepcopy(value.get("format")), "source": source,
                 "disposition": "represented" if tool_type in {"function", "custom", "namespace"} else "unsupported",
             }
+            if namespace_unusable or invalid_namespace:
+                tool["namespace_unusable"] = True
+            if namespace_pointers and declared_namespace != namespace:
+                tool["namespace_unusable"] = True
+                self._diagnostic(
+                    "conflicting_tool_namespace", "Tool namespace disagrees with its containing declaration.",
+                    tool_pointer + "/namespace",
+                )
+            if "strict" in value:
+                if value["strict"] is None or isinstance(value["strict"], bool):
+                    tool["strict"] = value["strict"]
+                else:
+                    self._diagnostic("malformed_tool_strict", "Tool strict flag must be a boolean or null.",
+                                     tool_pointer + "/strict")
             if tool["description"] is not None and not isinstance(tool["description"], str):
                 tool["description"] = self._label(tool["description"], tool_pointer + "/description")
             if (tool["input_schema"] is not None
@@ -572,7 +597,8 @@ class ReviewParser:
                                  tool_pointer, severity="informational")
             if tool_type == "namespace":
                 self._tools(value.get("tools", []), tool_pointer + "/tools", tool["name"],
-                            namespace_pointers + (tool_pointer,))
+                            namespace_pointers + (tool_pointer,),
+                            namespace_unusable=not tool["name"] or not tool["name"].strip())
 
     def _match_outputs(self):
         calls = {}
@@ -752,9 +778,20 @@ class ReviewParser:
         self._diagnostic("unsupported_item_status", "Item status is not recognized.", pointer, severity="informational")
         return "unknown"
 
+    def _timestamps(self, value, pointer):
+        return [
+            {
+                "value": value[field], "clock": "provider", "units": "unix_seconds",
+                "source": self._source(pointer + "/" + field) | {"carrier": "body"},
+            }
+            for field in ("created_at", "completed_at")
+            if type(value.get(field)) in (int, float) and value[field] >= 0
+        ]
+
     def _provider(self, payload, pointer="", transport_ended=True):
         provider = self._view["provider"]
         sources = provider["sources"]
+        provider["timestamps"] = self._timestamps(payload, pointer)
         if "id" in payload:
             provider["response_id"] = self._label(payload["id"], pointer + "/id")
             sources["response_id"] = self._source(pointer + "/id")

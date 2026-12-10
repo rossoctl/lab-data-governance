@@ -20,7 +20,7 @@ _LIFECYCLE = {
 }
 _CALLS = {"function_call", "custom_tool_call"}
 _CONTEXT = {
-    "id", "model", "status", "error", "incomplete_details", "client_metadata",
+    "id", "model", "status", "error", "incomplete_details", "client_metadata", "created_at", "completed_at",
     "instructions", "tools", "previous_response_id", "conversation",
 }
 _PART_EVENTS = {
@@ -78,7 +78,7 @@ class ResponsesStream:
         self.context = {}
         self.items = []
         self.by_item = {}
-        self.by_call = {}
+        self.by_call: dict[str, set[_OutputItem]] = {}
         self.by_index = {}
         self.event_index = 0
         self.contributors = 0
@@ -261,12 +261,10 @@ class ResponsesStream:
             return None
         labels = {}
         for key, member in (("item_id", "id"), ("call_id", "call_id")):
-            outer = payload.get(key)
-            inner = value.get(member)
-            for label, location in ((outer, "/" + key), (inner, pointer + "/" + member)):
-                if label is not None and not parser._label(label, location):
-                    parser._inventory_unknown = True
-                    return None
+            outer = parser._label(payload.get(key), "/" + key)
+            inner = parser._label(value.get(member), pointer + "/" + member)
+            if (payload.get(key) is not None and outer is None) or (value.get(member) is not None and inner is None):
+                parser._inventory_unknown = True
             if inner and outer and inner != outer:
                 return self._conflict(pointer)
             labels[key] = inner or outer
@@ -284,10 +282,16 @@ class ResponsesStream:
             kind = item.value.get("type")
         # Tool outputs refer to a call by ID. That reference does not bind the output itself.
         call_binding = call_id if kind is None or kind in _CALLS else None
-        by_call = self.by_call.get(call_binding)
-        if item is not None and by_call is not None and item is not by_call:
-            return self._conflict(pointer)
-        item = item or by_call
+        if item is None and call_binding in self.by_call:
+            candidates = [
+                candidate for candidate in self.by_call[call_binding]
+                if (index is None or candidate.index in {None, index})
+                and (item_id is None or candidate.value.get("id") in {None, item_id})
+            ]
+            if len(candidates) > 1:
+                return self._conflict(pointer)
+            if candidates:
+                item = candidates[0]
         if item is None:
             if not create or (item_id is None and index is None and call_binding is None):
                 parser._inventory_unknown = True
@@ -315,7 +319,7 @@ class ResponsesStream:
         if kind is not None:
             item.value["type"] = kind
         if item.value.get("type") in _CALLS and item.value.get("call_id") is not None:
-            self.by_call[item.value["call_id"]] = item
+            self.by_call.setdefault(item.value["call_id"], set()).add(item)
         if item.location is None:
             item.location = _Location(parser._source(pointer))
         return item
@@ -355,7 +359,9 @@ class ResponsesStream:
         item.location = self._trace(item.location, pointer, replace=done)
         for key, member in value.items():
             location = pointer + _pointer(key)
-            if key in {"id", "call_id", "type"} and member is None:
+            if key in {"id", "call_id"} and (member is None or member != item.value.get(key)):
+                continue
+            if key == "type" and member is None:
                 continue
             if key in {"content", "summary"} and isinstance(member, list):
                 for index, part in enumerate(member):

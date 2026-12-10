@@ -31,20 +31,35 @@ def entity_lineage_link(
     return f"/api/sources/{source_id}/entities/{entity_id}/analysis/lineage?{query}"
 
 
+def _phases(evidence: dict) -> dict:
+    if "phases" in evidence:
+        return evidence["phases"]
+    proposal = evidence.get("proposal")
+    if proposal is None:
+        return {}
+    return {"request": {"projection": "available", "capture_id": proposal["source"]["capture_id"],
+                        "input_revision": proposal["source"]["input_revision"]}}
+
+
+
 def _classifications(tx: db.Transaction, interaction_id: str, phases: dict) -> dict:
     result = {}
     for phase, evidence in phases.items():
+        interpretation = evidence.get("interpretation") or {}
         leg = one_leg(tx, interaction_id, phase)
         if leg is None:
             result[phase] = {
-                "status": "pending" if evidence["projection"] == "pending" else "unavailable",
-                "reason": evidence["projection_reason"],
+                "status": (
+                    "failed" if interpretation.get("status") == "failed"
+                    else "pending" if evidence["projection"] == "pending"
+                    else "unavailable"
+                ),
+                "reason": evidence.get("projection_reason"),
                 "payload_hash": None,
             }
             continue
         payload = get_payload(leg.payload_hash, tx=tx) if leg.payload_hash else None
         verdict = payload.classification if payload else None
-        interpretation = evidence.get("interpretation") or {}
         result[phase] = {
             "status": "current" if verdict else "pending" if payload else "unavailable",
             "payload_hash": leg.payload_hash,
@@ -147,7 +162,7 @@ def interaction(
             )
             return base | {"items": [_risk_record(row) for row in page.items], "next_key": page.next_key}
         if kind == "classification":
-            return base | _classifications(tx, interaction_id, evidence["phases"])
+            return base | _classifications(tx, interaction_id, _phases(evidence))
         if kind in {"lineage", "labels"}:
             return base | _lineage(tx, trace_id, interaction_id, kind)
 

@@ -1,5 +1,7 @@
 """Capture-to-analysis behavior through the public Source reads."""
 
+import json
+
 import httpx
 
 from data_governance.processors.classification import driver as classification
@@ -10,7 +12,18 @@ from tests.api.test_cortex_native_publication import _native
 
 
 def test_classification_and_readiness_follow_the_current_native_payload(api_server, configured_db):
-    body = b'{"model":"fixture-model","instructions":"Read once","input":"A bounded public example."}'
+    tail = "Final selected sentence."
+    body = json.dumps({
+        "model": "fixture-model", "instructions": "Read once",
+        "input": "A bounded public example. " * 140 + tail,
+    }).encode("ascii")
+
+    class RecordingDetector(NullDetector):
+        def detect(self, text):
+            assert "Read once" in text and tail in text
+            assert text.count("A bounded public example.") == 140
+            return super().detect(text)
+
     with (
         httpx.Client(base_url=f"http://127.0.0.1:{api_server.port}") as api,
         _processor(configured_db) as process,
@@ -18,7 +31,8 @@ def test_classification_and_readiness_follow_the_current_native_payload(api_serv
         request = _request(body)
         request["headers"] |= {"X-Codex-Session-Id": ["analysis"], "Thread-Id": ["fixture"]}
         assert api.post(_COLLECTION, json=request).status_code == 201
-        _content_link(api, process)
+        content_url = _content_link(api, process)
+        phase_url = content_url.removesuffix("/content")
         response = _native(api, "request-1")
         native = response["data"]
         analysis_url = response["links"]["classification"]
@@ -26,12 +40,16 @@ def test_classification_and_readiness_follow_the_current_native_payload(api_serv
         assert pending["status"] == "pending"
         assert pending["payload_hash"] == native["legs"]["request"]["payload_hash"]
         assert pending["readiness"]["classified"] is False
+        capture = api.get(phase_url).json()
+        assert capture["data"]["interpretation"]["analysis"] == "pending"
 
-        classification.drain(0, detector=NullDetector())
+        classification.drain(0, detector=RecordingDetector())
 
         current = api.get(analysis_url).json()["data"]["legs"]["request"]
         assert current["status"] == "current"
         assert current["readiness"]["classified"] is True
+        assert api.get(phase_url).json()["data"]["interpretation"]["analysis"] == "current"
+        assert api.get(phase_url, params={"expected_change_token": capture["change_token"]}).status_code == 409
         assert current["classification"] == api.get(native["legs"]["request"]["links"]["payload"]).json()["classification"]
         assert current["classification"]["sensitivity_level"] == "PUBLIC"
         assert current["coverage"] == native["legs"]["request"]["evidence"]["interpretation"]["coverage"]
@@ -112,6 +130,6 @@ def test_scoped_lineage_and_risk_are_superseded_until_correction_is_processed(ap
         assert new["data"]["status"] == "current"
         assert new["data"]["result"]["version"] > corrected["last_version"]
         assert new["data"]["result"]["classification_summary"]["capture_input"]["facts"]["model"]["value"] == "actual"
-        history = api.get(new["links"]["history"]).json()["data"]["items"]
+        history = api.get(new["links"]["history"]).json()["items"]
         assert history[0] == current["result"]
         assert history[-1] == new["data"]["result"]

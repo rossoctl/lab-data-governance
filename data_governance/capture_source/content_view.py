@@ -151,7 +151,7 @@ class ContentView:
         if section == "tools":
             item["kind"] = "tool_definition"
             definition = {key: stored[key] for key in ("type", "name", "namespace", "description", "input_schema",
-                                                         "custom_format") if stored.get(key) is not None}
+                                                         "custom_format", "strict") if stored.get(key) is not None}
             if definition:
                 preview("definition", "Definition", definition, source, show=False)
             for field, label, provider_field in (("description", "Description", "description"),
