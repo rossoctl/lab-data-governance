@@ -83,7 +83,7 @@ from data_governance.processors import _driver
 from data_governance.processors import readiness_cursor as rc
 from data_governance.processors.data_lineage import memory
 from data_governance.processors.data_lineage.traversal import Entity
-from data_governance.processors.trace_lock import lock_trace
+from data_governance.processors.trace_lock import lock_trace, lock_traces
 
 from . import store
 
@@ -360,11 +360,8 @@ def _drain_ready(spec: _driver.StreamSpec[ReadyLeg], cursor: int, config: Config
         by_seq = {leg.seq: leg for leg in batch}
         traces = sorted({by_seq[item.seq].trace_id for item in result.delivered})
         with db.transaction() as tx:
-            # Take every trace lock before queue/derived-row locks, in sorted
-            # order, because this cursor transaction can cover several traces.
-            # Then the fence, before anything is read or written.
-            for trace_id in traces:
-                lock_trace(tx, trace_id)
+            # Match the publisher's advisory lock order before taking row locks.
+            lock_traces(tx, traces)
             _driver.advance_from(tx, spec.processor_name, cursor, result.cursor, stamp)
             queued = tx.fetch_all(
                 "SELECT trace_id, generation FROM label_lineage_dirty_traces WHERE trace_id = ANY(%s)",
