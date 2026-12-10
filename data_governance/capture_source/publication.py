@@ -14,13 +14,13 @@ from data_governance import db
 from data_governance.processors.interactions.procedure import _canonical_bytes, _hash_payload
 from data_governance.processors.native_publication import lock_publication
 
-from . import tool_reports
+from . import agent_messages, tool_reports
 from .content_view import item_id
 from .location import location_for
 from .native_identity import lock_exchange, native_id, natural_key
 
 
-MAPPING_VERSION = "capture-native-3"
+MAPPING_VERSION = "capture-native-4"
 _EXCHANGE_FILTER = "(source_id, instance_id, exchange_id) = (%s, %s, %s)"
 _LEG_CONTENT_KIND = {"request": "llm_chat_prompt", "response": "llm_completion"}
 _BINARY_REFERENCE_FIELDS = {"input_audio", "file_data", "data"}
@@ -75,6 +75,7 @@ class Projection:
     declarations: tuple[ToolDeclaration, ...]
     proposals: tuple[ToolProposal, ...]
     tool_reports: tuple[tool_reports.ReportBatch, ...]
+    agent_messages: tuple[agent_messages.Occurrence, ...]
 
 
 @dataclass(frozen=True)
@@ -146,7 +147,8 @@ def _payload_item(item: dict) -> tuple[dict | None, int]:
         return None, 0
     selected = {
         key: value for key, value in item.items()
-        if key not in _INTERPRETATION_ITEM_FIELDS and key not in {"content", "timestamps"}
+        if key not in _INTERPRETATION_ITEM_FIELDS
+        and key not in {"content", "timestamps", "claim_sources", "content_complete"}
     }
     if item.get("kind") == "tool_call":
         selected["input"] = {field: item["input"][field] for field in ("format", "literal", "value")}
@@ -447,6 +449,12 @@ def prepare(prepared: Snapshot, capture_id: UUID, result: dict) -> Projection:
         proposals = _proposals(
             source, instance, views["response"], response, declarations, location.leg(source, "response") if location else None,
         )
+    messages = tuple(
+        item
+        for phase, record in phases.items()
+        if views[phase] and record.raw_available and record.work_ending
+        for item in agent_messages.prepare(views[phase], record)
+    )
     reports = tuple(
         tool_reports.capture_reports(
             source, instance, trace_id, caller, views[phase], record,
@@ -454,8 +462,8 @@ def prepare(prepared: Snapshot, capture_id: UUID, result: dict) -> Projection:
         )
         for phase, record in phases.items() if record.raw_available and record.work_ending and views[phase]
     )
-    evidence["has_tool_activity"] = bool(declarations or proposals or any(batch.reports for batch in reports))
-    return Projection(trace_id, caller, target, evidence, payloads, declarations, proposals, reports)
+    evidence["has_tool_activity"] = bool(declarations or proposals or messages or any(batch.reports for batch in reports))
+    return Projection(trace_id, caller, target, evidence, payloads, declarations, proposals, reports, messages)
 
 
 def _publish_participant(tx: db.Transaction, source: str, participant: Participant) -> None:
@@ -502,7 +510,9 @@ def write_publication(
         )
         VALUES (%s, %s, %s, %s, %s, 1, %s, %s, %s)
         ON CONFLICT (interaction_id) DO UPDATE SET
-            trace_id = EXCLUDED.trace_id, revision = capture_publications.revision + 1, evidence = EXCLUDED.evidence
+            trace_id = EXCLUDED.trace_id, revision = capture_publications.revision + 1, evidence = EXCLUDED.evidence,
+            owner_interaction_id = EXCLUDED.owner_interaction_id, instance_id = EXCLUDED.instance_id,
+            exchange_id = EXCLUDED.exchange_id
         """,
         (interaction_id, *exchange, trace_id, Jsonb(evidence), kind, owner_interaction_id),
     )
@@ -510,7 +520,7 @@ def write_publication(
 
 def write_interaction(
     tx: db.Transaction, source: str, interaction_id: str, trace_id: str,
-    caller: Participant, target: Participant, summary: str,
+    caller: Participant, target: Participant, summary: str, *, parent: str | None = None,
 ) -> None:
     for role, participant in (("caller", caller), ("target", target)):
         _publish_participant(tx, source, participant)
@@ -525,13 +535,14 @@ def write_interaction(
         )
     tx.execute(
         """
-        INSERT INTO interactions (id, trace_id, caller_entity_id, callee_entity_id, summary)
-        VALUES (%s, %s, %s, %s, %s)
+        INSERT INTO interactions (id, trace_id, caller_entity_id, callee_entity_id, summary, parent_interaction_id)
+        VALUES (%s, %s, %s, %s, %s, %s)
         ON CONFLICT (id) DO UPDATE SET
             trace_id = EXCLUDED.trace_id, caller_entity_id = EXCLUDED.caller_entity_id,
-            callee_entity_id = EXCLUDED.callee_entity_id, summary = EXCLUDED.summary
+            callee_entity_id = EXCLUDED.callee_entity_id, summary = EXCLUDED.summary,
+            parent_interaction_id = EXCLUDED.parent_interaction_id
         """,
-        (interaction_id, trace_id, caller.id, target.id, summary),
+        (interaction_id, trace_id, caller.id, target.id, summary, parent),
     )
 
 
@@ -665,3 +676,4 @@ def publish(tx: db.Transaction, prepared: Snapshot, projection: Projection) -> N
     previous_origins = tool_reports.origin_keys(tx, interaction_id)
     _publish_proposals(tx, prepared, projection)
     tool_reports.publish(tx, prepared, projection, previous_origins)
+    agent_messages.publish(tx, prepared, projection)

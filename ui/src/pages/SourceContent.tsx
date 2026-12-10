@@ -23,6 +23,9 @@ type Item = {
   availability?: string;
   provenance?: string;
   call_id?: string;
+  author?: string;
+  recipient?: string;
+  provider_item_id?: string;
   speaker?: { role?: string; name?: string; id?: string; channel?: string };
   tool?: { name?: string; namespace?: string };
   content?: { kind: string; native_type?: string; disposition?: string }[];
@@ -66,9 +69,19 @@ function formatSize(value: Value) {
   return value.size.characters === undefined ? bytes : `${value.size.characters.toLocaleString()} characters · ${bytes}`;
 }
 
+function AgentMessageClaims({ item }: { item: Item }) {
+  return (
+    <p>
+      Reported author {item.author ?? 'unknown'} · Reported recipient {item.recipient ?? 'unknown'}
+      {item.provider_item_id && <> · Message ID {item.provider_item_id}</>}
+    </p>
+  );
+}
+
 function ItemValues({ item, select }: { item: Item; select: Select }) {
   return (
     <Stack hasGutter>
+      {item.kind === 'agent_message' && <StackItem><AgentMessageClaims item={item} /></StackItem>}
       {item.values.map(value => (
         <StackItem key={value.id}>
           <p>

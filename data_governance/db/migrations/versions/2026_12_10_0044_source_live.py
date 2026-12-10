@@ -3,14 +3,14 @@
 from alembic import op
 
 revision = "0044_source_live"
-down_revision = "0041_capture_tool_reports"
+down_revision = "0042_capture_agent_messages"
 branch_labels = None
 depends_on = None
 
 _NATIVE_TABLES = (
     "capture_interpretations", "capture_publications", "capture_entity_contributions",
     "capture_tool_declarations", "capture_tool_reports", "capture_tool_report_context",
-    "capture_tool_report_references", "capture_tool_resolution_history",
+    "capture_tool_report_references", "capture_tool_resolution_history", "capture_agent_messages",
 )
 _ANALYSIS_TABLES = (
     "payload_classifications", "lineage_metadata", "lineage_trace_status", "data_lineage_dirty_traces",

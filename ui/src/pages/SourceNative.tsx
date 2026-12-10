@@ -22,6 +22,8 @@ type Evidence = {
   origin_leg: 'request' | 'response';
   reported_phase_id?: string;
   call_id?: string;
+  provider_item_id?: string;
+  route_stage?: number;
   reporter_display_name?: string;
   name?: string;
   links: Links;
@@ -35,6 +37,9 @@ type Facts = {
   resolution?: { status: 'resolved' | 'unresolved' | 'ambiguous' | 'unavailable'; candidate_count: number };
   evidence?: { count: number; items: Evidence[] };
   evidence_count?: number;
+  agent_message?: { stage: number };
+  delivery?: string;
+  execution?: string;
 };
 type NativeEnvelope<T> = Envelope<T> & {
   change_token: string;
@@ -229,7 +234,7 @@ function EvidenceLinks({ item }: { item: Evidence }) {
   ];
   return (
     <li>
-      {item.name ?? item.call_id ?? item.reported_phase_id ?? item.evidence_kind}{' '}
+      {item.name ?? item.call_id ?? item.provider_item_id ?? item.reported_phase_id ?? item.evidence_kind}{' '}
       {item.reporter_display_name && item.links.entity && (
         <span className="pf-v5-u-mr-sm">Reported by <Link to={sourceUiPath(item.links.entity)}>{item.reporter_display_name}</Link></span>
       )}
@@ -241,6 +246,9 @@ function EvidenceLinks({ item }: { item: Evidence }) {
         <Link className="pf-v5-u-mr-sm" to={sourceUiPath(item.links.interaction)}>
           {item.evidence_kind === 'candidate_proposal' ? 'Candidate proposal' : 'Tool interaction'}
         </Link>
+      )}
+      {item.evidence_kind === 'related_agent_message' && item.links.interaction && (
+        <Link to={sourceUiPath(item.links.interaction)}>{item.route_stage === 1 ? 'Author to tool' : 'Tool to recipient'}</Link>
       )}
       {item.evidence_kind === 'related_report' && item.links.reference && (
         <Link to={sourceUiPath(item.links.reference)}>Report reference</Link>
@@ -270,6 +278,12 @@ export function SourceNativeDetail({ url, onClose }: { url: string; onClose?: ()
   const fields: [string, string][] = data && 'kind' in data ? [
     ['Kind', data.kind], ['Detected from', data.detected_from ?? '—'],
   ] : [['Caller', baseFacts.caller?.display_name ?? '—'], ['Callee', baseFacts.target?.display_name ?? '—']];
+  if (baseFacts.agent_message) {
+    fields.push(
+      ['Delivery', baseFacts.delivery ?? 'unknown'],
+      ['Execution', baseFacts.execution ?? 'unknown'],
+    );
+  }
   if (baseFacts.resolution) {
     const { status, candidate_count } = baseFacts.resolution;
     const statusLabel = status.charAt(0).toUpperCase() + status.slice(1);
@@ -283,6 +297,11 @@ export function SourceNativeDetail({ url, onClose }: { url: string; onClose?: ()
           {onClose && <Button variant="plain" onClick={onClose} aria-label="Close details">×</Button>}
           {!onClose && base?.links.source && <Link to={sourceUiPath(base.links.source)}>Source</Link>}
           <DetailList pairs={fields} />
+          {baseFacts.agent_message && baseFacts.links.route_peer && (
+            <Link className="pf-v5-u-mr-sm" to={sourceUiPath(baseFacts.links.route_peer)}>
+              {baseFacts.agent_message.stage === 1 ? 'Tool to recipient' : 'Author to tool'}
+            </Link>
+          )}
           {baseFacts.links?.canonical_interaction && (
             <Link className="pf-v5-u-mr-sm" to={sourceUiPath(baseFacts.links.canonical_interaction)}>Current tool interaction</Link>
           )}

@@ -78,6 +78,7 @@ class ResponsesStream:
         self.context = {}
         self.items = []
         self.by_item = {}
+        self.ambiguous_agent_message_ids = set()
         self.by_call: dict[str, set[_OutputItem]] = {}
         self.by_index = {}
         self.event_index = 0
@@ -275,6 +276,19 @@ class ResponsesStream:
             return None
         by_item = self.by_item.get(item_id)
         by_index = self.by_index.get(index)
+        if item_id in self.ambiguous_agent_message_ids:
+            if index is None or kind != "agent_message":
+                return self._conflict(pointer)
+            by_item = None
+        elif (
+            kind == "agent_message" and by_item is not None and by_item.value.get("type") == kind
+            and by_item.index is not None and index is not None and by_item.index != index
+            and (by_index is None or by_index.value.get("id") in {None, item_id})
+        ):
+            # The reported ID may be reused by independent messages. A captured
+            # output slot can identify each occurrence even when the ID cannot.
+            self.ambiguous_agent_message_ids.add(item_id)
+            by_item = None
         if by_item is not None and by_index is not None and by_item is not by_index:
             return self._conflict(pointer)
         item = by_item or by_index
@@ -311,7 +325,8 @@ class ResponsesStream:
             item.index = index
             parser._source_context["output_index"] = index
         if item_id is not None:
-            self.by_item[item_id] = item
+            if item_id not in self.ambiguous_agent_message_ids:
+                self.by_item[item_id] = item
             if "id" not in item.value:
                 self._set_field(item, "id", item_id, pointer + "/id" if value.get("id") else "/item_id")
         if call_id is not None and "call_id" not in item.value:
@@ -423,7 +438,13 @@ class ResponsesStream:
                 self._conflict(pointer + "/type")
                 return
             # The earlier event remains the primary source when the new part omits its literal.
-            literal = "refusal" if old.get("type") == "refusal" else "text"
+            match old.get("type"):
+                case "refusal":
+                    literal = "refusal"
+                case "encrypted_content":
+                    literal = "encrypted_content"
+                case _:
+                    literal = "text"
             replace = literal not in old or literal in part
             part = old | part
         self._set_part(item, collection, index, part, pointer, done, replace=replace)

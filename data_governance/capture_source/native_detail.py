@@ -59,6 +59,11 @@ _EVIDENCE = """
         SELECT p.interaction_id, 'proposal', p.evidence->'proposal'->>'capture_phase',
                'request', 'proposed', p.evidence->'proposal'
         FROM publications p WHERE p.evidence ? 'proposal'
+        UNION ALL
+        SELECT p.interaction_id, 'agent-message:' || m.occurrence_id, m.evidence->>'capture_phase',
+               'request', 'agent_message',
+               m.evidence || jsonb_build_object('route_stage', p.evidence #> '{agent_message,stage}')
+        FROM publications p JOIN capture_agent_messages m ON m.route_id = p.evidence #>> '{agent_message,route_id}'
     ), reports AS NOT MATERIALIZED (
         SELECT r.occurrence_id, r.owner_interaction_id, r.reference_id, r.interaction_id, r.active,
                r.evidence - 'reported_target' - 'reporter' - 'direct_item_reference' ||
@@ -87,6 +92,13 @@ _EVIDENCE = """
         FROM publications p JOIN messages m USING (interaction_id)
         WHERE %(kind)s = 'interaction' AND p.owner_interaction_id = ANY(%(ids)s)
           AND m.kind = 'proposed'
+        UNION ALL
+        SELECT occurrence.owner_interaction_id, m.interaction_id, m.evidence_id,
+               m.origin_leg, NULL, 'related_agent_message', m.facts, NULL
+        FROM messages m JOIN capture_agent_messages occurrence
+          ON m.evidence_id = 'agent-message:' || occurrence.occurrence_id
+        WHERE %(kind)s = 'interaction' AND m.kind = 'agent_message'
+          AND occurrence.owner_interaction_id = ANY(%(ids)s)
         UNION ALL
         SELECT c.entity_id, m.interaction_id, c.role || ':' || m.evidence_id,
                m.origin_leg, m.native_leg, m.kind,
@@ -164,6 +176,9 @@ class Browse:
                 SELECT 'report', r.occurrence_id, to_jsonb(r) - 'content'
                 FROM capture_tool_reports r JOIN publications p ON p.interaction_id = r.owner_interaction_id
                 UNION ALL
+                SELECT 'agent-message', m.occurrence_id, jsonb_build_array(m.route_id, m.evidence)
+                FROM capture_agent_messages m JOIN publications p ON p.interaction_id = m.owner_interaction_id
+                UNION ALL
                 SELECT 'message', m.capture_id::text, to_jsonb(m) FROM message_state m
                 WHERE EXISTS (
                     SELECT FROM publications p
@@ -192,7 +207,8 @@ class Browse:
                       (p.source_id, p.instance_id, p.exchange_id)
             ) observed ON true
             WHERE p.source_id = %s
-            ORDER BY COALESCE((p.evidence #>> '{{proposal,timing,observation,observed_at}}')::timestamptz,
+            ORDER BY COALESCE((p.evidence->>'first_observed_at')::timestamptz,
+                              (p.evidence #>> '{{proposal,timing,observation,observed_at}}')::timestamptz,
                               observed.first_observed_at) DESC NULLS LAST, i.id
             LIMIT %s OFFSET %s
             """,
@@ -286,6 +302,10 @@ class Browse:
             candidates = resolution["candidate_interaction_ids"]
             resolution["candidate_count"] = len(candidates)
             resolution["candidate_interaction_ids"] = candidates[:100]
+        if message := facts.get("agent_message"):
+            peer_id = message.pop("peer_id")
+            message.pop("route_id")
+            facts["links"]["route_peer"] = interaction_link(self.source_id, peer_id)
         for role, entity_id, entity_kind, name, evidence in participants:
             facts[role] = {
                 "id": entity_id, "kind": entity_kind,
@@ -316,7 +336,7 @@ class Browse:
             SELECT interaction_id, evidence_id, origin_leg, native_leg, kind, facts, entity_id
             FROM evidence
             ORDER BY origin_leg, COALESCE((facts->>'order')::int, (facts->>'ordinal')::int, 0),
-                     interaction_id, evidence_id
+                     (facts->>'route_stage')::int, interaction_id, evidence_id
             LIMIT %(limit)s OFFSET %(offset)s
             """,
             parameters,
