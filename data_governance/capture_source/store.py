@@ -328,16 +328,18 @@ def exchange_inputs(tx: db.Transaction, source_id: str, exchange_key: UUID) -> l
     return [_capture_record(row) for row in rows]
 
 
-def content(source_id: str, location: Location, phase: str) -> tuple[UUID, dict]:
+def content(source_id: str, location: Location, phase: str) -> tuple[UUID, dict, Location]:
     with db.transaction() as tx:
         tx.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
         captures = exchange_inputs(tx, source_id, location.exchange_key)
         capture = next((record for record in captures if record.phase == phase), None)
         if capture is None:
             raise CaptureError("capture_not_found", 404)
-        if capture.location != location:
-            raise ContextChanged(capture.location)
+        current = capture.location
+        assert current is not None
         if not capture.raw_available:
+            if current != location:
+                raise ContextChanged(current)
             raise CaptureError("content_removed", 410)
         row = tx.fetch_one(
             """
@@ -348,8 +350,10 @@ def content(source_id: str, location: Location, phase: str) -> tuple[UUID, dict]
             (capture.capture_id, capture.input_revision),
         )
     if row is None:
+        if current != location:
+            raise ContextChanged(current)
         raise CaptureError("capture_not_found", 404)
-    return capture.capture_id, json.loads(row[0])
+    return capture.capture_id, json.loads(row[0]), current
 
 
 class ContextChanged(Exception):

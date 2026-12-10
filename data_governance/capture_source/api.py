@@ -154,8 +154,12 @@ async def _cancel(request: Request) -> Response:
     return JSONResponse({"id": phase_id})
 
 
+def _read_token(payload: dict) -> str:
+    return hashlib.sha256(_ReadJSON(payload).body).hexdigest()
+
+
 def _read_reply(request: Request, payload: dict) -> Response:
-    digest = hashlib.sha256(_ReadJSON(payload).body).hexdigest()
+    digest = _read_token(payload)
     etag = f'"{digest}"'
     expected = request.query_params.get("expected_change_token")
     if expected is not None and expected != digest:
@@ -272,7 +276,7 @@ def _exchange_links(source: str, session: str, thread: str, exchange: str) -> di
 
 
 def _catalogue(request: Request, kind: str, *, detail=False) -> Response:
-    scope = dict(request.path_params) | {"view": kind}
+    scope = dict(request.path_params) | {"view": "catalogue" if kind == "sources" else kind}
     source = scope.get("source_id")
     links = {"self": request.url.path}
     scope_key = _token(scope, request.url.path)
@@ -496,6 +500,16 @@ def _leg_location(request: Request) -> tuple[str, Location, str | None]:
     return source_id, location, phase
 
 
+def _nested_scope(source: str, location: Location, phase: str | None, view: str) -> dict:
+    scope = {
+        "source_id": source, "session_id": location.session_key.hex, "thread_id": location.thread_key.hex,
+        "exchange_id": location.exchange_key.hex, "view": view,
+    }
+    if phase:
+        scope["phase"] = phase
+    return scope
+
+
 def _exchange_view(request: Request, *, raw=False) -> Response:
     scope = dict(request.path_params) | {"view": "raw" if raw else "metadata"}
     links = {"self": request.url.path}
@@ -511,10 +525,7 @@ def _exchange_view(request: Request, *, raw=False) -> Response:
         current = captures[0].location
         assert current is not None
         links = _exchange_links(source_id, current.session_key.hex, current.thread_key.hex, current.exchange_key.hex)
-        if current != location:
-            current_path = current.leg(source_id, phase) if phase else current.exchange(source_id)
-            return _metadata_error(scope, links | {"current": current_path + ("/raw" if raw else "")},
-                                   "context_changed", 409, token=_token(links))
+        current_scope = _nested_scope(source_id, current, phase, scope["view"])
         as_of, = tx.fetch_one("SELECT now()")
         by_phase = {record.phase: record for record in captures}
         response_state = navigation.response_state(captures, as_of)
@@ -528,9 +539,11 @@ def _exchange_view(request: Request, *, raw=False) -> Response:
                 "last_observed_at": max(record.updated_at for record in captures).isoformat(),
             }
         else:
-            links |= {"exchange": links["self"], "self": location.leg(source_id, phase)}
+            links |= {"exchange": links["self"], "self": current.leg(source_id, phase)}
             capture = by_phase.get(phase)
             if capture is None:
+                if current != location:
+                    return _metadata_error(scope, links | {"current": links["self"]}, "context_changed", 409)
                 return _metadata_error(scope, links, f"{phase}_not_observed", 404, token=_token(response_state))
             reported = {} if raw else store.reported_context(tx, capture)
             data = _diagnostic_entry(capture, detail=True, reported=reported)
@@ -544,10 +557,19 @@ def _exchange_view(request: Request, *, raw=False) -> Response:
             if phase == "response":
                 data["activity"] = response_state
             if raw:
+                if current != location:
+                    prefix = request.query_params.get("prefix_token")
+                    current_raw = links["self"] + "/raw"
+                    if prefix:
+                        current_raw += "?" + urlencode({"prefix_token": prefix})
+                    return _metadata_error(scope, links | {"current": current_raw}, "context_changed", 409)
                 if not capture.raw_available:
                     return _metadata_error(scope, links, "content_removed", 410)
                 return _raw_reply(request, capture, store.raw_body(tx, capture.capture_id))
-    return _metadata_reply(request, {"data": data, "scope": scope, "links": links}, _token(scope, data, links))
+    token = _token(current_scope, data, links)
+    if current != location:
+        return _metadata_error(scope, links | {"current": links["self"]}, "context_changed", 409, token=token)
+    return _metadata_reply(request, {"data": data, "scope": current_scope, "links": links}, token)
 
 
 @_capture_endpoint
@@ -563,26 +585,28 @@ async def _exchange_raw(request: Request) -> Response:
 @_capture_endpoint
 async def _content(request: Request) -> Response:
     source_id, location, phase = _leg_location(request)
+    assert phase is not None
+    scope = _nested_scope(source_id, location, phase, "content")
     try:
-        capture_id, content = await asyncio.to_thread(store.content, source_id, location, phase)
+        capture_id, content, current = await asyncio.to_thread(store.content, source_id, location, phase)
     except store.ContextChanged as exc:
-        current = exc.location.leg(source_id, phase) + "/content"
-        scope = dict(request.path_params) | {"view": "content"}
-        return _metadata_error(scope, {"current": current}, "context_changed", 409, token=_token(current))
-    leg = location.leg(source_id, phase)
+        return _metadata_error(scope, {"current": exc.location.leg(source_id, phase) + "/content"},
+                               "context_changed", 409)
+    leg = current.leg(source_id, phase)
     diagnostic = f"{_source_link(source_id)}/diagnostics/{capture_id.hex}"
-    return _read_reply(request, {
+    payload = {
         "data": content,
-        "scope": {
-            "source_id": source_id, "session_id": location.session_key.hex,
-            "thread_id": location.thread_key.hex, "exchange_id": location.exchange_key.hex,
-            "phase": phase, "view": "content",
-        },
+        "scope": _nested_scope(source_id, current, phase, "content"),
         "links": {
             "self": f"{leg}/content", "diagnostic": diagnostic,
             "raw": f"{diagnostic}/raw?prefix_token={capture_id.hex}.{content['source']['body_bytes']}",
         },
-    })
+    }
+    if current != location:
+        return _metadata_error(scope, {"current": payload["links"]["self"]},
+                               "context_changed", 409, token=_read_token(payload))
+    return _read_reply(request, payload)
+
 
 
 def routes() -> list[Route]:

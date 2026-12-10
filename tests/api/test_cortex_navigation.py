@@ -6,6 +6,7 @@ import json
 import time
 
 import httpx
+import pytest
 
 from tests.api.test_cortex_capture import _COLLECTION, _SOURCE, _diagnostics, _request, _response
 from tests.api.test_cortex_content import _content_link, _processor
@@ -63,10 +64,12 @@ def test_sessions_and_threads_are_stable_across_producer_instances(api_server, c
         assert api.get(leg["links"]["raw"]).content == body
 
 
-def test_a_later_exact_request_moves_the_same_response_first_exchange(api_server, configured_db):
+@pytest.mark.parametrize("has_response_context", [False, True])
+def test_a_later_exact_request_reuses_the_same_response_first_exchange(api_server, configured_db, has_response_context):
     initial = b'{"object":"response","output":[]}'
     response = _response(initial, status_code=200)
-    response["headers"].update({"X-Codex-Session-Id": ["old-session"], "Thread-Id": ["old-thread"]})
+    if has_response_context:
+        response["headers"].update({"X-Codex-Session-Id": ["old-session"], "Thread-Id": ["old-thread"]})
     request = _request(b'{"input":"request"}')
     request["headers"].update({"X-Codex-Session-Id": ["new-session"], "Thread-Id": ["new-thread"]})
     with (
@@ -79,35 +82,51 @@ def test_a_later_exact_request_moves_the_same_response_first_exchange(api_server
         assert api.get(unresolved["links"]["raw"]).content == initial
         assert api.post(f"{_COLLECTION}/response-1/ready", json={}).status_code == 200
 
-        old_content = _content_link(api, process, "response-1")
-        old_response = _diagnostics(api)["response-1"]
-        old_exchange = api.get(old_response["links"]["exchange"]).json()["data"]
+        old_response = _processed_diagnostic(api, "response-1")
+        old_content = old_response["links"].get("content")
+        assert bool(old_content) == has_response_context
+        old_exchange = api.get(old_response["links"]["exchange"]).json()["data"] if old_content else None
+        assert api.get(old_response["links"]["raw"]).content == initial
 
         foreign = _COLLECTION.replace("producer-1", "producer-2")
         assert api.post(foreign, json=request | {"id": "foreign-request"}).status_code == 201
         _content_link(api, process, "foreign-request")
-        assert api.get(old_content).status_code == 200
+        assert _diagnostics(api)["response-1"]["paired_capture_id"] is None
+        if old_content:
+            assert api.get(old_content).status_code == 200
         assert api.post(_COLLECTION, json=request).status_code == 201
         _content_link(api, process)
 
         current = _diagnostics(api)["response-1"]
         assert current["id"] == unresolved["id"]
-        assert current["links"]["exchange"] != old_response["links"]["exchange"]
         new_exchange = api.get(current["links"]["exchange"]).json()
-        assert new_exchange["data"]["id"] == old_exchange["id"]
         assert new_exchange["data"]["phases"]["response"] == {"saved": True, "native_leg": False}
-        endpoints = (
-            (old_response["links"]["exchange"], current["links"]["exchange"]),
-            (old_response["links"]["phase"], current["links"]["phase"]),
-            (old_content, current["links"]["content"]),
-        )
-        for old_path, new_path in endpoints:
-            moved = api.get(old_path)
-            assert moved.status_code == 409
-            assert moved.json()["error"]["code"] == "context_changed"
-            assert moved.json()["links"]["current"] == new_path
+        result = api.get(current["links"]["content"]).json()["data"]
+        assert result["source"]["input_revision"] == old_response["input_revision"]
+        assert result["status"] == old_response["interpretation"]["status"]
+        if old_exchange:
+            assert current["links"]["exchange"] != old_response["links"]["exchange"]
+            assert new_exchange["data"]["id"] == old_exchange["id"]
+            for endpoint in ("exchange", "phase", "content"):
+                moved = api.get(old_response["links"][endpoint])
+                assert moved.status_code == 409
+                assert moved.json()["error"]["code"] == "context_changed"
+                assert moved.json()["links"]["current"] == current["links"][endpoint]
+                followed = api.get(moved.json()["links"]["current"],
+                                   params={"expected_change_token": moved.json()["change_token"]})
+                assert followed.status_code == 200, followed.text
         current_phase = api.get(current["links"]["phase"]).json()
         assert api.get(current_phase["links"]["raw"]).content == initial
+
+
+def _processed_diagnostic(api, phase):
+    deadline = time.monotonic() + 8
+    while time.monotonic() < deadline:
+        record = _diagnostics(api)[phase]
+        if record["interpretation"]["status"] != "pending":
+            return record
+        time.sleep(0.05)
+    raise AssertionError(f"{phase} did not finish parsing")
 
 
 def test_catalogue_cursors_bind_parent_and_current_snapshot(api_server, configured_db):
@@ -146,7 +165,14 @@ def test_catalogue_cursors_bind_parent_and_current_snapshot(api_server, configur
 
 def test_source_retains_reported_harness_claims_with_bounded_continuation(api_server):
     with httpx.Client(base_url=f"http://127.0.0.1:{api_server.port}") as api:
-        for number, agent in enumerate(("codex/1.0", "codex_cli_rs/1.0 (Fixture)", "claude-code/2.0")):
+        curl = _request() | {
+            "id": "generic-http", "exchange_id": "generic-http", "headers": {"User-Agent": ["curl/8.0"]},
+        }
+        assert api.post(_COLLECTION, json=curl).status_code == 201
+        unknown = api.get(_SOURCE).json()["data"]["harness"]
+        assert unknown["state"] == "unknown" and unknown["claims"]["count"] == 0
+        agents = ("codex/1.0", "codex_cli_rs/1.0 (Fixture)", "codex-tui/1.0 (Fixture)", "claude-cli/2.0")
+        for number, agent in enumerate(agents):
             request = _request() | {
                 "id": f"request-{number}", "exchange_id": f"exchange-{number}",
                 "headers": {"User-Agent": [agent]},
@@ -155,7 +181,7 @@ def test_source_retains_reported_harness_claims_with_bounded_continuation(api_se
             source = api.get(_SOURCE, params={"harness_limit": 1}).json()
             harness = source["data"]["harness"]
             assert harness["claims"]["count"] == number + 1
-            assert harness["state"] == ("single" if number < 2 else "multiple")
+            assert harness["state"] == ("single" if number < 3 else "multiple")
 
         claims = harness["claims"]
         assert claims["items"][0]["name"] == "claude-code"
@@ -163,7 +189,7 @@ def test_source_retains_reported_harness_claims_with_bounded_continuation(api_se
         more = api.get(_SOURCE, params={"harness_limit": 1, "harness_cursor": claims["page"]["next_cursor"]}).json()
         claim, = more["data"]["harness"]["claims"]["items"]
         assert claim["name"] == "codex"
-        assert claim["literal"] == "codex_cli_rs/1.0 (Fixture)"
+        assert claim["literal"] == "codex-tui/1.0 (Fixture)"
         assert claim["first_observed_at"] == claim["last_observed_at"]
         assert more["change_token"] == source["change_token"]
 
@@ -176,7 +202,14 @@ def test_reported_identity_fallback_retains_ambiguity_and_canonical_omissions(ap
         }).encode()
         return _request(body) | {"id": phase_id, "exchange_id": phase_id, "headers": headers}
 
+    duplicate = _request(json.dumps({
+        "input": "synthetic",
+        "client_metadata": {
+            "x-codex-turn-metadata": '{"session_id":"first","session_id":"second","thread_id":"thread"}',
+        },
+    }).encode()) | {"id": "duplicate", "exchange_id": "duplicate"}
     inputs = [
+        duplicate,
         request("fallback", {"session_id": "canonical-session"}, {"thread_id": "flat-thread"}, {
             "Thread-Id": ["weaker-thread"], "Session-Id": ["cache-affinity"],
         }),
@@ -204,21 +237,16 @@ def test_reported_identity_fallback_retains_ambiguity_and_canonical_omissions(ap
         assert "cache-affinity" not in json.dumps(content["reported_metadata"])
 
         def context_for(phase):
-            def read():
-                diagnostic = _diagnostics(api)[phase]
-                assert "exchange" not in diagnostic["links"]
-                return api.get(diagnostic["links"]["self"]).json()["data"]
-            deadline = time.monotonic() + 8
-            while time.monotonic() < deadline:
-                detail = read()
-                if detail["interpretation"]["status"] != "pending":
-                    return detail
-                time.sleep(0.05)
-            raise AssertionError(f"{phase} did not finish parsing")
+            diagnostic = _processed_diagnostic(api, phase)
+            assert "exchange" not in diagnostic["links"]
+            return api.get(diagnostic["links"]["self"]).json()["data"]
 
         ambiguous = context_for("ambiguous")
         assert ambiguous["reason"]["code"] == "context_ambiguous"
         assert ambiguous["reported_identity_state"] == {"state": "ambiguous", "ambiguous_fields": ["thread_id"]}
+        duplicate_context = context_for("duplicate")
+        assert duplicate_context["reason"]["code"] == "context_ambiguous"
+        assert duplicate_context["reported_identity_state"]["ambiguous_fields"] == ["session_id"]
         memory = context_for("memory")
         assert memory["reported_identity_state"] == {"state": "unknown", "ambiguous_fields": []}
         assert memory["reported_identity"] == {"session_id": "canonical-session", "request_kind": "memory"}

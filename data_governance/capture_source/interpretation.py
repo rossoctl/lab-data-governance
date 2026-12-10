@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import json
 import os
+from collections import Counter
 from dataclasses import dataclass
 
 from .location import Location, location_for
-from .review_parser import DEFAULT_LIMITS, ReviewParser, _json
+from .review_parser import DEFAULT_LIMITS, ReviewParser, _finite_float, _reject_constant
 from .store import CaptureInput
 
 MAX_BODY_BYTES = 262_144
@@ -56,31 +58,49 @@ def _pointer_key(value: str) -> str:
     return value.replace("~", "~0").replace("/", "~1")
 
 
+class _ReportedObject(dict):
+    """Keep repeated canonical fields alongside the literal containing them."""
+
+    def __init__(self, members: list[tuple[str, object]]) -> None:
+        super().__init__(members)
+        self.members = members
+
+
+_REPORTED_JSON = json.JSONDecoder(
+    parse_constant=_reject_constant, parse_float=_finite_float, object_pairs_hook=_ReportedObject,
+)
+
+
 def _claims(headers: dict, client_metadata: object, parser: ReviewParser) -> tuple[list[dict], dict, dict]:
     claims = []
     field_priority: dict[str, int] = {}
     field_claims: dict[str, list[tuple[int, str]]] = {}
 
     def add(
-        field: str, value: object, pointer: str, priority: int, *, decoded_pointer: str | None = None,
+        field: str, value: object, pointer: str, priority: int, *,
+        decoded_pointer: str | None = None, decoded_occurrence: int | None = None,
     ) -> None:
         source = parser._source(pointer)
         source["carrier"] = "capture_envelope" if pointer.startswith("/headers/") else "body"
         if decoded_pointer is not None:
             source["decoded_pointer"] = decoded_pointer
+        if decoded_occurrence is not None:
+            source["decoded_occurrence"] = decoded_occurrence
         if field == _TURN_KEY:
             decoded = None
             if isinstance(value, str) and len(value) <= 8192 and not parser._scan_limits(value):
                 try:
-                    candidate = _json(value)
-                    if isinstance(candidate, dict):
+                    candidate = _REPORTED_JSON.decode(value)
+                    if isinstance(candidate, _ReportedObject):
                         decoded = candidate
                 except (ValueError, RecursionError):
                     pass
+            repeats = Counter(key for key, _ in decoded.members) if decoded is not None else {}
             claims.append({
                 "field": field, "literal": value if isinstance(value, str) and len(value) <= 8192 else None,
-                "decoded": decoded, "source": source,
-                "disposition": "represented" if decoded is not None else "omitted",
+                "decoded": {key: val for key, val in decoded.items() if repeats[key] == 1}
+                if decoded is not None else None,
+                "source": source, "disposition": "represented" if decoded is not None else "omitted",
             })
             if decoded is None:
                 parser._diagnostic(
@@ -88,8 +108,10 @@ def _claims(headers: dict, client_metadata: object, parser: ReviewParser) -> tup
                     partial=False, source=source,
                 )
                 return
-            for name in sorted(_METADATA_FIELDS & decoded.keys()):
-                add(name, decoded[name], pointer, priority, decoded_pointer="/" + name)
+            for occurrence, (name, field_value) in enumerate(decoded.members):
+                if name in _METADATA_FIELDS:
+                    add(name, field_value, pointer, priority, decoded_pointer="/" + name,
+                        decoded_occurrence=occurrence if repeats[name] > 1 else None)
             return
 
         field_priority[field] = min(priority, field_priority.get(field, priority))

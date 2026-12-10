@@ -70,9 +70,10 @@ _HARNESS_CLAIMS = """
         CROSS JOIN LATERAL jsonb_each(metadata->'headers') AS headers(header, values)
         CROSS JOIN LATERAL jsonb_array_elements_text(values) AS values(value)
         CROSS JOIN LATERAL regexp_match(
-            value, '^(codex(?:[_-]cli(?:[_-]rs)?|[_-]exec)?|claude[_-]code|pi)(?:/([A-Za-z0-9.+_-]{1,128}))?([[:space:]]|$)', 'i'
+            value, '^(codex(?:[_-](?:cli(?:[_-]rs)?|tui|exec|mcp-client))?|claude[_-](?:cli|code)|pi)(?:/([A-Za-z0-9.+_-]{1,128}))?([[:space:]]|$)', 'i'
         ) AS matches
-        WHERE source_id = %(source)s AND lower(header) = 'user-agent' AND length(value) <= 1024
+        WHERE source_id = %(source)s AND lower(header) = 'user-agent'
+          AND length(value) <= 1024 AND matches[1] IS NOT NULL
         GROUP BY 1, 2, 3, 4
     )
 """
