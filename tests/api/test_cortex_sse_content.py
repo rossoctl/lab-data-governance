@@ -8,6 +8,7 @@ import httpx
 
 from tests.api.test_cortex_capture import _ALLOW, _COLLECTION, _append, _diagnostics, _request
 from tests.api.test_cortex_content import _content_link, _processor
+from tests.api.test_cortex_native_publication import _source_facts
 from tests.api.test_cortex_response_content import _CONTEXT_HEADERS, _envelope
 
 
@@ -118,15 +119,19 @@ def test_fragmented_sse_matches_equivalent_json_and_remains_open_until_ready(api
         assert [source["event_index"] for source in text["source"]["contributors"]] == [3]
 
         diagnostics = _diagnostics(api)
-        native_stream = api.get(diagnostics[phase_id]["links"]["interaction"]).json()["data"]
-        native_body = api.get(diagnostics["response-1"]["links"]["interaction"]).json()["data"]
-        stream_leg = native_stream["legs"]["response"]
-        body_leg = native_body["legs"]["response"]
-        payload = api.get(stream_leg["links"]["payload"]).json()["content"]
-        assert payload == api.get(body_leg["links"]["payload"]).json()["content"]
+        native_stream = api.get(diagnostics[phase_id]["links"]["interaction"]).json()
+        native_body = api.get(diagnostics["response-1"]["links"]["interaction"]).json()
+        stream_leg, = [leg for leg in native_stream["data"]["legs"] if leg["leg_type"] == "response"]
+        body_leg, = [leg for leg in native_body["data"]["legs"] if leg["leg_type"] == "response"]
+        stream_facts = _source_facts(native_stream)
+        body_facts = _source_facts(native_body)
+        stream_capture, = [item for item in stream_facts["evidence"]["items"] if item["evidence_kind"] == "captured"]
+        body_capture, = [item for item in body_facts["evidence"]["items"] if item["evidence_kind"] == "captured"]
+        payload = api.get(stream_facts["legs"]["response"]["links"]["native_payload"]).json()["content"]
+        assert payload == api.get(body_facts["legs"]["response"]["links"]["native_payload"]).json()["content"]
         assert stream_leg["payload_hash"] == body_leg["payload_hash"]
-        assert stream_leg["evidence"]["capture_id"] != body_leg["evidence"]["capture_id"]
-        assert native_stream["model_claims"]["response"][0]["source"]["event_index"] == 0
+        assert stream_capture["capture_id"] != body_capture["capture_id"]
+        assert stream_facts["model_claims"]["response"][0]["source"]["event_index"] == 0
         assert payload["items"][0]["content"][0]["text"] == "authoritative 🌍"
         assert payload["items"][2]["output"]["value"] == [1, None, False]
 
