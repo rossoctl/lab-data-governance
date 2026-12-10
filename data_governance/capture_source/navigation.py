@@ -1,0 +1,227 @@
+"""Read retained Source context without loading capture bodies or rebuilding interpretation."""
+
+from __future__ import annotations
+
+import os
+from datetime import datetime, timedelta
+from uuid import UUID
+
+from data_governance import db
+
+from . import store
+
+# Metadata queries share a snapshot and the same current association as content.
+# Avoid pulling the interpretation document into the catalogue aggregate.
+_INPUTS = f"""
+    SELECT capture.capture_id, capture.source_id, capture.instance_id, capture.exchange_id,
+           capture.phase, capture.created_at, capture.updated_at, capture.input_revision,
+           capture.cancelled_at, capture.completed_at, capture.raw_available,
+           capture.body_bytes, interpretation.status, interpretation.projection,
+           interpretation.analysis,
+           context.capture_id AS context_id, context.session_key, context.thread_key, context.exchange_key,
+           paired.capture_id AS paired_id,
+           CASE
+               WHEN capture.phase = 'request' AND paired.capture_id IS NULL
+                    AND now() - capture.created_at >= make_interval(secs => %(response_window)s)
+                    THEN 'timed_out'
+               WHEN capture.phase = 'response' THEN CASE
+                   WHEN capture.completed_at IS NOT NULL THEN 'complete'
+                   WHEN capture.cancelled_at IS NOT NULL THEN 'cancelled'
+                   WHEN now() - capture.updated_at >= make_interval(secs => %(stall_window)s) THEN 'stalled'
+                   ELSE 'capturing'
+               END
+           END AS observation
+    {store._INPUT_WITH_PAIR}
+    WHERE (%(source)s::text IS NULL OR capture.source_id = %(source)s)
+      AND (%(session)s::uuid IS NULL OR context.session_key = %(session)s)
+      AND (%(thread)s::uuid IS NULL OR context.thread_key = %(thread)s)
+"""
+_TIME = """
+    min(created_at), max(updated_at)
+"""
+_COUNTS = """
+    count(*), count(DISTINCT instance_id), count(DISTINCT (instance_id, exchange_id)),
+    count(DISTINCT session_key), count(DISTINCT thread_key),
+    count(*) FILTER (WHERE completed_at IS NULL AND cancelled_at IS NULL),
+    count(*) FILTER (WHERE completed_at IS NOT NULL),
+    count(*) FILTER (WHERE cancelled_at IS NOT NULL),
+    count(*) FILTER (WHERE observation = 'stalled'),
+    count(*) FILTER (WHERE observation = 'timed_out'),
+    count(*) FILTER (WHERE status IS NULL),
+    count(*) FILTER (WHERE status = 'complete'),
+    count(*) FILTER (WHERE status IS NOT NULL AND status <> 'complete'),
+    count(*) FILTER (WHERE analysis = 'pending'),
+    count(*) FILTER (WHERE analysis = 'failed'),
+    count(*) FILTER (WHERE analysis = 'current')
+"""
+_GROUPS = {
+    "sources": "source_id",
+    "sessions": "session_key",
+    "threads": "thread_key",
+}
+_HARNESS_CLAIMS = """
+    WITH claims AS (
+        SELECT CASE WHEN lower(matches[1]) LIKE 'codex%%' THEN 'codex'
+                    WHEN lower(matches[1]) LIKE 'claude%%' THEN 'claude-code'
+                    ELSE lower(matches[1]) END AS name,
+               matches[2] AS version, value AS literal,
+               lower(header) AS header, min(created_at) AS first_seen, max(created_at) AS last_seen
+        FROM capture_inputs
+        CROSS JOIN LATERAL jsonb_each(metadata->'headers') AS headers(header, values)
+        CROSS JOIN LATERAL jsonb_array_elements_text(values) AS values(value)
+        CROSS JOIN LATERAL regexp_match(
+            value, '^(codex(?:[_-]cli(?:[_-]rs)?|[_-]exec)?|claude[_-]code|pi)(?:/([A-Za-z0-9.+_-]{1,128}))?([[:space:]]|$)', 'i'
+        ) AS matches
+        WHERE source_id = %(source)s AND lower(header) = 'user-agent' AND length(value) <= 1024
+        GROUP BY 1, 2, 3, 4
+    )
+"""
+
+
+def _windows() -> tuple[int, int]:
+    return (
+        int(os.environ.get("DG_CAPTURE_RESPONSE_WINDOW_SECONDS", "1200")),
+        int(os.environ.get("DG_CAPTURE_RESPONSE_STALL_SECONDS", "600")),
+    )
+
+
+def _params(source=None, session=None, thread=None) -> dict:
+    response_window, stall_window = _windows()
+    return dict(source=source, session=session, thread=thread, response_window=response_window, stall_window=stall_window)
+
+
+def _summary(row: tuple) -> dict:
+    first, last, captures, instances, exchanges, sessions, threads, opened, complete, cancelled, stalled, timed_out, *status = row
+    parsing_pending, parsed, parsing_other, analysis_pending, analysis_failed, analysis_current = status
+    return {
+        "first_observed_at": first.isoformat(),
+        "last_observed_at": last.isoformat(),
+        "counts": {
+            "captures": captures, "producer_instances": instances, "exchanges": exchanges,
+            "sessions": sessions, "threads": threads,
+        },
+        "capture": {
+            "open": opened, "complete": complete, "cancelled": cancelled, "stalled": stalled, "timed_out": timed_out,
+        },
+        "parsing": {"pending": parsing_pending, "complete": parsed, "other": parsing_other},
+        "analysis": {"pending": analysis_pending, "failed": analysis_failed, "current": analysis_current},
+    }
+
+
+class Browse:
+    """Scoped metadata snapshot. The caller closes the transaction after the read."""
+
+    def __init__(self, tx: db.Transaction, source=None, session=None, thread=None) -> None:
+        self.tx = tx
+        self.params = _params(source, session, thread)
+        self.tx.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+
+    def state(self) -> tuple[int, int]:
+        # A commutative, fixed-memory aggregate over current metadata revisions.
+        # No body values are read to determine the state of these catalogues.
+        return self.tx.fetch_one(
+            f"""
+            WITH inputs AS ({_INPUTS})
+            SELECT count(*), COALESCE(bit_xor(hashtextextended(row_to_json(inputs)::text, 0)), 0)
+            FROM inputs
+            """,
+            self.params,
+        )
+
+    def groups(self, kind: str, limit: int, offset: int) -> list[dict]:
+        key = _GROUPS[kind]
+        field = {"sessions": "session_id", "threads": "thread_id"}.get(kind)
+        params = self.params | {"limit": limit, "offset": offset, "field": field}
+        # Only decode the representative's stored identity after grouping and paging.
+        label = "page.id" if field is None else """
+            (SELECT convert_from(content, 'UTF8')::json->'reported_identity'->>%(field)s
+             FROM capture_interpretations WHERE capture_id = page.representative)
+        """
+        rows = self.tx.fetch_all(
+            f"""
+            WITH inputs AS ({_INPUTS}), page AS (
+                SELECT {key} AS id, max(updated_at) AS latest, min(context_id::text)::uuid AS representative,
+                       {_TIME}, {_COUNTS}
+                FROM inputs WHERE {key} IS NOT NULL GROUP BY {key}
+                ORDER BY latest DESC, id LIMIT %(limit)s OFFSET %(offset)s
+            )
+            SELECT page.*, {label} FROM page ORDER BY latest DESC, id
+            """,
+            params,
+        )
+        return [
+            {"id": identifier.hex if isinstance(identifier, UUID) else identifier, "reported_id": values[-1]}
+            | _summary(tuple(values[:-1]))
+            for identifier, _, _, *values in rows
+        ]
+
+    def exchanges(self, limit: int, offset: int) -> list[dict]:
+        rows = self.tx.fetch_all(
+            f"""
+            WITH inputs AS ({_INPUTS})
+            SELECT session_key, thread_key, exchange_key, instance_id, exchange_id,
+                   min(created_at) FILTER (WHERE phase = 'request') AS request_time,
+                   {_TIME}, {_COUNTS},
+                   bool_or(phase = 'request'), bool_or(phase = 'response'), max(observation)
+            FROM inputs WHERE exchange_key IS NOT NULL
+            GROUP BY session_key, thread_key, exchange_key, instance_id, exchange_id
+            ORDER BY request_time DESC NULLS LAST, exchange_key
+            LIMIT %(limit)s OFFSET %(offset)s
+            """,
+            self.params | {"limit": limit, "offset": offset},
+        )
+        return [
+            {
+                "id": exchange.hex, "reported_id": reported, "producer_instance_id": instance,
+                "session_id": session.hex, "thread_id": thread.hex,
+                "request_captured_at": request_time.isoformat() if request_time else None,
+                "phases": phases(request, response), "response_state": observation or "waiting",
+            } | _summary(tuple(summary))
+            for session, thread, exchange, instance, reported, request_time, *summary, request, response, observation in rows
+        ]
+
+    def harness(self, limit: int, offset: int) -> tuple[int, list, list[dict]]:
+        count, identities = self.tx.fetch_one(
+            _HARNESS_CLAIMS + """
+            SELECT count(*), (SELECT jsonb_agg(jsonb_build_array(name, version)) FROM (
+                SELECT DISTINCT name, version FROM claims ORDER BY name, version LIMIT 2
+            ) AS identities) FROM claims
+            """,
+            self.params,
+        )
+        rows = self.tx.fetch_all(
+            _HARNESS_CLAIMS + """
+            SELECT * FROM claims ORDER BY last_seen DESC, name, version, literal, header
+            LIMIT %(limit)s OFFSET %(offset)s
+            """,
+            self.params | {"limit": limit, "offset": offset},
+        )
+        return count, identities or [], [
+            {
+                "name": name, "version": version, "literal": literal, "assurance": "reported",
+                "source": {"kind": "safe_header", "name": header},
+                "first_observed_at": first.isoformat(), "last_observed_at": last.isoformat(),
+            }
+            for name, version, literal, header, first, last in rows
+        ]
+
+
+def phases(request: bool, response: bool) -> dict:
+    return {
+        "request": {"saved": request, "native_leg": False},
+        "response": {"saved": response, "native_leg": False},
+    }
+
+
+def response_state(captures: list[store.CaptureInput], observed_at: datetime) -> str:
+    response_window, stall_window = _windows()
+    by_phase = {record.phase: record for record in captures}
+    response = by_phase.get("response")
+    if response:
+        if response.completed_at:
+            return "complete"
+        if response.cancelled_at:
+            return "cancelled"
+        return "stalled" if observed_at - response.updated_at >= timedelta(seconds=stall_window) else "capturing"
+    request = by_phase["request"]
+    return "timed_out" if observed_at - request.created_at >= timedelta(seconds=response_window) else "waiting"

@@ -15,11 +15,15 @@ class Location:
     thread_key: UUID
     exchange_key: UUID
 
-    def leg(self, source_id: str, phase: str) -> str:
+    def exchange(self, source_id: str) -> str:
         return (
             f"/api/sources/{source_id}/sessions/{self.session_key.hex}/threads/{self.thread_key.hex}"
-            f"/exchanges/{self.exchange_key.hex}/{phase}"
+            f"/exchanges/{self.exchange_key.hex}"
         )
+
+
+    def leg(self, source_id: str, phase: str) -> str:
+        return f"{self.exchange(source_id)}/{phase}"
 
 
 def location_for(

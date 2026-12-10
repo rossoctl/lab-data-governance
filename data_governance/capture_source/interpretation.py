@@ -56,8 +56,9 @@ def _pointer_key(value: str) -> str:
     return value.replace("~", "~0").replace("/", "~1")
 
 
-def _claims(headers: dict, client_metadata: object, parser: ReviewParser) -> tuple[list[dict], dict]:
+def _claims(headers: dict, client_metadata: object, parser: ReviewParser) -> tuple[list[dict], dict, dict]:
     claims = []
+    field_priority: dict[str, int] = {}
     field_claims: dict[str, list[tuple[int, str]]] = {}
 
     def add(
@@ -91,6 +92,7 @@ def _claims(headers: dict, client_metadata: object, parser: ReviewParser) -> tup
                 add(name, decoded[name], pointer, priority, decoded_pointer="/" + name)
             return
 
+        field_priority[field] = min(priority, field_priority.get(field, priority))
         usable = _usable_label(value)
         claims.append({
             "field": field, "literal": value if usable else None, "source": source,
@@ -123,12 +125,16 @@ def _claims(headers: dict, client_metadata: object, parser: ReviewParser) -> tup
             add(field, value, f"/headers/{_pointer_key(key)}/{position}", 2)
 
     reported = {}
+    ambiguous_fields = []
     memory = (0, "memory") in field_claims.get("request_kind", [])
-    for field, values in field_claims.items():
-        strongest = min(priority for priority, _ in values)
+    for field, values in sorted(field_claims.items()):
+        strongest = field_priority[field]
         candidates = {value for priority, value in values if priority == strongest}
-        if len(candidates) == 1 and (not memory or strongest == 0):
-            reported[field] = candidates.pop()
+        if not memory or strongest == 0:
+            if len(candidates) == 1:
+                reported[field] = candidates.pop()
+            elif len(candidates) > 1:
+                ambiguous_fields.append(field)
         if len({value for _, value in values}) > 1:
             for claim in claims:
                 if claim["field"] == field:
@@ -137,7 +143,14 @@ def _claims(headers: dict, client_metadata: object, parser: ReviewParser) -> tup
                         "conflicting_metadata_claim", "Reported labels disagree.", source["json_pointer"],
                         partial=False, source=source,
                     )
-    return claims, reported
+    required = {"session_id", "thread_id"}
+    if required & set(ambiguous_fields):
+        state = "ambiguous"
+    elif required <= reported.keys():
+        state = "known"
+    else:
+        state = "unknown"
+    return claims, reported, {"state": state, "ambiguous_fields": ambiguous_fields}
 
 
 def interpret(
@@ -163,7 +176,7 @@ def interpret(
         parser.feed(body)
         parser.finish()
 
-    claims, reported = _claims(metadata.get("headers", {}), parser.client_metadata, parser)
+    claims, reported, identity_state = _claims(metadata.get("headers", {}), parser.client_metadata, parser)
     view = parser.snapshot()
     view["model_claims"] = []
     if view["model"]:
@@ -184,6 +197,7 @@ def interpret(
         "mapping_version": MAPPING_VERSION,
         "reported_metadata": claims,
         "reported_identity": reported,
+        "reported_identity_state": identity_state,
         "projection": "pending" if has_selected_content else "unavailable",
         "analysis": "pending" if has_selected_content else "unavailable",
     })

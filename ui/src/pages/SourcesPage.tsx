@@ -1,0 +1,351 @@
+import { useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { Link, useLocation, useSearchParams } from 'react-router-dom';
+import {
+  Alert,
+  Button,
+  DescriptionList,
+  DescriptionListDescription,
+  DescriptionListGroup,
+  DescriptionListTerm,
+  Label,
+  PageSection,
+  Spinner,
+  Stack,
+  StackItem,
+  Tab,
+  Tabs,
+  TabTitleText,
+  Title,
+} from '@patternfly/react-core';
+import { Table, Tbody, Td, Th, Thead, Tr } from '@patternfly/react-table';
+
+type Links = Record<string, string>;
+type Phase = 'request' | 'response';
+type HarnessClaim = { name: string; version?: string; literal: string; source: { name: string } };
+type Page = { next_cursor: string | null };
+type Metadata = {
+  id: string;
+  reported_id?: string;
+  reported_phase_id?: string;
+  affected_leg?: Phase;
+  state?: string;
+  activity?: string;
+  response_state?: string;
+  first_observed_at?: string;
+  last_observed_at?: string;
+  body_bytes?: number;
+  capture_mode?: string;
+  native_leg?: boolean;
+  reason?: { message: string };
+  counts?: Record<string, number>;
+  phases?: Record<Phase, { saved: boolean; native_leg: boolean }>;
+  interpretation?: { status: string; projection: string; analysis: string };
+  permission?: { state: string };
+  metadata?: { method: string; url: string; status_code?: number; headers: Record<string, string[]> };
+  harness?: {
+    state: string;
+    name?: string;
+    version?: string;
+    claims: { count: number; items: HarnessClaim[]; page: Page };
+  };
+  links?: Links;
+};
+type Part = { kind: string; text?: string; native_type?: string };
+type Content = {
+  status: string;
+  items: { id: string; kind: string; speaker?: { role?: string }; content?: Part[] }[];
+};
+type Envelope<T> = { data?: T; items?: T[]; links: Links; page?: Page };
+type ReadError = { status: number; message: string; links?: Links };
+
+function useRead<T>(url?: string) {
+  return useQuery<Envelope<T>, ReadError>({
+    queryKey: ['source-read', url],
+    enabled: Boolean(url),
+    retry: false,
+    queryFn: async ({ signal }) => {
+      const reply = await fetch(url!, { signal });
+      const payload = await reply.json();
+      if (!reply.ok) {
+        throw {
+          status: reply.status,
+          message: payload.error?.message ?? 'This Source view could not be loaded.',
+          links: payload.links,
+        };
+      }
+      return payload;
+    },
+  });
+}
+
+function uiPath(link: string, search = ''): string {
+  const path = link.replace(/^\/api\//, '/');
+  const leg = /\/(request|response)(?:\/content)?$/.exec(path);
+  if (!leg) return path + search;
+  const query = new URLSearchParams(search);
+  query.set('phase', leg[1]);
+  return `${path.slice(0, leg.index)}?${query.toString()}`;
+}
+
+function showState(state: string): string {
+  return state.replace(/_/g, ' ').replace(/^./, character => character.toUpperCase());
+}
+
+function Problem({ error, search }: { error: ReadError; search?: string }) {
+  return (
+    <Alert isInline variant={error.status === 409 ? 'warning' : 'danger'} title={error.message}>
+      {error.links?.current && <Link to={uiPath(error.links.current, search)}>Open current address</Link>}
+    </Alert>
+  );
+}
+
+function Related({ links, names }: { links: Links; names: [string, string][] }) {
+  return (
+    <nav aria-label="Related Source views" className="pf-v5-u-display-flex pf-v5-u-gap-md">
+      {names.map(([key, label]) => links[key] && <Link key={key} to={uiPath(links[key])}>{label}</Link>)}
+    </nav>
+  );
+}
+
+function Records({ url, heading, empty }: { url: string; heading: string; empty: string }) {
+  const [nextUrl, showPage] = useState<string>();
+  const query = useRead<Metadata>(nextUrl ?? url);
+  if (query.isPending) return <Spinner aria-label={`Loading ${heading.toLowerCase()}`} />;
+  if (query.isError) return (
+    <Stack hasGutter>
+      <StackItem><Problem error={query.error} /></StackItem>
+      {nextUrl && <StackItem><Button variant="secondary" onClick={() => showPage(undefined)}>Restart list</Button></StackItem>}
+    </Stack>
+  );
+  const items = query.data.items ?? [];
+  const next = query.data.links.next;
+  return (
+    <Stack hasGutter>
+      <StackItem>
+        {items.length ? (
+          <Table aria-label={heading} variant="compact">
+            <Thead><Tr><Th>{heading}</Th><Th>Summary</Th><Th>Last observed</Th></Tr></Thead>
+            <Tbody>
+              {items.map(item => (
+                <Tr key={item.id}>
+                  <Td dataLabel={heading}>
+                    {item.links?.self
+                      ? <Link to={uiPath(item.links.self)}>{item.reported_id ?? item.reported_phase_id ?? item.id}</Link>
+                      : item.reported_id ?? item.id}
+                  </Td>
+                  <Td dataLabel="Summary">
+                    {item.response_state && <Label>{showState(item.response_state)}</Label>}
+                    {item.state && <Label>{showState(item.state)}</Label>}
+                    {item.counts && !item.phases && <span>{item.counts.exchanges} exchanges</span>}
+                  </Td>
+                  <Td dataLabel="Last observed">{item.last_observed_at ? new Date(item.last_observed_at).toLocaleString() : '—'}</Td>
+                </Tr>
+              ))}
+            </Tbody>
+          </Table>
+        ) : <p>{empty}</p>}
+      </StackItem>
+      {(nextUrl || next) && (
+        <StackItem>
+          {nextUrl && <Button variant="secondary" onClick={() => showPage(undefined)}>First page</Button>}
+          {next && <Button variant="secondary" onClick={() => showPage(next)}>Next page</Button>}
+        </StackItem>
+      )}
+    </Stack>
+  );
+}
+
+function Harness({ initial, firstNext }: { initial: NonNullable<Metadata['harness']>; firstNext?: string }) {
+  const [nextUrl, showPage] = useState<string>();
+  const query = useRead<Metadata>(nextUrl);
+  const harness = query.data?.data?.harness ?? initial;
+  const next = nextUrl ? query.data?.links.harness_next : firstNext;
+  return (
+    <details>
+      <summary>Reported harness · {showState(harness.state)}{harness.name ? ` · ${harness.name} ${harness.version ?? ''}` : ''}</summary>
+      {nextUrl && query.isError && <Problem error={query.error} />}
+      {nextUrl && query.isPending && <Spinner aria-label="Loading harness claims" />}
+      {harness.claims.items.length > 0 && (
+        <ul>{harness.claims.items.map(claim => (
+          <li key={`${claim.source.name}:${claim.literal}`}>{claim.literal} ({claim.source.name})</li>
+        ))}</ul>
+      )}
+      {nextUrl && <Button variant="secondary" onClick={() => showPage(undefined)}>First claims</Button>}
+      {next && <Button variant="secondary" onClick={() => showPage(next)}>More claims</Button>}
+    </details>
+  );
+}
+
+function ContentPreview({ url }: { url: string }) {
+  const query = useRead<Content>(url);
+  if (query.isPending) return <Spinner aria-label="Loading content" />;
+  if (query.isError) return <Problem error={query.error} />;
+  const content = query.data.data;
+  if (!content?.items.length) return <p>Readable items unavailable.</p>;
+  return (
+    <Stack hasGutter>
+      {content.items.map(item => (
+        <StackItem key={item.id}>
+          <Title headingLevel="h4" size="md">{item.speaker?.role ? showState(item.speaker.role) : showState(item.kind)}</Title>
+          {item.content?.map((part, index) => (
+            <div key={index} style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
+              {part.text ?? showState(part.native_type ?? part.kind)}
+            </div>
+          ))}
+        </StackItem>
+      ))}
+    </Stack>
+  );
+}
+
+function PhaseView({ url }: { url: string }) {
+  const query = useRead<Metadata>(url);
+  if (query.isPending) return <Spinner aria-label="Loading saved phase" />;
+  if (query.isError) return <Problem error={query.error} />;
+  const { data, links } = query.data;
+  if (!data) return null;
+  const fields: [string, string | number | undefined][] = [
+    ['Capture mode', data.capture_mode && showState(data.capture_mode)],
+    ['Cortex permission', data.permission && showState(data.permission.state)],
+    ['Received bytes', data.body_bytes],
+    ['Provider status', data.metadata?.status_code || undefined],
+    ['Parsing', data.interpretation?.status && showState(data.interpretation.status)],
+    ['DG analysis', data.interpretation?.analysis && showState(data.interpretation.analysis)],
+  ];
+  return (
+    <Stack hasGutter>
+      <StackItem>
+        <Label>Saved phase</Label>{' '}
+        <Label>{data.native_leg ? 'Native leg available' : 'Native leg unavailable'}</Label>{' '}
+        {data.activity && <Label>{showState(data.activity)}</Label>}
+      </StackItem>
+      <StackItem>
+        <DescriptionList isHorizontal isCompact>
+          {fields.map(([label, value]) => value !== undefined && (
+            <DescriptionListGroup key={label}>
+              <DescriptionListTerm>{label}</DescriptionListTerm>
+              <DescriptionListDescription>{value}</DescriptionListDescription>
+            </DescriptionListGroup>
+          ))}
+        </DescriptionList>
+      </StackItem>
+      {data.metadata && (
+        <StackItem>
+          <details>
+            <summary>Captured HTTP metadata</summary>
+            <p style={{ overflowWrap: 'anywhere' }}>{data.metadata.method} {data.metadata.url}</p>
+            <ul>
+              {Object.entries(data.metadata.headers).map(([name, values]) => (
+                <li key={name} style={{ overflowWrap: 'anywhere' }}>{name}: {values.join(', ')}</li>
+              ))}
+            </ul>
+          </details>
+        </StackItem>
+      )}
+      {links.raw && <StackItem><a href={links.raw} download>Download Raw</a></StackItem>}
+      <StackItem>
+        <Title headingLevel="h3" size="lg">Content</Title>
+        {links.content ? <ContentPreview url={links.content} /> : <p>Readable content unavailable.</p>}
+      </StackItem>
+    </Stack>
+  );
+}
+
+function Exchange({ url }: { url: string }) {
+  const query = useRead<Metadata>(url);
+  const { search } = useLocation();
+  const [parameters, setParameters] = useSearchParams();
+  const selection = parameters.get('phase');
+  const phases = query.data?.data?.phases;
+  const defaultPhase = phases?.response.saved && !phases.request.saved ? 'response' : 'request';
+  const phase = selection === 'request' || selection === 'response' ? selection : defaultPhase;
+  if (query.isPending) return <Spinner aria-label="Loading exchange" />;
+  if (query.isError) return <Problem error={query.error} search={search} />;
+  const { data, links } = query.data;
+  if (!data) return null;
+  return (
+    <Stack hasGutter>
+      <StackItem><Title headingLevel="h2">Exchange {data.reported_id}</Title></StackItem>
+      <StackItem><Related links={links} names={[[ 'source', 'Source' ], [ 'session', 'Session' ], [ 'thread', 'Thread' ]]} /></StackItem>
+      <StackItem>
+        <Tabs aria-label="Exchange phases" activeKey={phase} onSelect={(_event, key) => {
+          setParameters(previous => {
+            const next = new URLSearchParams(previous);
+            if (key === defaultPhase) next.delete('phase');
+            else if (key === 'request' || key === 'response') next.set('phase', key);
+            return next;
+          });
+        }}>
+          <Tab eventKey="request" title={<TabTitleText>Request</TabTitleText>} />
+          <Tab eventKey="response" title={<TabTitleText>Response</TabTitleText>} />
+        </Tabs>
+        {data.phases?.[phase].saved
+          ? <PhaseView key={links[phase]} url={links[phase]} />
+          : <p>{phase === 'response' ? `Response ${showState(data.response_state ?? 'waiting').toLowerCase()}.` : 'Request not observed.'}</p>}
+      </StackItem>
+    </Stack>
+  );
+}
+
+function Detail({ url, kind }: { url: string; kind: 'source' | 'session' | 'thread' | 'diagnostic' }) {
+  const query = useRead<Metadata>(url);
+  if (query.isPending) return <Spinner aria-label={`Loading ${kind}`} />;
+  if (query.isError) return <Problem error={query.error} />;
+  const { data, links } = query.data;
+  if (!data) return null;
+  return (
+    <Stack hasGutter>
+      <StackItem><Title headingLevel="h2">{showState(kind)} {data.reported_id ?? data.reported_phase_id}</Title></StackItem>
+      <StackItem>
+        <Related links={links} names={[
+          ['source', 'Source'], ['session', 'Session'], ['sessions', 'Sessions'],
+          ['threads', 'Threads'], ['diagnostics', 'Diagnostics'], ['phase', 'Exchange'],
+        ]} />
+      </StackItem>
+      <StackItem>
+        {kind === 'source' && (
+          <Stack hasGutter>
+            {data.harness && <StackItem><Harness key={url} firstNext={links.harness_next} initial={data.harness} /></StackItem>}
+            <StackItem>
+              <Title headingLevel="h3" size="lg">Interactions and Entities</Title>
+              <Related links={links} names={[[ 'interactions', 'Interactions' ], [ 'entities', 'Entities' ]]} />
+              {!links.interactions && <p>Native records unavailable.</p>}
+            </StackItem>
+          </Stack>
+        )}
+        {kind === 'diagnostic' && (
+          <Stack hasGutter>
+            <StackItem><p>{data.reason?.message} {data.body_bytes} received bytes.</p></StackItem>
+            {links.raw && <StackItem><a href={links.raw} download>Download Raw</a></StackItem>}
+          </Stack>
+        )}
+        {links.exchanges && <Records key={links.exchanges} url={links.exchanges} heading="Exchanges" empty="No exchanges observed." />}
+      </StackItem>
+    </Stack>
+  );
+}
+
+export function SourcesPage() {
+  const { pathname } = useLocation();
+  const url = `/api${pathname}`;
+  const parts = pathname.split('/').filter(Boolean);
+  const last = parts[parts.length - 1];
+  let view;
+  if (parts.length === 1 || ['sessions', 'threads', 'diagnostics'].includes(last)) {
+    const heading = showState(last);
+    view = (
+      <Stack hasGutter>
+        <StackItem><Title headingLevel="h2">{heading}</Title></StackItem>
+        <StackItem><Records key={url} url={url} heading={heading} empty={`No ${last} observed.`} /></StackItem>
+      </Stack>
+    );
+  } else if (parts[parts.length - 2] === 'exchanges') {
+    view = <Exchange key={url} url={url} />;
+  } else {
+    const section = parts[parts.length - 2];
+    const kind = section === 'sessions' ? 'session' : section === 'threads' ? 'thread' : section === 'diagnostics' ? 'diagnostic' : 'source';
+    view = <Detail key={url} url={url} kind={kind} />;
+  }
+  return <PageSection>{view}</PageSection>;
+}

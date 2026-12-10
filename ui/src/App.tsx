@@ -14,6 +14,7 @@ import {
 } from '@patternfly/react-core';
 import { InfoCircleIcon } from '@patternfly/react-icons';
 
+import { SourcesPage } from './pages/SourcesPage';
 import { RecentTracesPage } from './pages/RecentTracesPage';
 import { TraceDetailPage } from './pages/TraceDetailPage';
 import { RiskDashboardPage } from './pages/risk/RiskDashboardPage';
@@ -72,6 +73,9 @@ export default function App() {
               <NavItem itemId="traces" isActive={activeSection === 'traces'}>
                 <Link to="/traces">Traces</Link>
               </NavItem>
+              <NavItem itemId="sources" isActive={activeSection === 'sources'}>
+                <Link to="/sources">Sources</Link>
+              </NavItem>
               <NavItem itemId="risk" isActive={activeSection === 'risk'}>
                 <Link to="/risk">Risk</Link>
               </NavItem>
@@ -109,6 +113,7 @@ export default function App() {
         <Route path="/traces" element={<RecentTracesPage />} />
         <Route path="/traces/:traceId" element={<Navigate to="spans" replace />} />
         <Route path="/traces/:traceId/:view" element={<TraceDetailPage />} />
+        <Route path="/sources/*" element={<SourcesPage />} />
         <Route path="/risk" element={<RiskDashboardPage />} />
         <Route path="/risk/traces/:traceId" element={<RiskTraceRedirect />} />
         <Route path="/risk/rules" element={<RiskRulesPage />} />

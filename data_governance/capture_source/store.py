@@ -39,9 +39,21 @@ _INPUT_WITH_PAIR = """
         AND paired.exchange_id = capture.exchange_id AND paired.phase <> capture.phase
     LEFT JOIN capture_interpretations AS interpretation
         ON interpretation.capture_id = capture.capture_id AND interpretation.input_revision = capture.input_revision
+    LEFT JOIN capture_interpretations AS paired_request
+        ON capture.phase = 'response' AND paired_request.capture_id = paired.capture_id
+        AND paired_request.input_revision = paired.input_revision
+    CROSS JOIN LATERAL (
+        SELECT COALESCE(paired_request.capture_id, interpretation.capture_id) AS capture_id,
+               CASE WHEN paired_request.capture_id IS NULL THEN interpretation.session_key
+                    ELSE paired_request.session_key END AS session_key,
+               CASE WHEN paired_request.capture_id IS NULL THEN interpretation.thread_key
+                    ELSE paired_request.thread_key END AS thread_key,
+               CASE WHEN paired_request.capture_id IS NULL THEN interpretation.exchange_key
+                    ELSE paired_request.exchange_key END AS exchange_key
+    ) AS context
 """
 _INTERPRETATION_COLUMNS = """
-    interpretation.session_key, interpretation.thread_key, interpretation.exchange_key,
+    context.session_key, context.thread_key, context.exchange_key,
     interpretation.status, interpretation.projection, interpretation.analysis
 """
 
@@ -236,27 +248,6 @@ def cancel(source_id: str, instance_id: str, phase_id: str, fingerprint: str) ->
             _queue_work(tx, capture.capture_id, row[0], "partial")
 
 
-def source_catalogue() -> list[dict]:
-    with db.transaction() as tx:
-        rows = tx.fetch_all(
-            """
-            SELECT source_id, count(*), count(DISTINCT instance_id),
-                   count(DISTINCT (instance_id, exchange_id)), min(created_at), max(updated_at)
-            FROM capture_inputs GROUP BY source_id ORDER BY source_id
-            """
-        )
-    return [
-        {
-            "id": source_id,
-            "capture_mode": "capture_only",
-            "counts": {"captures": captures, "producer_instances": instances, "exchanges": exchanges},
-            "first_observed_at": first.isoformat(),
-            "last_observed_at": last.isoformat(),
-        }
-        for source_id, captures, instances, exchanges, first, last in rows
-    ]
-
-
 def _capture_record(row: tuple) -> CaptureInput:
     *capture_columns, session, thread, exchange, status, projection, analysis = row
     return CaptureInput(
@@ -266,17 +257,16 @@ def _capture_record(row: tuple) -> CaptureInput:
     )
 
 
-def list_diagnostics(source_id: str, after: UUID | None, limit: int) -> list[CaptureInput]:
-    with db.transaction() as tx:
-        rows = tx.fetch_all(
-            f"""
-            SELECT {_INPUT_COLUMNS}, NULL AS metadata, {_INTERPRETATION_COLUMNS}
-            {_INPUT_WITH_PAIR}
-            WHERE capture.source_id = %s AND (%s::uuid IS NULL OR capture.capture_id > %s)
-            ORDER BY capture.capture_id LIMIT %s
-            """,
-            (source_id, after, after, limit),
-        )
+def list_diagnostics(tx: db.Transaction, source_id: str, limit: int, offset: int) -> list[CaptureInput]:
+    rows = tx.fetch_all(
+        f"""
+        SELECT {_INPUT_COLUMNS}, NULL AS metadata, {_INTERPRETATION_COLUMNS}
+        {_INPUT_WITH_PAIR}
+        WHERE capture.source_id = %s
+        ORDER BY capture.updated_at DESC, capture.capture_id LIMIT %s OFFSET %s
+        """,
+        (source_id, limit, offset),
+    )
     return [_capture_record(row) for row in rows]
 
 
@@ -294,30 +284,77 @@ def load_input(tx: db.Transaction, source_id: str, capture_id: UUID) -> CaptureI
     return _capture_record(row)
 
 
-def diagnostic(source_id: str, capture_id: UUID) -> CaptureInput:
+def diagnostic(source_id: str, capture_id: UUID) -> tuple[CaptureInput, dict]:
     with db.transaction() as tx:
-        return load_input(tx, source_id, capture_id)
+        tx.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        capture = load_input(tx, source_id, capture_id)
+        return capture, reported_context(tx, capture)
+
+
+def reported_context(tx: db.Transaction, capture: CaptureInput) -> dict:
+    if not capture.interpretation:
+        return {}
+    row = tx.fetch_one(
+        """
+        SELECT document->'reported_identity', document->'reported_identity_state'
+        FROM (
+            SELECT convert_from(content, 'UTF8')::json AS document
+            FROM capture_interpretations WHERE capture_id = %s AND input_revision = %s
+        ) AS current
+        """,
+        (capture.capture_id, capture.input_revision),
+    )
+    if row is None or row[0] is None:
+        return {}
+    identity, state = row
+    if state is None:
+        # Inputs interpreted before this metadata field was added still have
+        # usable reported IDs and their original diagnostics in Content.
+        state = {"state": "known" if {"session_id", "thread_id"} <= identity.keys() else "unknown",
+                 "ambiguous_fields": []}
+    return {"reported_identity": identity, "reported_identity_state": state}
+
+
+def exchange_inputs(tx: db.Transaction, source_id: str, exchange_key: UUID) -> list[CaptureInput]:
+    rows = tx.fetch_all(
+        f"""
+        SELECT {_INPUT_COLUMNS}, capture.metadata, {_INTERPRETATION_COLUMNS}
+        {_INPUT_WITH_PAIR}
+        WHERE capture.source_id = %s AND context.exchange_key = %s
+        ORDER BY capture.phase
+        """,
+        (source_id, exchange_key),
+    )
+    return [_capture_record(row) for row in rows]
 
 
 def content(source_id: str, location: Location, phase: str) -> tuple[UUID, dict]:
     with db.transaction() as tx:
+        tx.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        captures = exchange_inputs(tx, source_id, location.exchange_key)
+        capture = next((record for record in captures if record.phase == phase), None)
+        if capture is None:
+            raise CaptureError("capture_not_found", 404)
+        if capture.location != location:
+            raise ContextChanged(capture.location)
+        if not capture.raw_available:
+            raise CaptureError("content_removed", 410)
         row = tx.fetch_one(
             """
-            SELECT i.capture_id, i.raw_available, c.content
-            FROM capture_interpretations AS c
-            JOIN capture_inputs AS i USING (capture_id, input_revision)
+            SELECT c.content FROM capture_interpretations AS c
             JOIN capture_work AS w USING (capture_id, input_revision, ending)
-            WHERE i.source_id = %s AND c.session_key = %s AND c.thread_key = %s
-              AND c.exchange_key = %s AND i.phase = %s
-              AND w.completed_at IS NOT NULL
+            WHERE c.capture_id = %s AND c.input_revision = %s AND w.completed_at IS NOT NULL
             """,
-            (source_id, location.session_key, location.thread_key, location.exchange_key, phase),
+            (capture.capture_id, capture.input_revision),
         )
     if row is None:
         raise CaptureError("capture_not_found", 404)
-    if not row[1]:
-        raise CaptureError("content_removed", 410)
-    return row[0], json.loads(row[2])
+    return capture.capture_id, json.loads(row[0])
+
+
+class ContextChanged(Exception):
+    def __init__(self, location: Location) -> None:
+        self.location = location
 
 
 def raw(source_id: str, capture_id: UUID) -> tuple[CaptureInput, bytes]:
@@ -326,8 +363,12 @@ def raw(source_id: str, capture_id: UUID) -> tuple[CaptureInput, bytes]:
         capture = load_input(tx, source_id, capture_id)
         if not capture.raw_available:
             raise CaptureError("raw_removed", 410)
-        chunks = tx.fetch_all(
-            "SELECT body FROM capture_chunks WHERE capture_id = %s ORDER BY ordinal",
-            (capture_id,),
-        )
-    return capture, b"".join(row[0] for row in chunks)
+        return capture, raw_body(tx, capture_id)
+
+
+def raw_body(tx: db.Transaction, capture_id: UUID) -> bytes:
+    chunks = tx.fetch_all(
+        "SELECT body FROM capture_chunks WHERE capture_id = %s ORDER BY ordinal",
+        (capture_id,),
+    )
+    return b"".join(row[0] for row in chunks)

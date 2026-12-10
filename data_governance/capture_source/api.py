@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import binascii
 import hashlib
 import json
 import logging
@@ -10,6 +12,7 @@ import re
 import time
 from collections.abc import Awaitable, Callable
 from functools import wraps
+from urllib.parse import urlencode
 from uuid import UUID
 
 import psycopg
@@ -17,14 +20,22 @@ from starlette.requests import ClientDisconnect, Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
-from . import protocol, store
+from data_governance import db
+
+from . import navigation, protocol, store
 from .location import Location
 from .protocol import CaptureError
 
 _LOG = logging.getLogger(__name__)
 _PRODUCER = "/api/v1/sources/cortex/instances/{instance_id}/reviews"
 _SOURCE = "/api/sources/{source_id}"
-_LEG = _SOURCE + "/sessions/{session_id}/threads/{thread_id}/exchanges/{exchange_id}/{phase}"
+_SESSIONS = _SOURCE + "/sessions"
+_SESSION = _SESSIONS + "/{session_id}"
+_THREADS = _SESSION + "/threads"
+_THREAD = _THREADS + "/{thread_id}"
+_EXCHANGE = _THREAD + "/exchanges/{exchange_id}"
+_LEG = _EXCHANGE + "/{phase}"
+_METADATA_REPLY_LIMIT = 4 << 20
 
 
 # JSON escapes can take up to six wire bytes per UTF-8 metadata byte.
@@ -148,7 +159,7 @@ def _read_reply(request: Request, payload: dict) -> Response:
     etag = f'"{digest}"'
     expected = request.query_params.get("expected_change_token")
     if expected is not None and expected != digest:
-        raise CaptureError("read_changed", 409)
+        return _metadata_error(payload["scope"], payload["links"], "read_changed", 409, token=digest)
     if request.headers.get("if-none-match") == etag:
         return Response(status_code=304, headers={"ETag": etag})
     return _ReadJSON(payload | {"change_token": digest}, headers={"ETag": etag})
@@ -167,7 +178,9 @@ def _source_link(source_id: str) -> str:
 
 def _source_links(source_id: str) -> dict:
     url = _source_link(source_id)
-    return {"self": url, "diagnostics": f"{url}/diagnostics"}
+    return {
+        "self": url, "sessions": f"{url}/sessions", "diagnostics": f"{url}/diagnostics",
+    }
 
 
 def _page(limit: int, returned: int, next_cursor: str | None = None) -> dict:
@@ -177,47 +190,177 @@ def _page(limit: int, returned: int, next_cursor: str | None = None) -> dict:
     }
 
 
-def _page_params(request: Request) -> tuple[int, UUID | None]:
+def _metadata_error(scope: dict, links: dict, code: str, status: int, *, token=None) -> Response:
+    messages = {
+        "not_found": "The requested resource is unavailable in this scope.",
+        "response_not_observed": "A response has not been observed for this exchange.",
+        "request_not_observed": "A request has not been observed for this exchange.",
+        "context_changed": "The exchange has a different current context.",
+        "read_changed": "The scoped read has changed.",
+        "invalid_page": "The requested page parameters are invalid.",
+        "view_too_large": "The metadata exceeds the reply limit.",
+        "content_removed": "The requested original capture is unavailable.",
+    }
+    return _ReadJSON({
+        "error": {"code": code, "message": messages[code]},
+        "scope": scope, "links": links, "change_token": token,
+    }, status_code=status)
+
+
+def _metadata_reply(request: Request, payload: dict, token: str) -> Response:
+    scope, links = payload["scope"], payload["links"]
+    expected = request.query_params.get("expected_change_token")
+    if expected is not None and expected != token:
+        return _metadata_error(scope, links, "read_changed", 409, token=token)
+    etag = f'"{hashlib.sha256(_ReadJSON(payload | {"change_token": token}).body).hexdigest()}"'
+    if request.headers.get("if-none-match") == etag:
+        return Response(status_code=304, headers={"ETag": etag})
+    response = _ReadJSON(payload | {"change_token": token}, headers={"ETag": etag})
+    if len(response.body) > _METADATA_REPLY_LIMIT:
+        return _metadata_error(scope, links, "view_too_large", 422, token=token)
+    return response
+
+
+def _token(*parts) -> str:
+    return hashlib.sha256(_ReadJSON(parts).body).hexdigest()
+
+
+def _cursor(scope_key: str, token: str, offset: int) -> str:
+    return base64.urlsafe_b64encode(_ReadJSON([scope_key, token, offset]).body).decode().rstrip("=")
+
+
+def _paging(request: Request, scope_key: str, token: str, *, parameter: str = "") -> tuple[int, int]:
     try:
-        limit = int(request.query_params.get("limit", "100"))
-        cursor = request.query_params.get("cursor")
-        if 1 <= limit <= 500:
-            return limit, UUID(cursor) if cursor is not None else None
+        limit = int(request.query_params.get(f"{parameter}limit", "100"))
+        cursor = request.query_params.get(f"{parameter}cursor")
+        if not 1 <= limit <= 500:
+            raise ValueError
+        if cursor is None:
+            return limit, 0
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,256}", cursor):
+            raise ValueError
+        parent, state, offset = json.loads(base64.b64decode(cursor + "=" * (-len(cursor) % 4), altchars=b"-_"))
+        if parent != scope_key or type(offset) is not int or not 1 <= offset < 2**31:
+            raise ValueError
+    except (ValueError, TypeError, binascii.Error, UnicodeError):
+        raise CaptureError("invalid_page", 400) from None
+    if state != token:
+        raise CaptureError("read_changed", 409)
+    return limit, offset
+
+
+def _session_links(source: str, session: str) -> dict:
+    parent = _source_link(source)
+    url = f"{parent}/sessions/{session}"
+    return {"self": url, "source": parent, "threads": f"{url}/threads", "exchanges": f"{url}/exchanges"}
+
+
+def _thread_links(source: str, session: str, thread: str) -> dict:
+    parent = _session_links(source, session)["self"]
+    url = f"{parent}/threads/{thread}"
+    return {"self": url, "source": _source_link(source), "session": parent, "exchanges": f"{url}/exchanges"}
+
+
+def _exchange_links(source: str, session: str, thread: str, exchange: str) -> dict:
+    links = _thread_links(source, session, thread)
+    parent = links["self"]
+    url = f"{parent}/exchanges/{exchange}"
+    return {
+        "self": url, "thread": parent, "session": links["session"], "source": links["source"],
+        "request": f"{url}/request", "response": f"{url}/response",
+    }
+
+
+def _catalogue(request: Request, kind: str, *, detail=False) -> Response:
+    scope = dict(request.path_params) | {"view": kind}
+    source = scope.get("source_id")
+    links = {"self": request.url.path}
+    scope_key = _token(scope, request.url.path)
+    try:
+        session = UUID(scope["session_id"]) if "session_id" in scope else None
+        thread = UUID(scope["thread_id"]) if "thread_id" in scope else None
     except ValueError:
-        pass
-    raise CaptureError("invalid_page")
-
-
-@_capture_endpoint
-async def _sources(request: Request) -> Response:
-    limit, _ = _page_params(request)
-    items = await asyncio.to_thread(store.source_catalogue)
+        return _metadata_error(scope, links, "not_found", 404)
+    token = None
+    try:
+        with db.transaction() as tx:
+            browse = navigation.Browse(tx, source, session, thread)
+            state = browse.state()
+            token = _token(scope_key, state)
+            if source and not state[0]:
+                return _metadata_error(scope, links, "not_found", 404, token=token)
+            if detail:
+                item, = browse.groups(kind, 1, 0)
+                if kind == "sources":
+                    limit, offset = _paging(request, scope_key, token, parameter="harness_")
+                    count, identities, claims = browse.harness(limit, offset)
+                    next_cursor = _cursor(scope_key, token, offset + limit) if offset + limit < count else None
+                    item["harness"] = {
+                        "state": ("unknown", "single", "multiple")[len(identities)],
+                        "name": identities[0][0] if len(identities) == 1 else None,
+                        "version": identities[0][1] if len(identities) == 1 else None,
+                        "claims": {"items": claims, "count": count, "page": _page(limit, len(claims), next_cursor)},
+                    }
+                    item["capture_mode"] = "capture_only"
+                    links |= _source_links(source)
+                    if next_cursor:
+                        links["harness_next"] = links["self"] + "?" + urlencode(
+                            {"harness_limit": limit, "harness_cursor": next_cursor},
+                        )
+                elif kind == "sessions":
+                    links |= _session_links(source, session.hex)
+                else:
+                    links |= _thread_links(source, session.hex, thread.hex)
+                return _metadata_reply(request, {"data": item, "scope": scope, "links": links}, token)
+            limit, offset = _paging(request, scope_key, token)
+            if kind == "exchanges":
+                items = browse.exchanges(limit + 1, offset)
+            else:
+                items = browse.groups(kind, limit + 1, offset)
+    except CaptureError as exc:
+        return _metadata_error(scope, links, exc.code, exc.status, token=token)
     for item in items:
-        item["links"] = _source_links(item["id"])
-    return _read_reply(request, {
-        "items": items, "page": _page(limit, len(items)), "scope": {"view": "catalogue"},
-        "links": {"self": "/api/sources"},
-    })
+        if kind == "sources":
+            item["capture_mode"] = "capture_only"
+            item["links"] = _source_links(item["id"])
+        elif kind == "sessions":
+            item["links"] = _session_links(source, item["id"])
+        elif kind == "threads":
+            item["links"] = _thread_links(source, session.hex, item["id"])
+        else:
+            item["links"] = _exchange_links(source, item["session_id"], item["thread_id"], item["id"])
+    shown = min(limit, len(items))
+    while True:
+        continuation = _cursor(scope_key, token, offset + shown) if shown < len(items) else None
+        page_links = links
+        if continuation:
+            page_links = links | {"next": links["self"] + "?" + urlencode({"limit": limit, "cursor": continuation})}
+        response = _metadata_reply(request, {
+            "items": items[:shown], "page": _page(limit, shown, continuation),
+            "scope": scope, "links": page_links,
+        }, token)
+        if response.status_code != 422 or shown <= 1:
+            return response
+        shown //= 2
 
 
-@_capture_endpoint
-async def _source(request: Request) -> Response:
-    source_id = _source_id(request)
-    sources = await asyncio.to_thread(store.source_catalogue)
-    data = next((item for item in sources if item["id"] == source_id), None)
-    if data is None:
-        raise CaptureError("source_not_found", 404)
-    return _read_reply(request, {
-        "data": data, "scope": {"source_id": source_id, "view": "catalogue"},
-        "links": _source_links(source_id),
-    })
+def _catalogue_endpoint(kind: str, *, detail=False):
+    @_capture_endpoint
+    async def endpoint(request: Request) -> Response:
+        return await asyncio.to_thread(_catalogue, request, kind, detail=detail)
+    return endpoint
 
 
-def _diagnostic_entry(capture: store.CaptureInput, *, detail: bool) -> dict:
-    url = f"{_source_link(capture.source_id)}/diagnostics/{capture.capture_id.hex}"
+def _diagnostic_entry(capture: store.CaptureInput, *, detail: bool, reported: dict | None = None) -> dict:
+    source_url = _source_link(capture.source_id)
+    url = f"{source_url}/diagnostics/{capture.capture_id.hex}"
     prefix_token = f"{capture.capture_id.hex}.{capture.body_bytes}"
     if capture.location:
         state, reason = "resolved", {"code": "context_resolved", "message": "Reported Source context is available."}
+    elif reported and reported["reported_identity_state"]["state"] == "ambiguous":
+        state, reason = "unresolved", {"code": "context_ambiguous", "message": "Reported Source identity is ambiguous."}
+    elif capture.interpretation and capture.interpretation["status"] == "failed":
+        state, reason = "failed", {"code": "context_failed", "message": "Source context processing failed."}
     elif capture.interpretation:
         state, reason = "unresolved", {"code": "context_unavailable", "message": "Reported Source context is unavailable."}
     else:
@@ -249,29 +392,45 @@ def _diagnostic_entry(capture: store.CaptureInput, *, detail: bool) -> dict:
         data["transport_eof_observed"] = capture.completed_at is not None
     if detail:
         data["metadata"] = capture.metadata
-    links = {"self": url}
+        data |= reported or {}
+    links = {"self": url, "source": source_url}
     if capture.location:
-        links["content"] = capture.location.leg(capture.source_id, capture.phase) + "/content"
+        links["exchange"] = capture.location.exchange(capture.source_id)
+        links["phase"] = capture.location.leg(capture.source_id, capture.phase)
+        if capture.interpretation and capture.raw_available:
+            links["content"] = links["phase"] + "/content"
     if capture.raw_available:
         links["raw"] = f"{url}/raw?prefix_token={prefix_token}"
     return data | {"links": links}
 
 
+def _diagnostic_catalogue(request: Request) -> Response:
+    source_id = request.path_params["source_id"]
+    scope = {"source_id": source_id, "view": "diagnostics"}
+    links = {"self": request.url.path, "source": _source_link(source_id)}
+    scope_key = _token(scope, request.url.path)
+    with db.transaction() as tx:
+        browse = navigation.Browse(tx, source_id)
+        state = browse.state()
+        token = _token(scope_key, state)
+        if not state[0]:
+            return _metadata_error(scope, links, "not_found", 404, token=token)
+        try:
+            limit, offset = _paging(request, scope_key, token)
+        except CaptureError as exc:
+            return _metadata_error(scope, links, exc.code, exc.status, token=token)
+        captures = store.list_diagnostics(tx, source_id, limit + 1, offset)
+    items = [_diagnostic_entry(capture, detail=False) for capture in captures[:limit]]
+    cursor = _cursor(scope_key, token, offset + limit) if len(captures) > limit else None
+    if cursor:
+        links["next"] = links["self"] + "?" + urlencode({"limit": limit, "cursor": cursor})
+    return _metadata_reply(request, {"items": items, "page": _page(limit, len(items), cursor),
+                                     "scope": scope, "links": links}, token)
+
+
 @_capture_endpoint
 async def _diagnostics(request: Request) -> Response:
-    source_id = _source_id(request)
-    limit, cursor = _page_params(request)
-    captures = await asyncio.to_thread(store.list_diagnostics, source_id, cursor, limit + 1)
-    if not captures and cursor is None:
-        raise CaptureError("source_not_found", 404)
-    more = len(captures) > limit
-    items = [_diagnostic_entry(capture, detail=False) for capture in captures[:limit]]
-    return _read_reply(request, {
-        "items": items,
-        "page": _page(limit, len(items), items[-1]["id"] if more else None),
-        "scope": {"source_id": source_id, "view": "diagnostics"},
-        "links": {"self": f"{_source_link(source_id)}/diagnostics"},
-    })
+    return await asyncio.to_thread(_diagnostic_catalogue, request)
 
 
 def _diagnostic_id(request: Request) -> UUID:
@@ -284,8 +443,8 @@ def _diagnostic_id(request: Request) -> UUID:
 @_capture_endpoint
 async def _diagnostic(request: Request) -> Response:
     source_id, diagnostic_id = _source_id(request), _diagnostic_id(request)
-    capture = await asyncio.to_thread(store.diagnostic, source_id, diagnostic_id)
-    data = _diagnostic_entry(capture, detail=True)
+    capture, reported = await asyncio.to_thread(store.diagnostic, source_id, diagnostic_id)
+    data = _diagnostic_entry(capture, detail=True, reported=reported)
     links = data.pop("links")
     return _read_reply(request, {
         "data": data,
@@ -298,6 +457,11 @@ async def _diagnostic(request: Request) -> Response:
 async def _raw(request: Request) -> Response:
     source_id, diagnostic_id = _source_id(request), _diagnostic_id(request)
     capture, body = await asyncio.to_thread(store.raw, source_id, diagnostic_id)
+    return _raw_reply(request, capture, body)
+
+
+def _raw_reply(request: Request, capture: store.CaptureInput, body: bytes) -> Response:
+    diagnostic_id = capture.capture_id
     end = capture.body_bytes
     selected = request.query_params.get("prefix_token")
     if selected is not None:
@@ -320,10 +484,10 @@ async def _raw(request: Request) -> Response:
     )
 
 
-def _leg_location(request: Request) -> tuple[str, Location, str]:
-    source_id = _source_id(request)
-    phase = request.path_params["phase"]
-    if phase not in {"request", "response"}:
+def _leg_location(request: Request) -> tuple[str, Location, str | None]:
+    source_id = request.path_params["source_id"]
+    phase = request.path_params.get("phase")
+    if phase not in {None, "request", "response"}:
         raise CaptureError("capture_not_found", 404)
     try:
         location = Location(*(UUID(request.path_params[key]) for key in ("session_id", "thread_id", "exchange_id")))
@@ -332,10 +496,79 @@ def _leg_location(request: Request) -> tuple[str, Location, str]:
     return source_id, location, phase
 
 
+def _exchange_view(request: Request, *, raw=False) -> Response:
+    scope = dict(request.path_params) | {"view": "raw" if raw else "metadata"}
+    links = {"self": request.url.path}
+    try:
+        source_id, location, phase = _leg_location(request)
+    except CaptureError:
+        return _metadata_error(scope, links, "not_found", 404)
+    with db.transaction() as tx:
+        tx.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        captures = store.exchange_inputs(tx, source_id, location.exchange_key)
+        if not captures:
+            return _metadata_error(scope, links, "not_found", 404)
+        current = captures[0].location
+        assert current is not None
+        links = _exchange_links(source_id, current.session_key.hex, current.thread_key.hex, current.exchange_key.hex)
+        if current != location:
+            current_path = current.leg(source_id, phase) if phase else current.exchange(source_id)
+            return _metadata_error(scope, links | {"current": current_path + ("/raw" if raw else "")},
+                                   "context_changed", 409, token=_token(links))
+        as_of, = tx.fetch_one("SELECT now()")
+        by_phase = {record.phase: record for record in captures}
+        response_state = navigation.response_state(captures, as_of)
+        if phase is None:
+            record = by_phase.get("request") or by_phase["response"]
+            phases = navigation.phases("request" in by_phase, "response" in by_phase)
+            data = {
+                "id": location.exchange_key.hex, "producer_instance_id": record.instance_id,
+                "reported_id": record.exchange_id, "phases": phases, "response_state": response_state,
+                "first_observed_at": min(record.created_at for record in captures).isoformat(),
+                "last_observed_at": max(record.updated_at for record in captures).isoformat(),
+            }
+        else:
+            links |= {"exchange": links["self"], "self": location.leg(source_id, phase)}
+            capture = by_phase.get(phase)
+            if capture is None:
+                return _metadata_error(scope, links, f"{phase}_not_observed", 404, token=_token(response_state))
+            reported = {} if raw else store.reported_context(tx, capture)
+            data = _diagnostic_entry(capture, detail=True, reported=reported)
+            diagnostic_links = data.pop("links")
+            links["diagnostic"] = diagnostic_links["self"]
+            if "content" in diagnostic_links:
+                links["content"] = diagnostic_links["content"]
+            if capture.raw_available:
+                links["raw"] = f"{links['self']}/raw?prefix_token={capture.capture_id.hex}.{capture.body_bytes}"
+            data |= {"saved": True, "native_leg": False, "capture_mode": "capture_only"}
+            if phase == "response":
+                data["activity"] = response_state
+            if raw:
+                if not capture.raw_available:
+                    return _metadata_error(scope, links, "content_removed", 410)
+                return _raw_reply(request, capture, store.raw_body(tx, capture.capture_id))
+    return _metadata_reply(request, {"data": data, "scope": scope, "links": links}, _token(scope, data, links))
+
+
+@_capture_endpoint
+async def _exchange_metadata(request: Request) -> Response:
+    return await asyncio.to_thread(_exchange_view, request)
+
+
+@_capture_endpoint
+async def _exchange_raw(request: Request) -> Response:
+    return await asyncio.to_thread(_exchange_view, request, raw=True)
+
+
 @_capture_endpoint
 async def _content(request: Request) -> Response:
     source_id, location, phase = _leg_location(request)
-    capture_id, content = await asyncio.to_thread(store.content, source_id, location, phase)
+    try:
+        capture_id, content = await asyncio.to_thread(store.content, source_id, location, phase)
+    except store.ContextChanged as exc:
+        current = exc.location.leg(source_id, phase) + "/content"
+        scope = dict(request.path_params) | {"view": "content"}
+        return _metadata_error(scope, {"current": current}, "context_changed", 409, token=_token(current))
     leg = location.leg(source_id, phase)
     diagnostic = f"{_source_link(source_id)}/diagnostics/{capture_id.hex}"
     return _read_reply(request, {
@@ -359,9 +592,18 @@ def routes() -> list[Route]:
         Route(_PRODUCER + "/{phase_id}/ready", _ready, methods=["POST"]),
         Route(_PRODUCER + "/{phase_id}/decision", _decision, methods=["GET"]),
         Route(_PRODUCER + "/{phase_id}/cancel", _cancel, methods=["POST"]),
-        Route("/api/sources", _sources, methods=["GET"]),
-        Route(_SOURCE, _source, methods=["GET"]),
+        Route("/api/sources", _catalogue_endpoint("sources"), methods=["GET"]),
+        Route(_SOURCE, _catalogue_endpoint("sources", detail=True), methods=["GET"]),
+        Route(_SESSIONS, _catalogue_endpoint("sessions"), methods=["GET"]),
+        Route(_SESSION, _catalogue_endpoint("sessions", detail=True), methods=["GET"]),
+        Route(_THREADS, _catalogue_endpoint("threads"), methods=["GET"]),
+        Route(_THREAD, _catalogue_endpoint("threads", detail=True), methods=["GET"]),
+        Route(_SESSION + "/exchanges", _catalogue_endpoint("exchanges"), methods=["GET"]),
+        Route(_THREAD + "/exchanges", _catalogue_endpoint("exchanges"), methods=["GET"]),
+        Route(_EXCHANGE, _exchange_metadata, methods=["GET"]),
+        Route(_LEG, _exchange_metadata, methods=["GET"]),
         Route(_LEG + "/content", _content, methods=["GET"]),
+        Route(_LEG + "/raw", _exchange_raw, methods=["GET"]),
         Route(_SOURCE + "/diagnostics", _diagnostics, methods=["GET"]),
         Route(_SOURCE + "/diagnostics/{diagnostic_id}", _diagnostic, methods=["GET"]),
         Route(_SOURCE + "/diagnostics/{diagnostic_id}/raw", _raw, methods=["GET"]),
