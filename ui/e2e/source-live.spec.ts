@@ -152,3 +152,37 @@ test('revalidate conditionally on tab return and on the connected polling interv
   await polled;
   await expect(page.getByText('Live', { exact: true })).toBeVisible();
 });
+
+test('refresh a native window after rapid Source publications and keep the selected record', async ({ page, request }) => {
+  test.skip(process.env.DG_CAPTURE_E2E !== '1', 'Requires a local DG API and running capture processor.');
+
+  const instance = `native-live-${Date.now()}`;
+  const producer = `/api/v1/sources/cortex/instances/${instance}/reviews`;
+  const model = (index: number) => `${instance}-model-${index}`;
+  const capture = (index: number) => request.post(producer, { data: {
+    id: `request-${index}`, exchange_id: `exchange-${index}`, phase: 'request', state: 'pending', method: 'POST',
+    url: 'https://provider.invalid/v1/responses',
+    headers: { 'X-Codex-Session-Id': [instance], 'Thread-Id': ['native-live'] },
+    body_base64: Buffer.from(JSON.stringify({ model: model(index), input: `Native fixture ${index}` })).toString('base64'),
+  } });
+
+  expect((await capture(0)).status()).toBe(201);
+  await page.goto('/ui/sources/cortex');
+  await expect(page.getByText('Live', { exact: true })).toBeVisible();
+  const interactions = page.getByRole('grid', { name: 'Interactions' });
+  await interactions.getByText(model(0), { exact: true }).click();
+  const detail = page.getByRole('region', { name: 'Native record' });
+  const original = detail.getByRole('link', { name: 'Original request' });
+  await expect(original).toBeVisible();
+  const originalAddress = await original.getAttribute('href');
+  const selected = page.url();
+
+  const published = await Promise.all([capture(1), capture(2), capture(3)]);
+  expect(published.map(reply => reply.status())).toEqual([201, 201, 201]);
+  await expect(interactions.getByText(model(3), { exact: true })).toBeVisible({ timeout: 8_000 });
+  await expect(page).toHaveURL(selected);
+  await expect(original).toHaveAttribute('href', originalAddress!);
+  await page.getByRole('tab', { name: 'Graph' }).click();
+  await expect(page.getByRole('group', { name: 'Entity shape legend' })).toBeVisible();
+  await expect(original).toHaveAttribute('href', originalAddress!);
+});

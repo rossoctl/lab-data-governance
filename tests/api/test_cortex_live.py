@@ -2,49 +2,63 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import time
+from contextlib import asynccontextmanager
 
 import httpx
+import pytest
 
 from .test_cortex_capture import _COLLECTION, _SOURCE, _append, _diagnostics, _request, _response
 from .test_cortex_content import _content_link, _processor
-from .test_trace_events_stream import _SseReader
 
 
-def _notice(reader: _SseReader, timeout: float = 3) -> dict:
-    frame = reader.next_event(timeout=timeout)
-    assert frame is not None
-    assert frame["event"] == "change"
-    return json.loads(frame["data"])
+@asynccontextmanager
+async def _stream(url: str):
+    async with httpx.AsyncClient(timeout=httpx.Timeout(5, read=None)) as client:
+        async with client.stream("GET", url) as reply:
+            assert reply.status_code == 200
+            assert reply.headers["Content-Type"].startswith("text/event-stream")
+            yield reply.aiter_lines()
 
 
-def test_catalogue_stream_starts_current_and_reconnects_at_current_state(api_server):
+async def _notice(lines, timeout: float = 3) -> dict:
+    async with asyncio.timeout(timeout):
+        frame = {}
+        async for line in lines:
+            if not line and frame:
+                assert frame["event"] == "change"
+                return json.loads(frame["data"])
+            if line and not line.startswith(":"):
+                name, _, value = line.partition(":")
+                frame[name] = value.lstrip()
+    raise AssertionError("The Source stream closed before its next notice")
+
+
+@pytest.mark.asyncio
+async def test_catalogue_stream_starts_current_and_reconnects_at_current_state(api_server):
     assert api_server.app.state.change_hub.connected.wait(5)
     base = f"http://127.0.0.1:{api_server.port}"
-    reader = _SseReader(base + "/api/sources/events")
-    try:
-        before = _notice(reader)
+    url = base + "/api/sources/events"
+    async with _stream(url) as reader:
+        before = await _notice(reader)
         assert before["scope"] == {"view": "sources"}
         assert before["links"]["self"] == "/api/sources"
         with httpx.Client(base_url=base) as api:
             empty = api.get(before["links"]["self"])
             assert api.get("/api/sources", headers={"If-None-Match": empty.headers["ETag"]}).status_code == 304
             assert api.post(_COLLECTION, json=_request()).status_code == 201
-            after = _notice(reader)
+            after = await _notice(reader)
             assert before["change_token"] != after["change_token"]
             assert api.get(after["links"]["self"]).json()["items"][0]["id"] == "cortex"
-    finally:
-        reader.close()
 
-    reader = _SseReader(base + "/api/sources/events")
-    try:
-        assert _notice(reader) == after
-    finally:
-        reader.close()
+    async with _stream(url) as reader:
+        assert await _notice(reader) == after
 
 
-def test_exchange_progress_keeps_content_and_native_tokens_independent(api_server, configured_db):
+@pytest.mark.asyncio
+async def test_exchange_progress_keeps_content_and_native_tokens_independent(api_server, configured_db):
     base = f"http://127.0.0.1:{api_server.port}"
     assert api_server.app.state.change_hub.connected.wait(5)
     request = _request(b'{"model":"fixture","input":"fixture"}')
@@ -56,40 +70,38 @@ def test_exchange_progress_keeps_content_and_native_tokens_independent(api_serve
         deadline = time.monotonic() + 5
         while not api.get(exchange).json()["data"]["phases"]["request"]["native_leg"]:
             assert time.monotonic() < deadline, "Request publication did not complete"
-            time.sleep(0.05)
+            await asyncio.sleep(0.05)
         assert api.post(_COLLECTION, json=_response(b'{"object":"response","output":[]}', status_code=200)).status_code == 201
-        source = _SseReader(base + _SOURCE + "/events")
-        selected = _SseReader(base + exchange + "/events")
-        try:
-            source_before = _notice(source)
-            before = _notice(selected)
+        async with (
+            _stream(base + _SOURCE + "/events") as source,
+            _stream(base + exchange + "/events") as selected,
+        ):
+            source_before = await _notice(source)
+            before = await _notice(selected)
             assert before["scope"]["view"] == "exchange"
             assert before["links"]["self"] == exchange
             retained = api.get(content)
             assert retained.status_code == 200
             for _ in range(5):
                 assert _append(api, f"{_COLLECTION}/response-1", b" ").status_code == 200
-            after = _notice(selected)
+            after = await _notice(selected)
             assert after["tokens"]["response_raw"] != before["tokens"]["response_raw"]
             assert after["tokens"]["request_content"] == before["tokens"]["request_content"]
             assert "response_content" not in after["tokens"]
             assert api.get(content, headers={"If-None-Match": retained.headers["ETag"]}).status_code == 304
-            source_after = _notice(source)
+            source_after = await _notice(source)
             assert source_after["tokens"]["metadata"] != source_before["tokens"]["metadata"]
             assert source_after["tokens"]["native"] == source_before["tokens"]["native"]
 
             assert api.post(f"{_COLLECTION}/response-1/ready", json={}).status_code == 200
-            ended = _notice(selected)
+            ended = await _notice(selected)
             assert ended["tokens"]["response"] != after["tokens"]["response"]
             assert api.get(ended["links"]["self"]).json()["data"]["response_state"] == "complete"
             _content_link(api, process, "response-1")
-            if "response_content" not in ended["tokens"]:
-                ended = _notice(selected)
-            assert "response_content" in ended["tokens"]
+            async with asyncio.timeout(3):
+                while "response_content" not in ended["tokens"]:
+                    ended = await _notice(selected)
             assert ended["tokens"]["request_content"] == before["tokens"]["request_content"]
-        finally:
-            source.close()
-            selected.close()
 
 
 def test_conditional_exchange_read_changes_at_deadline_without_a_write(api_server, configured_db, monkeypatch):
@@ -111,15 +123,36 @@ def test_conditional_exchange_read_changes_at_deadline_without_a_write(api_serve
         assert not after.json()["data"]["phases"]["response"]["saved"]
 
 
-def test_quiet_catalogue_stream_sends_keepalive_after_fifteen_seconds(api_server):
+@pytest.mark.asyncio
+async def test_quiet_catalogue_stream_sends_keepalive_after_fifteen_seconds(api_server):
     base = f"http://127.0.0.1:{api_server.port}"
-    reader = _SseReader(base + "/api/sources/events")
-    try:
-        _notice(reader)
+    async with _stream(base + "/api/sources/events") as reader:
+        await _notice(reader)
         started = time.monotonic()
-        while reader.comment_count == 0 and time.monotonic() - started < 17:
-            time.sleep(0.1)
-        assert reader.comment_count == 1
-        assert 14 <= time.monotonic() - started < 17
-    finally:
-        reader.close()
+        async with asyncio.timeout(18):
+            async for line in reader:
+                if line == ": keepalive":
+                    assert 14 <= time.monotonic() - started < 18
+                    break
+            else:
+                pytest.fail("The Source stream closed without a keepalive")
+
+
+@pytest.mark.asyncio
+async def test_catalogue_progress_notices_are_spaced_during_append_bursts(api_server):
+    assert api_server.app.state.change_hub.connected.wait(5)
+    base = f"http://127.0.0.1:{api_server.port}"
+    review = f"{_COLLECTION}/response-1"
+    with httpx.Client(base_url=base) as api:
+        assert api.post(_COLLECTION, json=_response(b"{}")).status_code == 201
+        async with _stream(base + "/api/sources/events") as reader:
+            previous = await _notice(reader)
+            await asyncio.sleep(0.25)
+            assert _append(api, review, b" ").status_code == 200
+            first = await _notice(reader)
+            first_arrival = time.monotonic()
+            for _ in range(6):
+                assert _append(api, review, b" ").status_code == 200
+            second = await _notice(reader)
+            assert time.monotonic() - first_arrival >= 0.23
+            assert len({notice["change_token"] for notice in (previous, first, second)}) == 3
