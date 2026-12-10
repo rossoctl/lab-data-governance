@@ -15,12 +15,12 @@ from . import observations, store
 _INPUTS = f"""
     SELECT capture.capture_id, capture.source_id, capture.instance_id, capture.exchange_id,
            capture.phase, capture.created_at, capture.updated_at, capture.input_revision,
-           capture.cancelled_at, capture.completed_at, capture.raw_available,
+           capture.cancelled_at, capture.completed_at, capture.raw_available, capture.permission,
            capture.body_bytes, interpretation.status, interpretation.projection,
            {store._ANALYSIS_STATUS} AS analysis, {store._SOURCE_INTERACTION_ID} AS native_interaction_id,
            publication.revision AS publication_revision, native_leg.leg_type IS NOT NULL AS native_leg,
            context.capture_id AS context_id, context.session_key, context.thread_key, context.exchange_key,
-           paired.capture_id AS paired_id,
+           paired.capture_id AS paired_id, {store._PROCESSING_COLUMNS},
            CASE
                WHEN capture.phase = 'request' AND paired.capture_id IS NULL
                     AND %(observed_at)s::timestamptz - capture.created_at >= make_interval(secs => %(response_window)s)
@@ -118,6 +118,18 @@ class Browse:
             f"""
             WITH inputs AS ({_INPUTS})
             SELECT count(*), COALESCE(bit_xor(hashtextextended(row_to_json(inputs)::text, 0)), 0)
+            FROM inputs
+            """,
+            self.params,
+        )
+
+    def live_state(self) -> tuple[int, int, int]:
+        return self.tx.fetch_one(
+            f"""
+            WITH inputs AS ({_INPUTS})
+            SELECT count(*), COALESCE(bit_xor(hashtextextended(row_to_json(inputs)::text, 0)), 0),
+                   COALESCE(bit_xor(hashtextextended(
+                       (to_jsonb(inputs) - ARRAY['updated_at', 'input_revision', 'body_bytes'])::text, 0)), 0)
             FROM inputs
             """,
             self.params,

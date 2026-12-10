@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useLocation, useSearchParams } from 'react-router-dom';
 import { Alert, Button, Label, Spinner, Stack, StackItem, Tab, Tabs, TabTitleText, Title } from '@patternfly/react-core';
 
@@ -10,7 +10,7 @@ import { EntitiesTable } from '../components/flow/EntitiesTable';
 import { InteractionsTable } from '../components/flow/InteractionsTable';
 import { computeInteractionDepths } from '../lib/flow';
 import { deriveGraph } from '../lib/graph';
-import { sourceResponse, sourceUiPath, useSourceRead, type Envelope, type Links, type ReadError } from '../lib/sourceRead';
+import { revalidateSource, sourceUiPath, useSourceRead, type Envelope, type Links, type ReadError } from '../lib/sourceRead';
 import type { Entity, Interaction } from '../types';
 
 const EntityGraph = lazy(() => import('../components/ExecutionFlowGraph').then(module => ({ default: module.EntityGraph })));
@@ -51,16 +51,16 @@ type MatchingWindow = {
   entities: NativeEnvelope<Entity>;
 };
 
-async function nativeRead<T>(url: string, signal: AbortSignal): Promise<NativeEnvelope<T>> {
-  return (await sourceResponse(await fetch(url, { signal }))).json();
-}
-
-async function readMatchingWindow(first: string, page: string, signal: AbortSignal): Promise<MatchingWindow | null> {
+async function readMatchingWindow(
+  first: string, page: string, signal: AbortSignal, previous?: MatchingWindow | null,
+): Promise<MatchingWindow | null> {
   let interactionUrl = page;
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
-      const interactions = await nativeRead<Interaction>(interactionUrl, signal);
-      const entities = await nativeRead<Entity>(interactions.links.entities, signal);
+      const cached = interactionUrl === page ? previous?.interactions : undefined;
+      const interactions = await revalidateSource(interactionUrl, signal, cached);
+      if (cached && interactions === cached) return previous!;
+      const entities = await revalidateSource<NativeEnvelope<Entity>>(interactions.links.entities, signal);
       const required = new Set((interactions.items ?? []).flatMap(item =>
         [item.caller_entity_id, item.callee_entity_id].filter(id => id !== null),
       ));
@@ -99,28 +99,26 @@ function EntityCatalogue({ url, selectedId, select }: {
   select: (link?: string) => void;
 }) {
   const [page, setPage] = useState<string>();
-  const query = useQuery<NativeEnvelope<Entity>, ReadError>({
-    queryKey: ['source-native-entities', page ?? url],
-    queryFn: ({ signal }) => nativeRead(page ?? url, signal),
-    retry: false,
-  });
+  const query = useSourceRead<Entity>(page ?? url);
+  const view = query.data as NativeEnvelope<Entity> | undefined;
   if (query.isPending) return <Spinner aria-label="Loading entities" />;
-  if (query.isError) return (
+  if (query.isError && !view) return (
     <Alert isInline variant="warning" title={query.error.message}>
       <Button variant="secondary" onClick={() => page ? setPage(undefined) : void query.refetch()}>Restart catalogue</Button>
     </Alert>
   );
+  if (!view) return null;
   return (
     <Stack hasGutter>
       <StackItem>
-        {query.data.items?.length ? (
+        {view.items?.length ? (
           <EntitiesTable
-            entities={query.data.items} selectedId={selectedId} pinColor={PIN_COLORS}
-            onSelect={entity => select(query.data.source_facts[entity.id]?.links.detail)}
+            entities={view.items} selectedId={selectedId} pinColor={PIN_COLORS}
+            onSelect={entity => select(view.source_facts[entity.id]?.links.detail)}
           />
         ) : <p>No entities observed.</p>}
       </StackItem>
-      <StackItem><Paging active={page} next={query.data.links.next} setPage={setPage} /></StackItem>
+      <StackItem><Paging active={page} next={view.links.next} setPage={setPage} /></StackItem>
     </Stack>
   );
 }
@@ -137,11 +135,16 @@ export function SourceNativeViews({ interactionsUrl, entitiesUrl }: { interactio
   const selectedTab = search.get('native_view');
   const tab = selectedTab && ['interactions', 'graph', 'diagram', 'entities'].includes(selectedTab) ? selectedTab : initialTab;
   const [page, setPage] = useState<string>();
+  const client = useQueryClient();
+  const queryKey = ['source-native-window', interactionsUrl, page ?? interactionsUrl];
   const query = useQuery<MatchingWindow | null, ReadError>({
-    queryKey: ['source-native-window', interactionsUrl, page ?? interactionsUrl],
-    queryFn: ({ signal }) => readMatchingWindow(interactionsUrl, page ?? interactionsUrl, signal),
+    queryKey,
+    enabled: tab !== 'entities',
+    meta: { sourceLiveUrl: interactionsUrl },
+    queryFn: ({ signal }) => readMatchingWindow(interactionsUrl, page ?? interactionsUrl, signal, client.getQueryData(queryKey)),
     retry: false,
     refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
   });
   const [lastMatching, setLastMatching] = useState<MatchingWindow>();
   const match = query.data ?? lastMatching;
@@ -265,7 +268,7 @@ export function SourceNativeDetail({ url, onClose }: { url: string; onClose?: ()
   const data = base?.data;
   const baseFacts = base && Object.values(base.source_facts)[0];
   if (first.isPending) return <Spinner aria-label="Loading native detail" />;
-  if (first.isError) return (
+  if (first.isError && !base) return (
     <Alert isInline variant="warning" title={first.error.message}>
       {onClose && <Button variant="link" isInline onClick={onClose}>Close details</Button>}
     </Alert>

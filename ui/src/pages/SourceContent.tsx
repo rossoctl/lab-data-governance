@@ -190,7 +190,7 @@ function SelectedContent({ selection, select, clear, restart }: {
   restart: () => void;
 }) {
   const item = useSourceRead<Item>(selection.kind === 'item' ? selection.url : undefined);
-  const value = useSourceRead<FullValue>(selection.kind === 'value' ? selection.url : undefined);
+  const value = useSourceRead<FullValue>(selection.kind === 'value' ? selection.url : undefined, { onDemand: true });
   const query = selection.kind === 'item' ? item : value;
   const valueResult = selection.kind === 'value' ? value.data : undefined;
   const full = valueResult?.data;
@@ -231,7 +231,7 @@ export function SourceContent({ url, selection, select }: {
   select: (selection?: ContentSelection) => void;
 }) {
   const [pageUrl, setPageUrl] = useState<string>();
-  const query = useSourceRead<Content>(pageUrl ?? url);
+  const query = useSourceRead<Content>(pageUrl ?? url, { stayVisible: true });
   const content = query.data?.data;
 
   function restart() {
@@ -248,7 +248,7 @@ export function SourceContent({ url, selection, select }: {
       {query.isError && <StackItem>
         <SelectionProblem error={query.error} restart={restart} move={setPageUrl} />
       </StackItem>}
-      {content && !query.isError && <>
+      {content && query.error?.code !== 'content_removed' && <>
         {content.coverage.inventory === 'unknown' && <StackItem><p>Selected content inventory is unknown.</p></StackItem>}
         {content.coverage.extraction_omitted && <StackItem><p>Some content was omitted during extraction.</p></StackItem>}
         {content.coverage.trace_limited && <StackItem>

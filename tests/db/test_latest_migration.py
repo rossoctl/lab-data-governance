@@ -17,4 +17,4 @@ def test_latest_migration_head(migrated_dsn: str) -> None:
         (version,) = conn.execute(
             "SELECT version_num FROM alembic_version"
         ).fetchone()
-    assert version == "0040_capture_tools"
+    assert version == "0044_source_live"

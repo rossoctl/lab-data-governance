@@ -86,19 +86,22 @@ _ANALYSIS_STATUS = """
          WHEN NOT capture.raw_available THEN 'unavailable'
          ELSE interpretation.analysis END
 """
+_PROCESSING_COLUMNS = """
+    CASE WHEN NOT capture.raw_available THEN 'unavailable'
+         WHEN work.completed_at IS NOT NULL AND work.failure_code IS NOT NULL THEN 'failed'
+         WHEN work.completed_at IS NOT NULL THEN 'complete'
+         WHEN work.attempt_owner IS NOT NULL THEN 'running'
+         WHEN work.capture_id IS NOT NULL THEN 'queued'
+         ELSE 'ineligible' END AS processing_state,
+    last_failure.attempt_id, last_failure.failure_code
+"""
 _INTERPRETATION_COLUMNS = f"""
     context.session_key, context.thread_key, context.exchange_key,
     CASE WHEN interpretation.status = 'failed' AND work.completed_at IS NULL AND work.capture_id IS NOT NULL
          THEN NULL ELSE interpretation.status END,
     interpretation.projection, {_ANALYSIS_STATUS},
     {_SOURCE_INTERACTION_ID}, native_leg.leg_type IS NOT NULL,
-    CASE WHEN NOT capture.raw_available THEN 'unavailable'
-         WHEN work.completed_at IS NOT NULL AND work.failure_code IS NOT NULL THEN 'failed'
-         WHEN work.completed_at IS NOT NULL THEN 'complete'
-         WHEN work.attempt_owner IS NOT NULL THEN 'running'
-         WHEN work.capture_id IS NOT NULL THEN 'queued'
-         ELSE 'ineligible' END,
-    last_failure.attempt_id, last_failure.failure_code
+    encode(interpretation.fingerprint, 'hex'), {_PROCESSING_COLUMNS}
 """
 
 
@@ -125,6 +128,7 @@ class CaptureInput:
     interpretation: dict | None = None
     native_interaction_id: str | None = None
     native_leg: bool = False
+    content_fingerprint: str | None = None
     processing: dict | None = None
 
 
@@ -342,7 +346,7 @@ def cancel(source_id: str, instance_id: str, phase_id: str, fingerprint: str) ->
 
 def _capture_record(row: tuple) -> CaptureInput:
     (*capture_columns, session, thread, exchange, status, projection, analysis,
-     interaction_id, native_leg, processing_state, attempt_id, failure_code) = row
+     interaction_id, native_leg, content_fingerprint, processing_state, attempt_id, failure_code) = row
     processing = {"state": processing_state}
     if attempt_id:
         processing["last_failure"] = {"attempt_id": attempt_id.hex, "reason": failure_code}
@@ -350,7 +354,8 @@ def _capture_record(row: tuple) -> CaptureInput:
         *capture_columns,
         location=Location(session, thread, exchange) if session else None,
         interpretation={"status": status, "projection": projection, "analysis": analysis} if status else None,
-        native_interaction_id=interaction_id, native_leg=native_leg, processing=processing,
+        native_interaction_id=interaction_id, native_leg=native_leg, content_fingerprint=content_fingerprint,
+        processing=processing,
     )
 
 
@@ -447,10 +452,13 @@ def reported_context(tx: db.Transaction, capture: CaptureInput) -> dict:
     return {"reported_identity": identity, "reported_identity_state": state}
 
 
-def exchange_inputs(tx: db.Transaction, source_id: str, exchange_key: UUID) -> list[CaptureInput]:
+def exchange_inputs(
+    tx: db.Transaction, source_id: str, exchange_key: UUID, *, include_metadata: bool = True,
+) -> list[CaptureInput]:
+    metadata = "capture.metadata" if include_metadata else "NULL"
     rows = tx.fetch_all(
         f"""
-        SELECT {_INPUT_COLUMNS}, capture.metadata, {_INTERPRETATION_COLUMNS}
+        SELECT {_INPUT_COLUMNS}, {metadata}, {_INTERPRETATION_COLUMNS}
         {_INPUT_WITH_PAIR}
         WHERE capture.source_id = %s AND context.exchange_key = %s
         ORDER BY capture.phase
