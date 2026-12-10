@@ -11,7 +11,7 @@ from .store import CaptureInput
 
 MAX_BODY_BYTES = 262_144
 SCHEMA_VERSION = 1
-PARSER_VERSION = "responses-json-1"
+PARSER_VERSION = "responses-json-2"
 MAPPING_VERSION = "content-1"
 _METADATA_FIELDS = {
     "session_id", "thread_id", "parent_thread_id", "agent_name", "turn_id",
@@ -164,6 +164,12 @@ def interpret(
     parser._source_context = {
         "generated": True, "capture_id": capture.capture_id.hex, "input_revision": capture.input_revision,
     }
+    provider = parser._view["provider"]
+    if provider["http_status"] is not None:
+        http_source = parser._source("/status_code") | {"carrier": "capture_envelope"}
+        provider["sources"]["http_status"] = http_source
+        if provider["status"] == "failed":
+            provider["sources"]["status"] = http_source
     if failure_code:
         parser._view["status"] = "failed"
         parser._diagnostic(failure_code, "Capture interpretation did not finish.", "", partial=False)
@@ -174,7 +180,7 @@ def interpret(
         parser._limited("phase_byte_limit", "Capture exceeds 262,144 decoded body bytes.", "")
     elif body is not None:
         parser.feed(body)
-        parser.finish()
+        parser.finish(transport_ended=ending == "complete")
 
     claims, reported, identity_state = _claims(metadata.get("headers", {}), parser.client_metadata, parser)
     view = parser.snapshot()

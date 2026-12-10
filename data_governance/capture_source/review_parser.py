@@ -9,6 +9,7 @@ import re
 from collections import Counter
 
 
+_JSON_WHITESPACE = re.compile(r"[ \t\r\n]*")
 _MEMBER_SEPARATOR = re.compile(r"[ \t\r\n]*:")
 _TEXT_TYPES = {
     "input_text", "output_text", "text", "refusal", "summary_text", "reasoning_text",
@@ -48,8 +49,75 @@ def _finite_float(value):
     return result
 
 
+_JSON_DECODER = json.JSONDecoder(parse_constant=_reject_constant, parse_float=_finite_float)
+
+
 def _json(value):
-    return json.loads(value, parse_constant=_reject_constant, parse_float=_finite_float)
+    return _JSON_DECODER.decode(value)
+
+
+def _complete_value(text, start, separators):
+    value, literal_end = _JSON_DECODER.raw_decode(text, start)
+    end = _JSON_WHITESPACE.match(text, literal_end).end()
+    if end < len(text):
+        if text[end] not in separators:
+            raise ValueError("Missing separator")
+    elif literal_end == end and type(value) in {int, float}:
+        # A digit at the end of the capture can still belong to a longer number.
+        raise ValueError("Unterminated number")
+    return value, end
+
+
+def _array_prefix(text, start):
+    values = []
+    while start < len(text):
+        start = _JSON_WHITESPACE.match(text, start).end()
+        try:
+            value, end = _complete_value(text, start, ",]")
+        except (ValueError, RecursionError):
+            break
+        values.append(value)
+        if text[end:end + 1] != ",":
+            break
+        start = end + 1
+    return values
+
+
+def _object_prefix(text):
+    """Read closed members and closed array entries present in a JSON prefix."""
+    start = _JSON_WHITESPACE.match(text).end()
+    payload = {}
+    pointer = ""
+    if text[start:start + 1] != "{":
+        return payload, pointer
+    start += 1
+    while start < len(text):
+        start = _JSON_WHITESPACE.match(text, start).end()
+        try:
+            key, end = _JSON_DECODER.raw_decode(text, start)
+        except (ValueError, RecursionError):
+            break
+        if not isinstance(key, str):
+            break
+        pointer = "/" + key.replace("~", "~0").replace("/", "~1")
+        separator = _MEMBER_SEPARATOR.match(text, end)
+        if separator is None:
+            break
+        start = _JSON_WHITESPACE.match(text, separator.end()).end()
+        try:
+            value, end = _complete_value(text, start, ",}")
+        except (ValueError, RecursionError):
+            if key in {"output", "instructions", "tools"} and text[start:start + 1] == "[":
+                values = _array_prefix(text, start + 1)
+                payload[key] = values
+                pointer += "/" + str(len(values))
+            break
+        payload[key] = value
+        if text[end:end + 1] != ",":
+            break
+        pointer = ""
+        start = end + 1
+    return payload, pointer
 
 
 def empty_view(phase, status_code=0):
@@ -61,13 +129,14 @@ def empty_view(phase, status_code=0):
             "status": "failed" if phase == "response" and status_code >= 400 else "unknown",
             "response_id": None, "error": None, "incomplete_reason": None,
             "http_status": (status_code or None) if phase == "response" else None,
+            "sources": {},
         },
         "context": [], "items": [], "tools": [], "diagnostics": [],
     }
 
 
 class ReviewParser:
-    """Feed captured bytes, finish transport capture, and read independent views."""
+    """Interpret captured bytes once the capture ends, with or without transport EOF."""
 
     def __init__(self, phase, content_type="", status_code=0, limits=None):
         if phase not in {"request", "response"}:
@@ -102,11 +171,17 @@ class ReviewParser:
             raise ValueError("Cannot feed a finished parser")
         self._buffer.extend(chunk)
 
-    def finish(self):
+    def finish(self, *, transport_ended=True):
         if self._finished:
             return
         self._finished = True
         self._view["source"]["examined_bytes"] = len(self._buffer)
+        if not transport_ended:
+            self._view["status"] = "partial"
+            self._diagnostic(
+                "capture_ended_without_eof", "Capture ended before response transport EOF.", "",
+                severity="informational", partial=False,
+            )
         media_type = self.content_type.split(";", 1)[0].strip().lower()
         if media_type and media_type != "application/json" and not media_type.endswith("+json"):
             self._buffer.clear()
@@ -116,13 +191,19 @@ class ReviewParser:
             return
         try:
             text = self._buffer.decode("utf-8-sig")
-        except UnicodeDecodeError:
-            self._view["status"] = "failed"
-            self._diagnostic("invalid_utf8", "Captured JSON is not valid UTF-8.", "")
-            return
+        except UnicodeDecodeError as error:
+            if transport_ended:
+                self._view["status"] = "failed"
+                self._diagnostic("invalid_utf8", "Captured JSON is not valid UTF-8.", "")
+                return
+            text = self._buffer[:error.start].decode("utf-8-sig")
+            self._inventory_unknown = True
+            self._diagnostic(
+                "incomplete_utf8_prefix", "Only the leading UTF-8 bytes could be decoded before capture ended.", "",
+            )
         finally:
             self._buffer.clear()
-        if not text.strip():
+        if transport_ended and not text.strip():
             self._view["status"] = "unavailable"
             self._diagnostic("empty_payload", "No payload content was captured.", "", partial=False)
             return
@@ -134,9 +215,15 @@ class ReviewParser:
         try:
             payload = _json(text)
         except (ValueError, RecursionError):
-            self._view["status"] = "failed"
-            self._diagnostic("malformed_json", "Captured payload is not valid supported JSON.", "")
-            return
+            if transport_ended:
+                self._view["status"] = "failed"
+                self._diagnostic("malformed_json", "Captured payload is not valid supported JSON.", "")
+                return
+            payload, pointer = _object_prefix(text)
+            self._inventory_unknown = True
+            self._diagnostic(
+                "incomplete_json", "The retained prefix does not contain a complete JSON response.", pointer,
+            )
         if isinstance(payload, dict):
             self.client_metadata = payload.get("client_metadata")
         request_keys = {"input", "instructions", "tools", "previous_response_id", "conversation"}
@@ -145,21 +232,20 @@ class ReviewParser:
             else "output" in payload or payload.get("object") == "response" or payload.get("error") is not None
         )
         if not responses_shape:
+            if not transport_ended and self._inventory_unknown:
+                return
             self._view["status"] = "unsupported"
             self._diagnostic("unsupported_format", "JSON is not a recognized Responses payload or error envelope.",
                              "", severity="informational", partial=False)
             return
         self._view["format"] = "responses_json"
-        self._view["status"] = "complete"
+        if self._view["status"] == "queued":
+            self._view["status"] = "complete"
         self._view["model"] = self._label(payload.get("model"), "/model") or ""
-        if (self.phase == "response" and payload.get("error") is not None
-                and "output" not in payload and payload.get("object") != "response"):
+        has_error = self.phase == "response" and payload.get("error") is not None
+        if has_error and "output" not in payload and payload.get("object") != "response":
             self._view["format"] = "error_json"
-            self._error(payload["error"], "/error", self._view["items"])
-            self._seen_item_ids.clear()
-            return
-        if self.phase == "request":
-            self._tools(payload.get("tools", []), "/tools")
+        self._tools(payload.get("tools", []), "/tools")
         instructions = self._view["items"] if self.phase == "request" else self._view["context"]
         self._instructions(payload.get("instructions"), instructions)
         if payload.get("previous_response_id") is not None:
@@ -171,13 +257,11 @@ class ReviewParser:
                 "/conversation/id" if isinstance(conversation, dict) else "/conversation", instructions,
             )
         if self.phase == "response":
-            self._provider(payload)
+            self._provider(payload, transport_ended=transport_ended and not has_error)
         self._messages(payload.get("input" if self.phase == "request" else "output", []),
                        "/input" if self.phase == "request" else "/output", self._view["items"])
-        if self.phase == "response" and payload.get("error") is not None:
+        if has_error:
             self._error(payload["error"], "/error", self._view["items"])
-        if self.phase == "response":
-            self._tools(payload.get("tools", []), "/tools")
         self._match_outputs()
         if self._matching_limited:
             for item in self._view["items"] + self._view["context"]:
@@ -282,7 +366,7 @@ class ReviewParser:
             return
         for index, value in enumerate(values):
             item_pointer = pointer + "/" + str(index)
-            if isinstance(value, dict) and value.get("type") == "additional_tools" and self.phase == "request":
+            if isinstance(value, dict) and value.get("type") == "additional_tools":
                 self._tools(value.get("tools"), item_pointer + "/tools")
             elif self._can_item(item_pointer):
                 self._append_item(value, item_pointer, target, instruction)
@@ -375,7 +459,9 @@ class ReviewParser:
             )
         if "message" in value and not isinstance(value["message"], str):
             self._diagnostic("malformed_error_message", "Provider error message is not a string.", pointer + "/message")
-        self._view["provider"].update({"status": "failed", "error": copy.deepcopy(error)})
+        provider = self._view["provider"]
+        provider.update({"status": "failed", "error": copy.deepcopy(error)})
+        provider["sources"].update({"status": self._source(pointer), "error": self._source(pointer)})
         if not self._can_item(pointer):
             return
         item = self._item("error", {}, pointer, target)
@@ -575,7 +661,7 @@ class ReviewParser:
     def _item(self, kind, value, pointer, target):
         status = self._item_status(value.get("status", "completed"), pointer + "/status")
         if self._finished and status == "in_progress":
-            self._diagnostic("incomplete_item", "Transport ended with an in-progress item.", pointer,
+            self._diagnostic("incomplete_item", "Capture ended with an in-progress item.", pointer,
                              severity="informational")
         supplied_id = self._label(value.get("id"), pointer + "/id")
         generated_id = (self._id_prefix + pointer if self._id_prefix is not None
@@ -633,30 +719,35 @@ class ReviewParser:
 
     def _provider(self, payload, pointer="", transport_ended=True):
         provider = self._view["provider"]
-        provider["response_id"] = self._label(payload.get("id"), pointer + "/id")
-        status = payload.get("status")
-        if not isinstance(status, str):
-            provider["status"] = "unknown"
-            self._diagnostic("malformed_provider_status", "Provider outcome must be a string.", pointer + "/status")
-        elif status in {"completed", "incomplete", "failed"}:
-            provider["status"] = status
-        elif status in {"in_progress", "queued"}:
-            provider["status"] = "in_progress"
-            if transport_ended:
-                self._diagnostic("missing_protocol_completion", "Transport ended without a terminal provider outcome.",
-                                 pointer + "/status", severity="informational")
-        else:
-            provider["status"] = "unknown"
-            self._diagnostic("unsupported_provider_status", "Provider outcome is not recognized.", pointer + "/status",
-                             severity="informational")
+        sources = provider["sources"]
+        if "id" in payload:
+            provider["response_id"] = self._label(payload["id"], pointer + "/id")
+            sources["response_id"] = self._source(pointer + "/id")
+        if "status" in payload:
+            status = payload["status"]
+            status_pointer = pointer + "/status"
+            if not isinstance(status, str):
+                self._diagnostic("malformed_provider_status", "Provider outcome must be a string.", status_pointer)
+            elif status in {"completed", "incomplete", "failed", "cancelled", "in_progress", "queued"}:
+                provider["status"] = "in_progress" if status == "queued" else status
+                sources["status"] = self._source(status_pointer)
+            else:
+                self._diagnostic("unsupported_provider_status", "Provider outcome is not recognized.", status_pointer,
+                                 severity="informational")
+        if transport_ended and provider["status"] in {"unknown", "in_progress"}:
+            self._diagnostic("missing_protocol_completion", "Transport ended without a terminal provider outcome.",
+                             pointer + "/status", severity="informational")
         details = payload.get("incomplete_details")
-        if isinstance(details, dict):
-            provider["incomplete_reason"] = details.get("reason")
-        elif details is not None:
+        if isinstance(details, dict) and "reason" in details:
+            reason_pointer = pointer + "/incomplete_details/reason"
+            provider["incomplete_reason"] = details["reason"]
+            sources["incomplete_reason"] = self._source(reason_pointer)
+            if details["reason"] is not None and not isinstance(details["reason"], str):
+                self._diagnostic("malformed_incomplete_reason", "Provider incomplete reason must be a string or null.",
+                                 reason_pointer)
+        elif details is not None and not isinstance(details, dict):
             self._diagnostic("malformed_incomplete_details", "Provider incomplete details must be an object or null.",
                              pointer + "/incomplete_details")
-        if self.status_code >= 400:
-            provider["status"] = "failed"
 
     def _content(self, value, pointer):
         if isinstance(value, str):
