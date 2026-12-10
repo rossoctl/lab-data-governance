@@ -220,3 +220,23 @@ def test_compose_keys_rules_and_sets_the_sentence_as_explanation():
     assert policy["rules"][1]["processing_agents"] == [{"agent_name": "bot"}]
     shipped = written.compose(None, [])
     assert shipped["rules"] == copy.deepcopy(catalog.load_rules_source())["rules"]
+
+
+def test_the_start_up_publish_waits_for_a_writer_holding_the_lock(configured_db, monkeypatch):
+    # A write holds the advisory lock from its read to its publish; publish_stored takes the same
+    # lock, so it never publishes an older policy over a write that commits meanwhile.
+    import threading
+
+    import psycopg
+
+    published: list[str] = []
+    monkeypatch.setattr(written, "_publish", lambda rego, base_url=None: published.append(rego))
+    with psycopg.connect(configured_db, autocommit=True) as writer:
+        writer.execute("SELECT pg_advisory_lock(%s)", (written._LOCK_KEY,))
+        thread = threading.Thread(target=written.publish_stored)
+        thread.start()
+        thread.join(1.0)
+        assert thread.is_alive() and not published, "published while a writer held the lock"
+        writer.execute("SELECT pg_advisory_unlock(%s)", (written._LOCK_KEY,))
+        thread.join(10.0)
+    assert not thread.is_alive() and len(published) == 1

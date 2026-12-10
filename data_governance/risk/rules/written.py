@@ -14,7 +14,11 @@ scope's rules, all or none:
    OPA keeps what it had.
 
 At start the stored rules are composed, compiled and published again
-(:func:`publish_stored`), so OPA serves them after a restart of either side.
+(:func:`publish_stored`), under the writers' lock, so OPA serves them after a
+restart of the API. OPA keeps a policy pushed through its REST API in memory
+only: after a restart of OPA alone, the stored rules are published again by the
+next write or the API's next start, and until then OPA has no written policy
+and the risk engine's decisions are deferred (an error, never an allow).
 """
 
 from __future__ import annotations
@@ -337,11 +341,17 @@ def write(body: Any, *, scope_kind: str, agent_name: str = "", base_url: str | N
 
 
 def publish_stored(*, base_url: str | None = None) -> str:
-    """Compose, compile and publish what is stored; the compiled Rego."""
+    """Compose, compile and publish what is stored; the compiled Rego.
+
+    Under the writers' advisory lock, held until OPA took the policy: a write that
+    commits between this read and its publish would otherwise be overwritten in OPA
+    by the older policy read here (the start-up publish retries for up to a minute,
+    and two API replicas start together)."""
     with db.transaction() as tx:
+        tx.execute("SELECT pg_advisory_xact_lock(%s)", (_LOCK_KEY,))
         org, agents = _load(tx)
-    rego = compile_composed(compose(org, agents))
-    _publish(rego, base_url=base_url)
+        rego = compile_composed(compose(org, agents))
+        _publish(rego, base_url=base_url)
     return rego
 
 
