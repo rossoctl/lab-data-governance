@@ -316,14 +316,14 @@ def _rule_block(rule: dict[str, Any]) -> str:
     return f"triggered_rules contains {rule_id_literal} if {{\n    {body}\n}}"
 
 
-def _classification_failure_block(rules: list[dict[str, Any]]) -> str:
+def _classification_failure_block(rules: list[dict[str, Any]], failure_rule_id: str) -> str:
     lines = ["default _handles_classification_failure(_) := false"]
     for rule in rules:
         if "classification_failure_reason" in rule:
             body = "\n    ".join(_rule_predicate_clauses(rule))
             lines.append(f"_handles_classification_failure(flow) if {{\n    {body}\n}}")
     lines.append(
-        f"_failure_rule_ids contains {_lit(CLASSIFICATION_FAILURE_RULE_ID)} if {{\n"
+        f"_failure_rule_ids contains {_lit(failure_rule_id)} if {{\n"
         "    some flow in input.flows\n"
         "    flow.classification_failure_reason\n"
         "    not _handles_classification_failure(flow)\n"
@@ -358,7 +358,7 @@ def _fallback_decision(policy: dict[str, Any], *, mode: str) -> dict[str, Any]:
     }
 
 
-def _combining_block(policy: dict[str, Any]) -> str:
+def _combining_block(policy: dict[str, Any], failure_rule_id: str) -> str:
     """The ``default policy_decision`` fallback plus the per-rule-id lookup
     tables and the ``policy_decision`` rule that combines whichever rules
     fired, per the policy's own ``rule_combining_mode``."""
@@ -380,12 +380,12 @@ def _combining_block(policy: dict[str, Any]) -> str:
     # firing rule's decision by id without re-deriving it from the rule
     # list at runtime.
     decisions = {rule["rule_id"]: rule["rule_decision"] for rule in rules}
-    decisions[CLASSIFICATION_FAILURE_RULE_ID] = failure_default
+    decisions[failure_rule_id] = failure_default
     decisions_by_id = ", ".join(f"{_lit(rule_id)}: {_lit(decision)}" for rule_id, decision in decisions.items())
     # rule_id -> its position in catalog order, for first_fires' "earliest
     # in catalog order" tie-break.
     order = {rule["rule_id"]: index for index, rule in enumerate(rules)}
-    order[CLASSIFICATION_FAILURE_RULE_ID] = -1
+    order[failure_rule_id] = -1
     order_by_id = ", ".join(f"{_lit(rule_id)}: {position}" for rule_id, position in order.items())
 
     lines = [
@@ -481,11 +481,18 @@ def compile_policy(
             schema = json.load(f)
         jsonschema.validate(instance=policy, schema=schema)
 
-    rule_blocks = "\n\n".join(_rule_block(rule) for rule in policy["rules"])
-    combining = _combining_block(policy)
+    rules = policy["rules"]
+    catalog_ids = {rule["rule_id"] for rule in rules}
+    failure_rule_id = CLASSIFICATION_FAILURE_RULE_ID
+    suffix = 0
+    while failure_rule_id in catalog_ids:
+        suffix += 1
+        failure_rule_id = f"{CLASSIFICATION_FAILURE_RULE_ID}_{suffix}"
+    rule_blocks = "\n\n".join(_rule_block(rule) for rule in rules)
+    combining = _combining_block(policy, failure_rule_id)
 
     parts = [f"package {_PACKAGE}", ""]
     parts.append(rule_blocks or "triggered_rules := set()")
     parts.append("")
-    parts.extend([_classification_failure_block(policy["rules"]), "", combining])
+    parts.extend([_classification_failure_block(rules, failure_rule_id), "", combining])
     return "\n".join(parts).rstrip() + "\n"

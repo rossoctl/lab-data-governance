@@ -195,3 +195,29 @@ def test_classification_failure_uses_explicit_rule_or_configurable_default(opa_c
         assert evaluate("inference_failed").enforcement_type == "allow"
         assert evaluate("model_load_failed").enforcement_type == expected
         assert evaluate("inference_failed", "worker_lost").enforcement_type == expected
+
+
+@pytest.mark.parametrize("mode", ["first_fires", "most_restrictive"])
+def test_classification_failure_default_preserves_existing_catalog_rule(opa_client, mode):
+    policy = copy.deepcopy(catalog.load_rules_source())
+    policy["rule_combining_mode"] = mode
+    rule = policy["rules"][0]
+    rule.pop("data_items")
+    rule.pop("data_destinations")
+    rule["rule_id"] = "classification_failure_default"
+    rule["rule_decision"]["enforcement_type"] = "allow"
+    policy["rules"] = [rule]
+    response = opa_client.put("/v1/policies/data_governance", content=compile_policy(policy))
+    assert response.status_code == 200, response.text
+    opa = OpaClient(http_client=opa_client, decision_path=OPA_DECISION_PATH, max_retries=0)
+
+    def evaluate(**flow):
+        return opa.evaluate(interaction_id="test", opa_input={"flows": {"request": flow}})
+
+    allowed = evaluate(event_type=rule["event_type"])
+    assert allowed.enforcement_type == "allow"
+    assert allowed.triggered_rules == ["classification_failure_default"]
+    denied = evaluate(event_type=rule["event_type"], classification_failure_reason="worker_lost")
+    assert denied.enforcement_type == "block"
+    assert "classification_failure_default" in denied.triggered_rules
+    assert len(denied.triggered_rules) == 2
