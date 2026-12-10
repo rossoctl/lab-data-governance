@@ -253,3 +253,83 @@ def test_reported_identity_fallback_retains_ambiguity_and_canonical_omissions(ap
         memory = context_for("memory")
         assert memory["reported_identity_state"] == {"state": "unknown", "ambiguous_fields": []}
         assert memory["reported_identity"] == {"session_id": "canonical-session", "request_kind": "memory"}
+
+
+@pytest.mark.parametrize("response_window,stall_window", [(1200, 600), (45, 30)])
+def test_response_observations_survive_late_capture_append_and_ready(
+    api_server, configured_db, monkeypatch, response_window, stall_window,
+):
+    from datetime import datetime, timedelta, timezone
+
+    from data_governance.capture_source import observations
+    from tests.api.test_cortex_capture import _append
+
+    start = datetime(2026, 12, 1, 9, tzinfo=timezone.utc)
+    current = start
+    monkeypatch.setattr(observations, "now", lambda tx: current)
+    monkeypatch.setenv("DG_CAPTURE_RESPONSE_WINDOW_SECONDS", str(response_window))
+    monkeypatch.setenv("DG_CAPTURE_RESPONSE_STALL_SECONDS", str(stall_window))
+    review = f"{_COLLECTION}/response-1"
+    request = _request(b'{"input":"clock fixture"}') | {
+        "headers": {"X-Codex-Session-Id": ["clock-session"], "X-Codex-Thread-Id": ["clock-thread"]},
+    }
+    with (
+        httpx.Client(base_url=f"http://127.0.0.1:{api_server.port}") as api,
+        _processor(configured_db) as process,
+    ):
+        assert api.post(_COLLECTION, json=request).status_code == 201
+        content = _content_link(api, process)
+        request_content = api.get(content)
+        exchange = _diagnostics(api)["request-1"]["links"]["exchange"]
+        waiting = api.get(exchange)
+        response = waiting.json()["links"]["response"]
+        assert waiting.json()["data"]["response_state"] == "waiting"
+        current = start + timedelta(seconds=response_window - 1)
+        assert api.get(exchange, headers={"If-None-Match": waiting.headers["ETag"]}).status_code == 304
+        current += timedelta(seconds=1)
+        expired = api.get(exchange, headers={"If-None-Match": waiting.headers["ETag"]})
+        assert expired.json()["data"]["response_state"] == "timed_out"
+        assert expired.json()["data"]["phases"]["response"] == {"saved": False, "native_leg": False}
+        assert expired.json()["change_token"] != waiting.json()["change_token"]
+        for suffix in ("", "/raw", "/content"):
+            missing = api.get(response + suffix)
+            assert missing.status_code == 404
+            assert missing.json()["error"]["code"] == "response_not_observed"
+        assert api.get(content, headers={"If-None-Match": request_content.headers["ETag"]}).status_code == 304
+
+        current += timedelta(seconds=1)
+        first_response_at = current
+        assert api.post(_COLLECTION, json=_response(b'{"output":')).status_code == 201
+        capturing = api.get(response)
+        assert capturing.json()["data"]["activity"] == "capturing"
+        current += timedelta(seconds=stall_window)
+        stalled = api.get(response, headers={"If-None-Match": capturing.headers["ETag"]})
+        assert stalled.json()["data"]["activity"] == "stalled"
+        assert stalled.json()["data"]["transport_eof_observed"] is False
+        assert stalled.json()["data"]["permission"] is None
+        assert "content" not in stalled.json()["links"]
+        stalled_at = current
+        assert api.get(review + "/decision").status_code == 202
+
+        current += timedelta(seconds=1)
+        assert _append(api, review, b"[]}").status_code == 200
+        resumed = api.get(response).json()
+        assert resumed["data"]["activity"] == "capturing"
+        assert "content" not in resumed["links"]
+
+        current += timedelta(seconds=stall_window + 1)
+        assert api.post(review + "/ready", json={}).status_code == 200
+        ended = api.get(exchange + "?history_limit=1").json()
+        assert ended["data"]["response_state"] == "complete"
+        latest = ended["data"]["history"]
+        assert latest["page"]["returned"] == 1
+        assert latest["page"]["has_more"] is True
+        remaining = api.get(ended["links"]["history_next"]).json()
+        assert remaining["change_token"] == ended["change_token"]
+
+        full = api.get(exchange).json()["data"]["history"]["items"]
+        assert {"kind": "timed_out", "observed_at": (start + timedelta(seconds=response_window)).isoformat()} in full
+        assert {"kind": "late_response", "observed_at": first_response_at.isoformat()} in full
+        assert {"kind": "stalled", "observed_at": stalled_at.isoformat()} in full
+        assert [item["kind"] for item in full].count("stalled") == 2
+        assert api.get(review + "/decision").json()["action"] == "allow"

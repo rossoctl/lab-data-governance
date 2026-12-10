@@ -3,7 +3,7 @@
 from alembic import op
 
 revision = "0040_capture_tools"
-down_revision = "0038_capture_native_publication"
+down_revision = "0039_capture_observations"
 branch_labels = None
 depends_on = None
 

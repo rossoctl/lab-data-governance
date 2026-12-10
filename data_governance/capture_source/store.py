@@ -11,6 +11,7 @@ from psycopg.types.json import Jsonb
 
 from data_governance import db
 
+from . import observations
 from .location import Location
 from .native_identity import lock_exchange
 from .protocol import RESPONSE_BYTES, CaptureError, CreateEnvelope
@@ -31,7 +32,8 @@ _INPUT_COLUMNS = """
     capture.capture_id, capture.source_id, capture.instance_id, capture.phase_id,
     capture.exchange_id, capture.phase, capture.body_bytes, capture.raw_available,
     capture.input_revision, capture.created_at, capture.updated_at,
-    capture.completed_at, capture.cancelled_at, capture.permission, paired.capture_id
+    capture.completed_at, capture.cancelled_at, capture.permission, paired.capture_id,
+    capture.observation_history
 """
 _INPUT_WITH_PAIR = """
     FROM capture_inputs AS capture
@@ -83,6 +85,7 @@ class CaptureInput:
     cancelled_at: datetime | None
     permission: dict | None
     paired_capture_id: UUID | None
+    observation_history: list[dict]
     metadata: dict | None = None
     location: Location | None = None
     interpretation: dict | None = None
@@ -106,21 +109,26 @@ def create(source_id: str, instance_id: str, envelope: CreateEnvelope) -> bool:
     capture_id = uuid4()
     with db.transaction() as tx:
         lock_exchange(tx, source_id, instance_id, metadata["exchange_id"])
+        accepted_at = observations.now(tx)
+        history = [] if complete else _late_response(
+            tx, source_id, instance_id, metadata["exchange_id"], accepted_at,
+        )
         row = tx.fetch_one(
             """
             INSERT INTO capture_inputs (
                 capture_id, source_id, instance_id, phase_id, exchange_id, phase,
-                metadata, envelope_fingerprint, body_bytes, completed_at, permission
+                metadata, envelope_fingerprint, body_bytes, created_at, updated_at,
+                completed_at, permission, observation_history
             )
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s,
-                    CASE WHEN %s THEN clock_timestamp() END, %s)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
             ON CONFLICT DO NOTHING
             RETURNING input_revision
             """,
             (
                 capture_id, source_id, instance_id, phase_id, metadata["exchange_id"],
                 metadata["phase"], Jsonb(metadata), envelope.fingerprint, len(envelope.body),
-                complete, Jsonb(_ALLOW) if complete else None,
+                accepted_at, accepted_at, accepted_at if complete else None,
+                Jsonb(_ALLOW) if complete else None, Jsonb(history),
             ),
         )
         if row is None:
@@ -146,6 +154,25 @@ def create(source_id: str, instance_id: str, envelope: CreateEnvelope) -> bool:
     return True
 
 
+def _late_response(
+    tx: db.Transaction, source_id: str, instance_id: str, exchange_id: str, accepted_at: datetime,
+) -> list[dict]:
+    row = tx.fetch_one(
+        """
+        SELECT created_at FROM capture_inputs
+        WHERE source_id = %s AND instance_id = %s AND exchange_id = %s AND phase = 'request'
+        """,
+        (source_id, instance_id, exchange_id),
+    )
+    if row is None:
+        return []
+    deadline = observations.missing_deadline(row[0])
+    if deadline > accepted_at:
+        return []
+    return [observations.event("timed_out", deadline), observations.event("late_response", accepted_at)]
+
+
+
 @dataclass(frozen=True)
 class _CaptureControl:
     capture_id: UUID
@@ -153,16 +180,28 @@ class _CaptureControl:
     body_bytes: int
     completed_at: datetime | None
     cancel_fingerprint: str | None
+    updated_at: datetime
+    observation_history: list[dict]
 
     @property
     def is_open_response(self) -> bool:
         return self.phase == "response" and self.completed_at is None and self.cancel_fingerprint is None
 
+    def end_stall(self, at: datetime, *, resumed: bool = False) -> Jsonb | None:
+        deadline = observations.stall_deadline(self.updated_at)
+        if not self.is_open_response or deadline > at:
+            return None
+        events = [observations.event("stalled", deadline)]
+        if resumed:
+            events.append(observations.event("resumed", at))
+        return Jsonb(observations.retain(self.observation_history, *events))
+
 
 def _lock_control(tx: db.Transaction, source_id: str, instance_id: str, phase_id: str) -> _CaptureControl:
     row = tx.fetch_one(
         """
-        SELECT capture_id, phase, body_bytes, completed_at, cancel_fingerprint
+        SELECT capture_id, phase, body_bytes, completed_at, cancel_fingerprint,
+               updated_at, observation_history
         FROM capture_inputs
         WHERE source_id = %s AND instance_id = %s AND phase_id = %s
         FOR UPDATE
@@ -182,6 +221,7 @@ def append(source_id: str, instance_id: str, phase_id: str, body: bytes) -> None
         length = capture.body_bytes + len(body)
         if length > RESPONSE_BYTES:
             raise CaptureError("capture_limit", 413)
+        accepted_at = observations.now(tx)
         # There is no producer chunk ID. Each accepted Append is an occurrence.
         tx.execute(
             """
@@ -194,10 +234,11 @@ def append(source_id: str, instance_id: str, phase_id: str, body: bytes) -> None
         tx.execute(
             """
             UPDATE capture_inputs
-            SET body_bytes = %s, input_revision = input_revision + 1, updated_at = clock_timestamp()
+            SET body_bytes = %s, input_revision = input_revision + 1, updated_at = %s,
+                observation_history = COALESCE(%s, observation_history)
             WHERE capture_id = %s
             """,
-            (length, capture.capture_id),
+            (length, accepted_at, capture.end_stall(accepted_at, resumed=True), capture.capture_id),
         )
 
 
@@ -208,15 +249,17 @@ def ready(source_id: str, instance_id: str, phase_id: str) -> None:
             return
         if not capture.is_open_response:
             raise CaptureError("invalid_capture_transition", 409)
+        accepted_at = observations.now(tx)
         row = tx.fetch_one(
             """
             UPDATE capture_inputs
-            SET completed_at = clock_timestamp(), updated_at = clock_timestamp(),
-                permission = %s, input_revision = input_revision + 1
+            SET completed_at = %s, updated_at = %s, permission = %s,
+                input_revision = input_revision + 1,
+                observation_history = COALESCE(%s, observation_history)
             WHERE capture_id = %s
             RETURNING input_revision
             """,
-            (Jsonb(_ALLOW), capture.capture_id),
+            (accepted_at, accepted_at, Jsonb(_ALLOW), capture.end_stall(accepted_at), capture.capture_id),
         )
         _queue_work(tx, capture.capture_id, row[0], "complete")
 
@@ -243,17 +286,20 @@ def cancel(source_id: str, instance_id: str, phase_id: str, fingerprint: str) ->
         if capture.cancel_fingerprint is not None:
             raise CaptureError("invalid_capture_transition", 409)
         partial = capture.is_open_response
+        accepted_at = observations.now(tx)
         # Late cancellation only records abandonment; earlier permission and EOF stand.
         row = tx.fetch_one(
             """
             UPDATE capture_inputs
-            SET cancelled_at = clock_timestamp(), updated_at = clock_timestamp(),
+            SET cancelled_at = %s, updated_at = %s,
                 cancel_fingerprint = %s, permission = COALESCE(permission, %s),
-                input_revision = input_revision + %s
+                input_revision = input_revision + %s,
+                observation_history = COALESCE(%s, observation_history)
             WHERE capture_id = %s
             RETURNING input_revision
             """,
-            (fingerprint, Jsonb(_DENY_CANCELLED), int(partial), capture.capture_id),
+            (accepted_at, accepted_at, fingerprint, Jsonb(_DENY_CANCELLED), int(partial),
+             capture.end_stall(accepted_at), capture.capture_id),
         )
         if partial:
             _queue_work(tx, capture.capture_id, row[0], "partial")
@@ -296,11 +342,11 @@ def load_input(tx: db.Transaction, source_id: str, capture_id: UUID) -> CaptureI
     return _capture_record(row)
 
 
-def diagnostic(source_id: str, capture_id: UUID) -> tuple[CaptureInput, dict]:
+def diagnostic(source_id: str, capture_id: UUID) -> tuple[CaptureInput, dict, datetime]:
     with db.transaction() as tx:
         tx.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
         capture = load_input(tx, source_id, capture_id)
-        return capture, reported_context(tx, capture)
+        return capture, reported_context(tx, capture), observations.now(tx)
 
 
 def reported_context(tx: db.Transaction, capture: CaptureInput) -> dict:
@@ -348,9 +394,15 @@ def content(source_id: str, location: Location, phase: str) -> tuple[UUID, dict,
     with db.transaction() as tx:
         tx.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
         captures = exchange_inputs(tx, source_id, location.exchange_key)
+        if not captures:
+            raise CaptureError("capture_not_found", 404)
         capture = next((record for record in captures if record.phase == phase), None)
         if capture is None:
-            raise CaptureError("capture_not_found", 404)
+            current = captures[0].location
+            assert current is not None
+            if current != location:
+                raise ContextChanged(current)
+            raise CaptureError(f"{phase}_not_observed", 404)
         current = capture.location
         assert current is not None
         if not capture.raw_available:
@@ -376,18 +428,19 @@ class ContextChanged(Exception):
         self.location = location
 
 
-def raw(source_id: str, capture_id: UUID) -> tuple[CaptureInput, bytes]:
-    with db.transaction() as tx:
-        tx.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-        capture = load_input(tx, source_id, capture_id)
-        if not capture.raw_available:
-            raise CaptureError("raw_removed", 410)
-        return capture, raw_body(tx, capture_id)
-
-
-def raw_body(tx: db.Transaction, capture_id: UUID) -> bytes:
+def raw_bytes(tx: db.Transaction, capture_id: UUID, start: int, stop: int) -> bytes:
+    if start == stop:
+        return b""
     chunks = tx.fetch_all(
-        "SELECT body FROM capture_chunks WHERE capture_id = %s ORDER BY ordinal",
-        (capture_id,),
+        """
+        SELECT substring(body FROM greatest(0, %(start)s - byte_start)::int + 1
+                         FOR (least(octet_length(body), %(stop)s - byte_start)
+                              - greatest(0, %(start)s - byte_start))::int)
+        FROM capture_chunks
+        WHERE capture_id = %(capture_id)s AND byte_start < %(stop)s
+          AND byte_start + octet_length(body) > %(start)s
+        ORDER BY ordinal
+        """,
+        {"capture_id": capture_id, "start": start, "stop": stop},
     )
     return b"".join(row[0] for row in chunks)

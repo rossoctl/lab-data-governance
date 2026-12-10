@@ -11,6 +11,7 @@ import logging
 import re
 import time
 from collections.abc import Awaitable, Callable
+from datetime import datetime
 from functools import wraps
 from urllib.parse import urlencode
 from uuid import UUID
@@ -22,7 +23,7 @@ from starlette.routing import Route
 
 from data_governance import db
 
-from . import content_view, native_detail, navigation, protocol, store
+from . import content_view, native_detail, navigation, observations, protocol, store
 from .location import Location
 from .protocol import CaptureError
 
@@ -158,17 +159,6 @@ def _read_token(payload: dict) -> str:
     return hashlib.sha256(_ReadJSON(payload).body).hexdigest()
 
 
-def _read_reply(request: Request, payload: dict) -> Response:
-    digest = _read_token(payload)
-    etag = f'"{digest}"'
-    expected = request.query_params.get("expected_change_token")
-    if expected is not None and expected != digest:
-        return _metadata_error(payload["scope"], payload["links"], "read_changed", 409, token=digest)
-    if request.headers.get("if-none-match") == etag:
-        return Response(status_code=304, headers={"ETag": etag})
-    return _ReadJSON(payload | {"change_token": digest}, headers={"ETag": etag})
-
-
 def _source_id(request: Request) -> str:
     source_id = request.path_params["source_id"]
     if source_id != protocol.SOURCE_ID:
@@ -251,6 +241,26 @@ def _paging(request: Request, scope_key: str, token: str, *, parameter: str = ""
     if state != token:
         raise CaptureError("read_changed", 409)
     return limit, offset
+
+
+def _history_reply(
+    request: Request, scope: dict, links: dict, data: dict, history: list[dict],
+) -> Response:
+    history = navigation.latest_history(history)
+    token = _token(scope, data, links, history)
+    try:
+        limit, offset = _paging(request, _token(scope, request.url.path), token, parameter="history_")
+    except CaptureError as exc:
+        return _metadata_error(scope, links, exc.code, exc.status, token=token)
+    page = history[offset:offset + limit]
+    cursor = None
+    if offset + limit < len(history):
+        cursor = _cursor(_token(scope, request.url.path), token, offset + limit)
+        links = links | {"history_next": request.url.path + "?" + urlencode({
+            "history_limit": limit, "history_cursor": cursor,
+        })}
+    data = data | {"history": {"items": page, "count": len(history), "page": _page(limit, len(page), cursor)}}
+    return _metadata_reply(request, {"data": data, "scope": scope, "links": links}, token)
 
 
 def _session_links(source: str, session: str) -> dict:
@@ -357,7 +367,9 @@ def _catalogue_endpoint(kind: str, *, detail=False):
     return endpoint
 
 
-def _diagnostic_entry(capture: store.CaptureInput, *, detail: bool, reported: dict | None = None) -> dict:
+def _diagnostic_entry(
+    capture: store.CaptureInput, observed_at: datetime, *, detail: bool, reported: dict | None = None,
+) -> dict:
     source_url = _source_link(capture.source_id)
     url = f"{source_url}/diagnostics/{capture.capture_id.hex}"
     prefix_token = f"{capture.capture_id.hex}.{capture.body_bytes}"
@@ -396,6 +408,8 @@ def _diagnostic_entry(capture: store.CaptureInput, *, detail: bool, reported: di
     }
     if capture.phase == "response":
         data["transport_eof_observed"] = capture.completed_at is not None
+        data["activity"] = navigation.response_state(capture, observed_at)
+        data["parsing_eligible"] = bool(capture.completed_at or capture.cancelled_at)
     if detail:
         data["metadata"] = capture.metadata
         data |= reported or {}
@@ -429,7 +443,7 @@ def _diagnostic_catalogue(request: Request) -> Response:
         except CaptureError as exc:
             return _metadata_error(scope, links, exc.code, exc.status, token=token)
         captures = store.list_diagnostics(tx, source_id, limit + 1, offset)
-    items = [_diagnostic_entry(capture, detail=False) for capture in captures[:limit]]
+    items = [_diagnostic_entry(capture, browse.observed_at, detail=False) for capture in captures[:limit]]
     cursor = _cursor(scope_key, token, offset + limit) if len(captures) > limit else None
     if cursor:
         links["next"] = links["self"] + "?" + urlencode({"limit": limit, "cursor": cursor})
@@ -452,45 +466,84 @@ def _diagnostic_id(request: Request) -> UUID:
 @_capture_endpoint
 async def _diagnostic(request: Request) -> Response:
     source_id, diagnostic_id = _source_id(request), _diagnostic_id(request)
-    capture, reported = await asyncio.to_thread(store.diagnostic, source_id, diagnostic_id)
-    data = _diagnostic_entry(capture, detail=True, reported=reported)
+    capture, reported, observed_at = await asyncio.to_thread(store.diagnostic, source_id, diagnostic_id)
+    data = _diagnostic_entry(capture, observed_at, detail=True, reported=reported)
     links = data.pop("links")
-    return _read_reply(request, {
-        "data": data,
-        "scope": {"source_id": source_id, "diagnostic_id": diagnostic_id.hex, "view": "diagnostics"},
-        "links": links,
-    })
+    scope = {"source_id": source_id, "diagnostic_id": diagnostic_id.hex, "view": "diagnostics"}
+    return _history_reply(request, scope, links, data, navigation.capture_history(capture, observed_at))
+
+
+def _diagnostic_raw(request: Request) -> Response:
+    scope = dict(request.path_params) | {"view": "raw"}
+    links = {"self": request.url.path}
+    try:
+        source_id, diagnostic_id = _source_id(request), _diagnostic_id(request)
+        with db.transaction() as tx:
+            tx.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            capture = store.load_input(tx, source_id, diagnostic_id)
+            links["diagnostic"] = f"{_source_link(source_id)}/diagnostics/{diagnostic_id.hex}"
+            return _raw_reply(request, tx, capture, scope, links)
+    except CaptureError:
+        return _metadata_error(scope, links, "not_found", 404)
 
 
 @_capture_endpoint
 async def _raw(request: Request) -> Response:
-    source_id, diagnostic_id = _source_id(request), _diagnostic_id(request)
-    capture, body = await asyncio.to_thread(store.raw, source_id, diagnostic_id)
-    return _raw_reply(request, capture, body)
+    return await asyncio.to_thread(_diagnostic_raw, request)
 
 
-def _raw_reply(request: Request, capture: store.CaptureInput, body: bytes) -> Response:
-    diagnostic_id = capture.capture_id
-    end = capture.body_bytes
+def _byte_range(value: str, size: int) -> tuple[int, int] | None:
+    match = re.fullmatch(r"bytes=([0-9]{0,19})-([0-9]{0,19})", value, re.IGNORECASE)
+    if not match or not size or not any(match.groups()):
+        return None
+    first, last = match.groups()
+    if not first:
+        length = int(last)
+        return (max(0, size - length), size) if length else None
+    start = int(first)
+    stop = min(size, int(last) + 1) if last else size
+    return (start, stop) if start < stop else None
+
+
+def _raw_reply(
+    request: Request, tx: db.Transaction, capture: store.CaptureInput, scope: dict, links: dict,
+) -> Response:
+    if not capture.raw_available:
+        return _metadata_error(scope, links, "content_removed", 410)
+    size = capture.body_bytes
     selected = request.query_params.get("prefix_token")
     if selected is not None:
-        match = re.fullmatch(rf"{diagnostic_id.hex}\.([0-9]{{1,8}})", selected)
-        if match is None or int(match[1]) > end:
-            raise CaptureError("read_changed", 409)
-        end = int(match[1])
-    prefix_token = f"{diagnostic_id.hex}.{end}"
+        match = re.fullmatch(rf"{capture.capture_id.hex}\.([0-9]{{1,8}})", selected)
+        if match is None or int(match[1]) > size:
+            return _metadata_error(
+                scope, links, "read_changed", 409, token=f"{capture.capture_id.hex}.{size}",
+            )
+        size = int(match[1])
     complete = capture.completed_at is not None
-    return Response(
-        body[:end], media_type="application/octet-stream",
-        headers={
-            "Content-Disposition": "attachment",
-            "X-Raw-Prefix-Token": prefix_token,
-            "X-Raw-Prefix-Bytes": str(end),
-            "X-Captured-Bytes": str(capture.body_bytes),
-            "X-Capture-Complete": str(complete).lower(),
-            "X-Raw-Prefix-Complete": str(complete and end == capture.body_bytes).lower(),
-        },
-    )
+    headers = {
+        "Accept-Ranges": "bytes",
+        "X-Raw-Prefix-Token": f"{capture.capture_id.hex}.{size}",
+        "X-Raw-Prefix-Bytes": str(size),
+        "X-Captured-Bytes": str(capture.body_bytes),
+        "X-Capture-Complete": str(complete).lower(),
+        "X-Raw-Prefix-Complete": str(complete and size == capture.body_bytes).lower(),
+    }
+    requested_range = request.headers.get("range")
+    start, stop = 0, size
+    status = 200
+    if requested_range is not None:
+        selected_range = _byte_range(requested_range, size)
+        if selected_range is None:
+            return Response(status_code=416, headers=headers | {"Content-Range": f"bytes */{size}"})
+        start, stop = selected_range
+        headers["Content-Range"] = f"bytes {start}-{stop - 1}/{size}"
+        status = 206
+    headers["Content-Disposition"] = f'attachment; filename="capture-{capture.capture_id.hex}.bin"'
+    headers["Content-Length"] = str(stop - start)
+    # The response owns its bytes before the socket sends anything. Both route
+    # snapshots release their connection even if the download stalls.
+    body = b"" if request.method == "HEAD" else store.raw_bytes(tx, capture.capture_id, start, stop)
+    return Response(body, status, media_type="application/octet-stream", headers=headers)
 
 
 def _leg_location(request: Request) -> tuple[str, Location, str | None]:
@@ -531,9 +584,11 @@ def _exchange_view(request: Request, *, raw=False) -> Response:
         assert current is not None
         links = _exchange_links(source_id, current.session_key.hex, current.thread_key.hex, current.exchange_key.hex)
         current_scope = _nested_scope(source_id, current, phase, scope["view"])
-        as_of, = tx.fetch_one("SELECT now()")
+        observed_at = observations.now(tx)
         by_phase = {record.phase: record for record in captures}
-        response_state = navigation.response_state(captures, as_of)
+        response = by_phase.get("response")
+        observed_response = response or by_phase["request"]
+        response_state = navigation.response_state(observed_response, observed_at)
         interaction_id = next((capture.native_interaction_id for capture in captures if capture.native_interaction_id), None)
         if interaction_id:
             links["interaction"] = native_detail.interaction_link(source_id, interaction_id)
@@ -549,38 +604,41 @@ def _exchange_view(request: Request, *, raw=False) -> Response:
                 "first_observed_at": min(record.created_at for record in captures).isoformat(),
                 "last_observed_at": max(record.updated_at for record in captures).isoformat(),
             }
+            if response is None:
+                data["response_due_at"] = observations.missing_deadline(observed_response.created_at).isoformat()
+            history = [item for record in captures for item in navigation.capture_history(record, observed_at)]
         else:
             links |= {"exchange": links["self"], "self": current.leg(source_id, phase)}
             capture = by_phase.get(phase)
+            if raw:
+                links |= {"phase": links["self"], "self": links["self"] + "/raw"}
+                if current != location:
+                    prefix = request.query_params.get("prefix_token")
+                    current_raw = links["self"]
+                    if prefix:
+                        current_raw += "?" + urlencode({"prefix_token": prefix})
+                    return _metadata_error(scope, links | {"current": current_raw}, "context_changed", 409)
+                if capture is not None:
+                    return _raw_reply(request, tx, capture, current_scope, links)
             if capture is None:
                 if current != location:
                     return _metadata_error(scope, links | {"current": links["self"]}, "context_changed", 409)
-                return _metadata_error(scope, links, f"{phase}_not_observed", 404, token=_token(response_state))
-            reported = {} if raw else store.reported_context(tx, capture)
-            data = _diagnostic_entry(capture, detail=True, reported=reported)
+                token = _token(current_scope, response_state, observed_response.capture_id.hex)
+                return _metadata_error(scope, links, f"{phase}_not_observed", 404, token=token)
+            data = _diagnostic_entry(capture, observed_at, detail=True, reported=store.reported_context(tx, capture))
             diagnostic_links = data.pop("links")
             links["diagnostic"] = diagnostic_links["self"]
             if "content" in diagnostic_links:
                 links["content"] = diagnostic_links["content"]
             if capture.raw_available:
                 links["raw"] = f"{links['self']}/raw?prefix_token={capture.capture_id.hex}.{capture.body_bytes}"
+                links["raw_diagnostic"] = diagnostic_links["raw"]
             data |= {"saved": True, "capture_mode": "capture_only"}
-            if phase == "response":
-                data["activity"] = response_state
-            if raw:
-                if current != location:
-                    prefix = request.query_params.get("prefix_token")
-                    current_raw = links["self"] + "/raw"
-                    if prefix:
-                        current_raw += "?" + urlencode({"prefix_token": prefix})
-                    return _metadata_error(scope, links | {"current": current_raw}, "context_changed", 409)
-                if not capture.raw_available:
-                    return _metadata_error(scope, links, "content_removed", 410)
-                return _raw_reply(request, capture, store.raw_body(tx, capture.capture_id))
-    token = _token(current_scope, data, links)
+            history = navigation.capture_history(capture, observed_at)
     if current != location:
+        token = _token(current_scope, data, links, navigation.latest_history(history))
         return _metadata_error(scope, links | {"current": links["self"]}, "context_changed", 409, token=token)
-    return _metadata_reply(request, {"data": data, "scope": current_scope, "links": links}, token)
+    return _history_reply(request, current_scope, links, data, history)
 
 
 @_capture_endpoint
@@ -689,8 +747,8 @@ def _content_read(request: Request, view_kind: str) -> Response:
             current_target += "?" + request.url.query
         return _metadata_error(scope, links | {"current": current_target}, "context_changed", 409)
     except CaptureError as exc:
-        code = "content_removed" if exc.code == "content_removed" else "not_found"
-        return _metadata_error(scope, links, code, exc.status)
+        known = {"content_removed", "request_not_observed", "response_not_observed"}
+        return _metadata_error(scope, links, exc.code if exc.code in known else "not_found", exc.status)
 
     leg = current.leg(source_id, phase)
     token = _read_token(content)
