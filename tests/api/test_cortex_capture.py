@@ -5,7 +5,9 @@ from __future__ import annotations
 import base64
 import json
 import time
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 
 import httpx
 import psycopg
@@ -191,25 +193,47 @@ def test_invalid_envelopes_and_unknown_controls_have_bounded_errors(api_server):
         assert api.get("/api/sources").json()["items"] == []
 
 
+@contextmanager
+def _reject_work_inserts(dsn: str) -> Iterator[None]:
+    """Fail capture work INSERTs while keeping Source reads available."""
+    with psycopg.connect(dsn, autocommit=True) as conn:
+        conn.execute("""
+            CREATE FUNCTION reject_work_insert() RETURNS trigger
+            LANGUAGE plpgsql AS $$
+            BEGIN
+                RAISE EXCEPTION 'injected capture work insert failure';
+            END;
+            $$;
+            CREATE TRIGGER reject_work_insert BEFORE INSERT ON capture_work
+            FOR EACH ROW EXECUTE FUNCTION reject_work_insert();
+        """)
+        try:
+            yield
+        finally:
+            conn.execute("""
+                DROP TRIGGER reject_work_insert ON capture_work;
+                DROP FUNCTION reject_work_insert();
+            """)
+
+
 def test_create_rolls_back_if_storage_cannot_record_work(api_server, configured_db, caplog):
     payload = _request() | {"headers": {"Authorization": ["secret-fixture"]}}
-    with (
-        psycopg.connect(configured_db, autocommit=True) as conn,
-        httpx.Client(base_url=f"http://127.0.0.1:{api_server.port}") as api,
-    ):
-        conn.execute("ALTER TABLE capture_work RENAME TO temporarily_unavailable")
-        try:
+    with httpx.Client(base_url=f"http://127.0.0.1:{api_server.port}") as api:
+        with _reject_work_inserts(configured_db):
             unavailable = api.post(_COLLECTION, json=payload)
             assert unavailable.status_code == 503
             assert unavailable.json() == {"error": "capture_storage_unavailable"}
             assert "secret-fixture" not in caplog.text
             assert api.get(f"{_COLLECTION}/request-1/decision").status_code == 404
-            assert api.get("/api/sources").json()["items"] == []
-        finally:
-            conn.execute("ALTER TABLE temporarily_unavailable RENAME TO capture_work")
+            sources = api.get("/api/sources")
+            assert sources.status_code == 200
+            assert sources.json()["items"] == []
 
         assert api.post(_COLLECTION, json=payload).status_code == 201
         assert api.get(f"{_COLLECTION}/request-1/decision").json() == _ALLOW
+        raw = api.get(_diagnostics(api)["request-1"]["links"]["raw"])
+        assert raw.status_code == 200
+        assert raw.content == b"{malformed\xff"
 
 
 def _response(body: bytes, **fields: object) -> dict:
@@ -221,9 +245,11 @@ def _append(api: httpx.Client, review: str, body: bytes) -> httpx.Response:
 
 
 def _diagnostics(api: httpx.Client) -> dict[str, dict]:
+    diagnostics = api.get(f"{_SOURCE}/diagnostics")
+    assert diagnostics.status_code == 200
     return {
         item["reported_phase_id"]: item
-        for item in api.get(f"{_SOURCE}/diagnostics").json()["items"]
+        for item in diagnostics.json()["items"]
     }
 
 
@@ -399,25 +425,28 @@ def test_concurrent_appends_respect_the_accumulated_response_limit(api_server):
 @pytest.mark.parametrize("operation", ["ready", "cancel"])
 def test_response_ending_rolls_back_when_work_cannot_be_recorded(api_server, configured_db, operation):
     review = f"{_COLLECTION}/response-1"
-    with (
-        psycopg.connect(configured_db, autocommit=True) as conn,
-        httpx.Client(base_url=f"http://127.0.0.1:{api_server.port}") as api,
-    ):
+    with httpx.Client(base_url=f"http://127.0.0.1:{api_server.port}") as api:
         assert api.post(_COLLECTION, json=_response(b"initial")).status_code == 201
         original = _diagnostics(api)["response-1"]
-        conn.execute("ALTER TABLE capture_work RENAME TO temporarily_unavailable")
-        try:
+        with _reject_work_inserts(configured_db):
             unavailable = api.post(f"{review}/{operation}", json={})
             assert unavailable.status_code == 503
             assert unavailable.json() == {"error": "capture_storage_unavailable"}
-            assert api.get(f"{review}/decision").status_code == 202
+            waiting = api.get(f"{review}/decision")
+            assert waiting.status_code == 202
+            assert waiting.json() == {"state": "capturing"}
             assert _diagnostics(api)["response-1"] == original
+            raw = api.get(original["links"]["raw"])
+            assert raw.status_code == 200
+            assert raw.content == b"initial"
             assert _append(api, review, b" same stream").status_code == 200
-        finally:
-            conn.execute("ALTER TABLE temporarily_unavailable RENAME TO capture_work")
 
         assert api.post(f"{review}/{operation}", json={}).status_code == 200
         assert api.get(f"{review}/decision").status_code == 200
+        current = _diagnostics(api)["response-1"]
+        raw = api.get(current["links"]["raw"])
+        assert raw.status_code == 200
+        assert raw.content == b"initial same stream"
 
 
 def test_response_controls_validate_envelopes_and_reject_request_reopens(api_server):
