@@ -18,6 +18,7 @@ export function InteractionsTable({
   interactions,
   entById,
   depthById,
+  evidenceCountById,
   selectedId,
   pinColor,
   onSelect,
@@ -27,6 +28,7 @@ export function InteractionsTable({
   interactions: readonly Interaction[];
   entById: Map<string, Entity>;
   depthById: Map<string, number>;
+  evidenceCountById?: ReadonlyMap<string, number>;
   /** The selected interaction's id, or null when the selection is elsewhere. */
   selectedId: string | null;
   pinColor: Map<string, string>;
@@ -36,6 +38,7 @@ export function InteractionsTable({
   /** A right-click on a row, with its interaction and leg: opens the track picker (see `InteractionDiagramProps.onContextMenuInteraction`). */
   onContextMenuInteraction?: (interactionId: string, legType: 'request' | 'response', at: { x: number; y: number }) => void;
 }) {
+  const evidenceLabel = evidenceCountById ? 'Source evidence' : 'Spans';
   return (
     <Table aria-label="Interactions" variant="compact">
       <Thead>
@@ -45,7 +48,7 @@ export function InteractionsTable({
           <Th>Caller</Th>
           <Th>Callee</Th>
           <Th>Status</Th>
-          <Th>Spans</Th>
+          <Th>{evidenceLabel}</Th>
         </Tr>
       </Thead>
       <Tbody>
@@ -90,8 +93,8 @@ export function InteractionsTable({
               <Td dataLabel="Status">
                 <StatusText error={ix.any_error} />
               </Td>
-              <Td dataLabel="Spans" style={{ color: 'var(--dg-color-muted)' }}>
-                {ix.span_count} ({ix.anchor_count} anchor)
+              <Td dataLabel={evidenceLabel} style={{ color: 'var(--dg-color-muted)' }}>
+                {evidenceCountById ? evidenceCountById.get(ix.id) : `${ix.span_count} (${ix.anchor_count} anchor)`}
               </Td>
             </Tr>
           );

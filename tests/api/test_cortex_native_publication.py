@@ -35,7 +35,7 @@ def test_response_first_moves_one_native_interaction_when_request_is_paired(api_
         interaction_url = response_capture["links"]["interaction"]
         publication = api.get(interaction_url)
         assert publication.status_code == 200
-        first = publication.json()["data"]
+        first = _native_inspection(publication.json())
         assert first["caller"]["display_name"] == "Unknown agent"
         assert list(first["legs"]) == ["response"]
         response_leg = first["legs"]["response"]
@@ -45,7 +45,7 @@ def test_response_first_moves_one_native_interaction_when_request_is_paired(api_
         assert original_native["duration_seconds"] is None
         assert response_leg["evidence"]["capture_id"] == response_capture["id"]
         assert response_leg["occurred_at"] is None
-        native_payload = api.get(response_leg["links"]["payload"]).json()
+        native_payload = api.get(response_leg["links"]["native_payload"]).json()
         assert native_payload["content"]["items"][0]["content"][0]["text"] == "answer"
         assert api.get(response_leg["links"]["raw"]).content == response_body
 
@@ -55,7 +55,7 @@ def test_response_first_moves_one_native_interaction_when_request_is_paired(api_
         _content_link(api, process)
         request_capture = _diagnostics(api)["request-1"]
         assert request_capture["links"]["interaction"] == interaction_url
-        current = api.get(interaction_url).json()["data"]
+        current = _native_inspection(api.get(interaction_url).json())
         assert current["id"] == first["id"]
         assert current["caller"]["id"] != first["caller"]["id"]
         assert current["target"]["display_name"] == "actual"
@@ -76,11 +76,36 @@ def test_response_first_moves_one_native_interaction_when_request_is_paired(api_
         assert interaction_url.startswith(_SOURCE + "/interactions/")
 
 
+def _source_facts(envelope):
+    return next(iter(envelope["source_facts"].values()))
+
+
+def _native_inspection(envelope):
+    """Combine the canonical legs and their Source-only metadata for inspection."""
+    facts = _source_facts(envelope)
+    items = facts["evidence"]["items"]
+    phases = {item["origin_leg"]: item for item in items if item["evidence_kind"] == "captured"}
+    proposal = next((item for item in items if item["evidence_kind"] == "proposed"), None)
+    data = envelope["data"] or {}
+    legs = {}
+    for leg in data.get("legs", []):
+        phase = leg["leg_type"]
+        evidence = proposal or phases[phase]
+        links = evidence["links"] | facts["legs"][phase]["links"]
+        legs[phase] = leg | {"evidence": evidence, "links": links}
+    return data | facts | {
+        "phases": phases, "legs": legs, "proposal": proposal,
+        "tool_declarations": [item for item in items if item["evidence_kind"] == "declared"],
+        "tool_proposals": [item for item in items if item["evidence_kind"] == "related_proposal"],
+    }
+
+
 def _native(api, phase_id):
     capture = _diagnostics(api)[phase_id]
     response = api.get(capture["links"]["interaction"])
     assert response.status_code == 200, response.text
-    return response.json()
+    envelope = response.json()
+    return envelope | {"data": _native_inspection(envelope)}
 
 
 def test_response_model_retargets_both_legs_and_canonical_hashes_ignore_capture_scope(api_server, configured_db):
@@ -142,7 +167,7 @@ def test_same_retained_raw_reprocesses_to_new_immutable_hash_and_survives_restar
             limited = _native(api, "request-1")
         original_leg = limited["data"]["legs"]["request"]
         assert original_leg["evidence"]["interpretation"]["status"] == "limited"
-        old_payload_url = original_leg["links"]["payload"]
+        old_payload_url = original_leg["links"]["native_payload"]
         old_payload = api.get(old_payload_url).json()
         assert [item["content"][0]["text"] for item in old_payload["content"]["items"]] == ["one"]
 
@@ -165,7 +190,7 @@ def test_same_retained_raw_reprocesses_to_new_immutable_hash_and_survives_restar
         assert latest_leg["evidence"]["input_revision"] == original_leg["evidence"]["input_revision"]
         assert latest_leg["evidence"]["interpretation"]["status"] == "complete"
         assert api.get(old_payload_url).json() == old_payload
-        new_payload = api.get(latest_leg["links"]["payload"]).json()
+        new_payload = api.get(latest_leg["links"]["native_payload"]).json()
         assert [item["content"][0]["text"] for item in new_payload["content"]["items"]] == ["one", "two"]
         assert api.get(latest_leg["links"]["raw"]).content == body
         assert api.get(f"{_COLLECTION}/request-1/decision").json()["action"] == "allow"
@@ -175,7 +200,9 @@ def test_same_retained_raw_reprocesses_to_new_immutable_hash_and_survives_restar
             later = request | {"id": "later", "exchange_id": "later"}
             assert api.post(_COLLECTION, json=later).status_code == 201
             _content_link(api, process, "later")
-            assert _native(api, "request-1") == current
+            later_read = _native(api, "request-1")
+            assert later_read["data"] == current["data"]
+            assert later_read["change_token"] != current["change_token"]
 
 
 def _wait_for_publication_lock(process):
@@ -370,6 +397,6 @@ def test_unrepresentable_jsonb_part_keeps_neighbor_and_raw(api_server, configure
         assert stored_value == "literal \x00 byte"
 
         assert leg["evidence"]["native_json_omissions"] == 1
-        payload = api.get(leg["links"]["payload"]).json()["content"]
+        payload = api.get(leg["links"]["native_payload"]).json()["content"]
         assert [part["text"] for part in payload["items"][0]["content"]] == ["retained"]
         assert api.get(leg["links"]["raw"]).content == body

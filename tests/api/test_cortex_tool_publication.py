@@ -9,7 +9,7 @@ import httpx
 
 from tests.api.test_cortex_capture import _COLLECTION, _diagnostics, _request, _response
 from tests.api.test_cortex_content import _content_link, _processor
-from tests.api.test_cortex_native_publication import _native
+from tests.api.test_cortex_native_publication import _native, _native_inspection, _source_facts
 from tests.api.test_cortex_sse_content import _event
 
 
@@ -67,17 +67,17 @@ def test_declarations_preserve_source_tool_versions_and_requester_availability(a
         assert peer["definition_version"] != local["definition_version"]
         assert peer["source"]["capture_id"] != local["source"]["capture_id"]
 
-        tool = api.get(local["links"]["entity"]).json()["data"]
-        assert tool["kind"] == "tool"
-        assert tool["availability_count"] == 2
+        tool = api.get(local["links"]["entity"]).json()
+        assert tool["data"]["kind"] == "tool"
+        evidence = _source_facts(tool)["evidence"]
+        assert evidence["count"] == 2
         assert {
             (item["requester_id"], item["definition_version"], item["source"]["capture_id"])
-            for item in tool["availability"]
+            for item in evidence["items"]
         } == {
             (item["requester_id"], item["definition_version"], item["source"]["capture_id"])
             for item in (local, peer)
         }
-        assert tool["evidence"] == []
         assert {row["id"] for row in api.get("/api/interactions").json()["interactions"]} == {
             first["id"], second["id"],
         }
@@ -125,14 +125,14 @@ def test_response_proposals_are_distinct_native_calls_with_sourced_inputs(api_se
         else:
             raise AssertionError("The response was not published")
         initial_exchange = _native(api, "response-1")["data"]
-        initial = [api.get(entry["links"]["interaction"]).json()["data"] for entry in initial_exchange["tool_proposals"]]
+        initial = [_native_inspection(api.get(entry["links"]["interaction"]).json()) for entry in initial_exchange["tool_proposals"]]
         assert initial[0]["caller"]["display_name"] == "Unknown agent"
 
         assert api.post(_COLLECTION, json=request).status_code == 201
         _content_link(api, process)
         exchange = _native(api, "response-1")["data"]
         proposals = [
-            api.get(entry["links"]["interaction"]).json()["data"] for entry in exchange["tool_proposals"]
+            _native_inspection(api.get(entry["links"]["interaction"]).json()) for entry in exchange["tool_proposals"]
         ]
         assert len(proposals) == 5
         assert [call["id"] for call in proposals] == [call["id"] for call in initial]
@@ -143,7 +143,10 @@ def test_response_proposals_are_distinct_native_calls_with_sourced_inputs(api_se
         assert ambiguous["target"]["display_name"] == "Unknown tool"
         assert missing["target"]["id"] == unusable_namespace["target"]["id"] == ambiguous["target"]["id"]
         assert undeclared["target"]["display_name"] == "undeclared"
-        assert api.get(undeclared["target"]["links"]["self"]).json()["data"]["availability_count"] == 0
+        assert all(
+            row["evidence_kind"] != "declared"
+            for row in _source_facts(api.get(undeclared["target"]["links"]["self"]).json())["evidence"]["items"]
+        )
         assert all(call["caller"]["id"] == exchange["caller"]["id"] for call in proposals)
         assert all(call["kind"] == "tool" and call["provenance"] == "proposed" for call in proposals)
         assert exact["proposal"]["source"]["json_pointer"] == "/output/0"
@@ -158,12 +161,12 @@ def test_response_proposals_are_distinct_native_calls_with_sourced_inputs(api_se
         leg, = exact["legs"].values()
         assert leg["occurred_at"] is None and leg["error"] is None
         assert api.get(leg["links"]["item"]).json()["data"]["provider_item_id"] == "item-1"
-        assert api.get(leg["links"]["payload"]).json()["content"] == {
+        assert api.get(leg["links"]["native_payload"]).json()["content"] == {
             "format": "json", "literal": '{ "x": [1, false] }', "value": {"x": [1, False]},
         }
         assert leg["payload_hash"] == initial[0]["legs"]["request"]["payload_hash"]
         literal_leg = undeclared["legs"]["request"]
-        assert api.get(literal_leg["links"]["payload"]).json()["content"] == {
+        assert api.get(literal_leg["links"]["native_payload"]).json()["content"] == {
             "format": "literal", "literal": '{"literal":true}', "value": None,
         }
         assert unusable_namespace["legs"]["request"]["payload_hash"] is None
@@ -197,7 +200,7 @@ def test_stream_call_ids_cannot_collapse_distinct_output_occurrences(api_server,
         assert api.post(f"{_COLLECTION}/response-1/ready", json={}).status_code == 200
         _content_link(api, process, "response-1")
         exchange = _native(api, "response-1")["data"]
-        proposals = [api.get(link["links"]["interaction"]).json()["data"] for link in exchange["tool_proposals"]]
+        proposals = [_native_inspection(api.get(link["links"]["interaction"]).json()) for link in exchange["tool_proposals"]]
         assert [call["proposal"]["source"]["output_index"] for call in proposals] == [3, 6, 7]
         assert [call["proposal"]["source"]["event_index"] for call in proposals] == [1, 2, 6]
         assert [call["proposal"]["call_id"] for call in proposals] == ["same", "same", None]
@@ -206,7 +209,7 @@ def test_stream_call_ids_cannot_collapse_distinct_output_occurrences(api_server,
             assert claim["source"]["event_index"] == 0
             assert claim["source"]["json_pointer"] == "/response/created_at"
         assert {
-            api.get(call["legs"]["request"]["links"]["payload"]).json()["content"]["value"]["which"]
+            api.get(call["legs"]["request"]["links"]["native_payload"]).json()["content"]["value"]["which"]
             for call in proposals
         } == {3, 6, 7}
 
@@ -230,10 +233,10 @@ def test_proposal_retains_full_source_value_when_jsonb_cannot_hold_it(api_server
         else:
             raise AssertionError("The response was not published")
         assert diagnostic["native_leg"] is False
-        exchange = api.get(diagnostic["links"]["interaction"]).json()["data"]
+        exchange = _native_inspection(api.get(diagnostic["links"]["interaction"]).json())
         assert exchange["native_present"] is False and exchange["legs"] == {}
         proposal, = exchange["tool_proposals"]
-        call = api.get(proposal["links"]["interaction"]).json()["data"]
+        call = _native_inspection(api.get(proposal["links"]["interaction"]).json())
         assert call["proposal"]["input_availability"] == "native_json_unrepresentable"
         assert call["legs"]["request"]["payload_hash"] is None
         assert api.get(call["legs"]["request"]["links"]["raw"]).content == body
