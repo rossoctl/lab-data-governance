@@ -44,7 +44,7 @@ _INPUT_WITH_PAIR = """
         ON capture.phase = 'response' AND paired_request.capture_id = paired.capture_id
         AND paired_request.input_revision = paired.input_revision
     LEFT JOIN capture_publications AS publication
-        ON publication.source_id = capture.source_id AND publication.instance_id = capture.instance_id
+        ON publication.kind = 'llm' AND publication.source_id = capture.source_id AND publication.instance_id = capture.instance_id
         AND publication.exchange_id = capture.exchange_id
         AND publication.evidence -> 'phases' -> capture.phase ->> 'capture_id' = replace(capture.capture_id::text, '-', '')
     LEFT JOIN interactions AS native ON native.id = publication.interaction_id

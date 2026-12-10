@@ -1,4 +1,4 @@
-"""Prepare and fence native LLM publication from an exact exchange's evidence."""
+"""Prepare and fence native publication from an exact exchange's evidence."""
 
 from __future__ import annotations
 
@@ -14,10 +14,12 @@ from data_governance import db
 from data_governance.processors.interactions.procedure import _canonical_bytes, _hash_payload
 from data_governance.processors.native_publication import lock_publication
 
+from .content_view import item_id
+from .location import location_for
 from .native_identity import lock_exchange, native_id, natural_key
 
 
-MAPPING_VERSION = "llm-native-1"
+MAPPING_VERSION = "capture-native-2"
 _EXCHANGE_FILTER = "(source_id, instance_id, exchange_id) = (%s, %s, %s)"
 _LEG_CONTENT_KIND = {"request": "llm_chat_prompt", "response": "llm_completion"}
 _BINARY_REFERENCE_FIELDS = {"input_audio", "file_data", "data"}
@@ -69,6 +71,22 @@ class Projection:
     target: Participant
     evidence: dict
     payloads: dict[str, tuple[str, bytes]]
+    declarations: tuple[ToolDeclaration, ...]
+    proposals: tuple[ToolProposal, ...]
+
+
+@dataclass(frozen=True)
+class ToolDeclaration:
+    tool: Participant | None
+    evidence: dict
+
+
+@dataclass(frozen=True)
+class ToolProposal:
+    id: str
+    target: Participant
+    evidence: dict
+    payload: tuple[str, bytes] | None
 
 
 def snapshot(tx: db.Transaction, exchange: tuple[str, str, str], *, with_content: bool) -> Snapshot:
@@ -85,7 +103,7 @@ def snapshot(tx: db.Transaction, exchange: tuple[str, str, str], *, with_content
         (with_content, with_content, *exchange),
     )
     head = tx.fetch_one(
-        f"SELECT trace_id, revision FROM capture_publications WHERE {_EXCHANGE_FILTER}", exchange,
+        f"SELECT trace_id, revision FROM capture_publications WHERE kind = 'llm' AND {_EXCHANGE_FILTER}", exchange,
     )
     return Snapshot(exchange, tuple(Phase(*row) for row in rows), head)
 
@@ -126,7 +144,7 @@ def _payload_item(item: dict) -> tuple[dict | None, int]:
         return None, 0
     selected = {
         key: value for key, value in item.items()
-        if key not in _INTERPRETATION_ITEM_FIELDS and key != "content"
+        if key not in _INTERPRETATION_ITEM_FIELDS and key not in {"content", "timestamps"}
     }
     if item.get("kind") == "tool_call":
         selected["input"] = {field: item["input"][field] for field in ("format", "literal", "value")}
@@ -220,11 +238,132 @@ def _phase_evidence(phase: Phase, view: dict | None, reason: str | None, omissio
             for field in ("url", "method", "status_code", "content_type")
             if metadata.get(field)
         },
+        "supplied_timestamps": view["provider"].get("timestamps", []) if view else [],
         "provider_status": (
             {"value": view["provider"]["status"], "source": view["provider"]["sources"].get("status")}
             if view and view["provider"]["status"] != "unknown" else None
         ),
     }
+
+
+
+def _tool_identity(value: dict) -> tuple[str, str] | None:
+    name, namespace = value.get("name"), value.get("namespace")
+    if not name or not name.strip() or value.get("namespace_unusable"):
+        return None
+    return namespace or "", name
+
+
+def _tool_participant(source: str, namespace: str, name: str) -> Participant:
+    return _participant(
+        "tool", name, {"assurance": "reported", "namespace": namespace or None, "name": name},
+        "tool", source, namespace, name,
+    )
+
+
+def _item_evidence(view: dict, item: dict, leg: str | None) -> dict:
+    return {
+        "source": item["source"] | {"carrier": "body"},
+        "body_bytes": view["source"]["body_bytes"],
+        "raw_availability": view["source"]["raw_availability"],
+        "parser_version": view["parser_version"],
+        "item_path": f"{leg}/content/items/{item_id(item['id'])}" if leg else None,
+    }
+
+
+def _declarations(source: str, caller: Participant, view: dict, leg: str | None) -> tuple[ToolDeclaration, ...]:
+    declarations = []
+    for ordinal, definition in enumerate(view["tools"]):
+        identity = _tool_identity(definition)
+        kind = definition.get("type")
+        tool = _tool_participant(source, *identity) if identity and kind in {"function", "custom"} else None
+        fields = {
+            field: definition[field] for field in (
+                "type", "name", "namespace", "description", "input_schema", "custom_format", "strict",
+            ) if field in definition
+        }
+        declarations.append(ToolDeclaration(tool, {
+            **_item_evidence(view, definition, leg),
+            "ordinal": ordinal,
+            "type": kind,
+            "name": definition.get("name"),
+            "namespace": definition.get("namespace"),
+            "requester_id": caller.id,
+            "definition_version": _hash_payload(_canonical_bytes(fields)),
+            "disposition": definition["disposition"],
+        }))
+    return tuple(declarations)
+
+
+def _proposal_target(
+    source: str, instance: str, tool: dict, visible_namespaces: dict[str, set[str]],
+) -> Participant:
+    identity = _tool_identity(tool)
+    if identity is not None:
+        namespace, name = identity
+        candidates = visible_namespaces.get(name, set())
+        if namespace or "" in candidates or len(candidates) < 2:
+            return _tool_participant(source, namespace, name)
+        evidence = {"assurance": "unknown", "reason": "ambiguous_namespace", "candidate_namespaces": sorted(candidates)}
+    else:
+        evidence = {"assurance": "unknown", "reason": "unusable_name_or_namespace"}
+    return _participant("tool", "Unknown tool", evidence, "unknown", source, instance, "tool")
+
+
+def _proposals(
+    source: str, instance: str, view: dict, record: Phase,
+    declarations: tuple[ToolDeclaration, ...], leg: str | None,
+) -> tuple[ToolProposal, ...]:
+    visible_namespaces: dict[str, set[str]] = {}
+    for declaration in declarations:
+        if declaration.tool:
+            identity = declaration.tool.evidence
+            visible_namespaces.setdefault(identity["name"], set()).add(identity["namespace"] or "")
+
+    proposals = []
+    for item in view["items"]:
+        if item["kind"] != "tool_call" or item["provenance"] != "proposed":
+            continue
+        item_input = item["input"]
+        selected = {field: item_input[field] for field in ("format", "literal", "value")}
+        availability = item_input.get("availability", "supplied" if item_input["literal"] is not None else "unavailable")
+        payload = None
+        if availability == "supplied":
+            if _jsonb_text(selected):
+                canonical = _canonical_bytes(selected)
+                payload = (_hash_payload(canonical), canonical)
+            else:
+                availability = "native_json_unrepresentable"
+        proposal = _item_evidence(view, item, leg) | {
+            "capture_phase": "response",
+            "order": item["order"],
+            "call_id": item["call_id"],
+            "provider_item_id": item["provider_item_id"],
+            "reported_tool": item["tool"],
+            "input_status": item_input["status"],
+            "input_source": item_input.get("source"),
+            "input_availability": availability,
+            "timing": {
+                "observation": {
+                    "clock": "dg_capture", "observed_at": record.created_at.isoformat(),
+                    "eof_observed_at": record.completed_at.isoformat() if record.completed_at else None,
+                    "cancellation_observed_at": record.cancelled_at.isoformat() if record.cancelled_at else None,
+                },
+                "supplied": item.get("timestamps", []),
+                "response_supplied": view["provider"].get("timestamps", []),
+            },
+        }
+        # A filtered or partial interpretation can compact the synthetic output
+        # array. Prefer the captured output slot when the stream supplies it.
+        output_index = item["source"].get("output_index")
+        occurrence = f"sse:output-index:{output_index}" if output_index is not None else item["id"]
+        proposals.append(ToolProposal(
+            native_id("tool-proposal", source, record.capture_id.hex, occurrence),
+            _proposal_target(source, instance, item["tool"], visible_namespaces),
+            proposal,
+            payload,
+        ))
+    return tuple(proposals)
 
 
 def prepare(prepared: Snapshot, capture_id: UUID, result: dict) -> Projection:
@@ -293,60 +432,102 @@ def prepare(prepared: Snapshot, capture_id: UUID, result: dict) -> Projection:
         if payload is not None:
             payloads[phase] = (_hash_payload(payload), payload)
         evidence["phases"][phase] = _phase_evidence(record, view, reason, omissions)
-    return Projection(trace_id, caller, target, evidence, payloads)
+    location = location_for(*prepared.exchange, session, thread)
+    declarations = ()
+    if request_view and phases["request"].raw_available and phases["request"].work_ending:
+        declarations = _declarations(source, caller, request_view, location.leg(source, "request") if location else None)
+    proposals = ()
+    response = phases.get("response")
+    if response and views["response"] and response.raw_available and response.work_ending:
+        proposals = _proposals(
+            source, instance, views["response"], response, declarations, location.leg(source, "response") if location else None,
+        )
+    return Projection(trace_id, caller, target, evidence, payloads, declarations, proposals)
 
 
-def publish(tx: db.Transaction, prepared: Snapshot, projection: Projection) -> None:
-    interaction_id = prepared.interaction_id
+def _publish_participant(tx: db.Transaction, source: str, participant: Participant) -> None:
     tx.execute(
         """
-        INSERT INTO capture_publications (interaction_id, source_id, instance_id, exchange_id, trace_id, revision, evidence)
-        VALUES (%s, %s, %s, %s, %s, 1, %s)
+        INSERT INTO entities (id, kind, natural_key, display_name, detected_from, original_seq)
+        VALUES (%s, %s, %s, %s, %s, 0)
+        ON CONFLICT (id) DO NOTHING
+        """,
+        (participant.id, participant.kind, participant.key, participant.display_name, source),
+    )
+
+
+def _publish_declarations(
+    tx: db.Transaction, source: str, publication_id: str, projection: Projection,
+) -> None:
+    tx.execute("DELETE FROM capture_tool_declarations WHERE publication_id = %s", (publication_id,))
+    if projection.declarations:
+        _publish_participant(tx, source, projection.caller)
+    tools = {item.tool.id: item.tool for item in projection.declarations if item.tool}
+    for tool in tools.values():
+        _publish_participant(tx, source, tool)
+    tx.execute_many(
+        """
+        INSERT INTO capture_tool_declarations (publication_id, ordinal, entity_id, evidence)
+        VALUES (%s, %s, %s, %s)
+        """,
+        (
+            (publication_id, item.evidence["ordinal"], item.tool.id if item.tool else None, Jsonb(item.evidence))
+            for item in projection.declarations
+        ),
+    )
+
+
+def write_publication(
+    tx: db.Transaction, exchange: tuple[str, str, str], interaction_id: str, trace_id: str, evidence: dict,
+    *, kind: str = "llm", owner_interaction_id: str | None = None,
+) -> None:
+    tx.execute(
+        """
+        INSERT INTO capture_publications (
+            interaction_id, source_id, instance_id, exchange_id, trace_id, revision,
+            evidence, kind, owner_interaction_id
+        )
+        VALUES (%s, %s, %s, %s, %s, 1, %s, %s, %s)
         ON CONFLICT (interaction_id) DO UPDATE SET
             trace_id = EXCLUDED.trace_id, revision = capture_publications.revision + 1, evidence = EXCLUDED.evidence
         """,
-        (interaction_id, *prepared.exchange, projection.trace_id, Jsonb(projection.evidence)),
+        (interaction_id, *exchange, trace_id, Jsonb(evidence), kind, owner_interaction_id),
     )
-    tx.execute("DELETE FROM capture_entity_contributions WHERE interaction_id = %s", (interaction_id,))
-    if not projection.payloads:
-        tx.execute("DELETE FROM interaction_legs WHERE interaction_id = %s", (interaction_id,))
-        tx.execute("DELETE FROM interactions WHERE id = %s", (interaction_id,))
-        return
 
-    for role, participant in (("caller", projection.caller), ("target", projection.target)):
-        tx.execute(
-            """
-            INSERT INTO entities (id, kind, natural_key, display_name, detected_from, original_seq)
-            VALUES (%s, %s, %s, %s, %s, 0)
-            ON CONFLICT (id) DO NOTHING
-            """,
-            (participant.id, participant.kind, participant.key, participant.display_name, prepared.exchange[0]),
-        )
+
+def write_interaction(
+    tx: db.Transaction, source: str, interaction_id: str, trace_id: str,
+    caller: Participant, target: Participant, summary: str,
+) -> None:
+    for role, participant in (("caller", caller), ("target", target)):
+        _publish_participant(tx, source, participant)
         tx.execute(
             """
             INSERT INTO capture_entity_contributions (interaction_id, entity_id, role, evidence)
             VALUES (%s, %s, %s, %s)
+            ON CONFLICT (interaction_id, role) DO UPDATE SET
+                entity_id = EXCLUDED.entity_id, evidence = EXCLUDED.evidence
             """,
             (interaction_id, participant.id, role, Jsonb(participant.evidence)),
         )
     tx.execute(
         """
         INSERT INTO interactions (id, trace_id, caller_entity_id, callee_entity_id, summary)
-        VALUES (%s, %s, %s, %s, 'LLM exchange')
+        VALUES (%s, %s, %s, %s, %s)
         ON CONFLICT (id) DO UPDATE SET
             trace_id = EXCLUDED.trace_id, caller_entity_id = EXCLUDED.caller_entity_id,
-            callee_entity_id = EXCLUDED.callee_entity_id
+            callee_entity_id = EXCLUDED.callee_entity_id, summary = EXCLUDED.summary
         """,
-        (interaction_id, projection.trace_id, projection.caller.id, projection.target.id),
+        (interaction_id, trace_id, caller.id, target.id, summary),
     )
-    for phase in ("request", "response"):
-        payload = projection.payloads.get(phase)
-        if payload is None:
-            tx.execute(
-                "DELETE FROM interaction_legs WHERE interaction_id = %s AND leg_type = %s",
-                (interaction_id, phase),
-            )
-            continue
+
+
+def write_leg(
+    tx: db.Transaction, interaction_id: str, phase: str, content_kind: str,
+    payload: tuple[str, bytes] | None, *, error: bool | None = None,
+) -> None:
+    payload_hash = None
+    if payload is not None:
         payload_hash, canonical = payload
         tx.execute(
             """
@@ -355,25 +536,87 @@ def publish(tx: db.Transaction, prepared: Snapshot, projection: Projection) -> N
             """,
             (payload_hash, canonical.decode("ascii"), len(canonical)),
         )
-        phase_evidence = projection.evidence["phases"][phase]
-        provider_status = (phase_evidence["provider_status"] or {}).get("value")
-        error = True if provider_status == "failed" else False if provider_status == "completed" else None
-        tx.execute(
-            """
-            INSERT INTO interaction_legs (interaction_id, leg_type, payload_hash, content_kind, error)
-            VALUES (%s, %s, %s, %s, %s)
-            ON CONFLICT (interaction_id, leg_type) DO UPDATE SET
-                payload_hash = EXCLUDED.payload_hash, content_kind = EXCLUDED.content_kind, error = EXCLUDED.error
-            """,
-            (interaction_id, phase, payload_hash, _LEG_CONTENT_KIND[phase], error),
-        )
+    tx.execute(
+        """
+        INSERT INTO interaction_legs (interaction_id, leg_type, payload_hash, content_kind, error)
+        VALUES (%s, %s, %s, %s, %s)
+        ON CONFLICT (interaction_id, leg_type) DO UPDATE SET
+            payload_hash = EXCLUDED.payload_hash, content_kind = EXCLUDED.content_kind, error = EXCLUDED.error
+        """,
+        (interaction_id, phase, payload_hash, content_kind, error),
+    )
 
-    # Source-only changes can affect downstream analysis even if the native
-    # participants, group and payload hashes all compare equal.
+
+def refresh_analysis(tx: db.Transaction, trace_id: str, interaction_id: str) -> None:
+    # Source-only changes can affect analysis when native rows compare equal.
     tx.execute(
         """
         SELECT dg_queue_lineage_trace(%s), dg_queue_label_trace(%s),
                dg_queue_interaction_risk(%s), dg_queue_trace_risk(%s)
         """,
-        (projection.trace_id, projection.trace_id, interaction_id, projection.trace_id),
+        (trace_id, trace_id, interaction_id, trace_id),
     )
+
+
+def _delete_interaction(tx: db.Transaction, interaction_id: str) -> None:
+    tx.execute("DELETE FROM interaction_legs WHERE interaction_id = %s", (interaction_id,))
+    tx.execute("DELETE FROM interactions WHERE id = %s", (interaction_id,))
+
+
+def _publish_proposals(tx: db.Transaction, prepared: Snapshot, projection: Projection) -> None:
+    owner = prepared.interaction_id
+    retained = [proposal.id for proposal in projection.proposals]
+    retracted = tx.fetch_all(
+        """
+        DELETE FROM capture_publications
+        WHERE owner_interaction_id = %s AND kind = 'tool'
+          AND evidence ->> 'provenance' = 'proposed' AND NOT (interaction_id = ANY(%s::text[]))
+        RETURNING interaction_id
+        """,
+        (owner, retained),
+    )
+    for (interaction_id,) in retracted:
+        _delete_interaction(tx, interaction_id)
+    for proposal in projection.proposals:
+        write_publication(tx, prepared.exchange, proposal.id, projection.trace_id, {
+            "mapping_version": MAPPING_VERSION,
+            "provenance": "proposed",
+            "proposal": proposal.evidence,
+            "execution": "unknown",
+            "delivery": "unknown",
+            "tool_verdict": "unknown",
+            "duration_seconds": None,
+        }, kind="tool", owner_interaction_id=owner)
+        write_interaction(
+            tx, prepared.exchange[0], proposal.id, projection.trace_id,
+            projection.caller, proposal.target, "Tool proposal",
+        )
+        write_leg(tx, proposal.id, "request", "tool_call_arguments", proposal.payload)
+        refresh_analysis(tx, projection.trace_id, proposal.id)
+
+
+def publish(tx: db.Transaction, prepared: Snapshot, projection: Projection) -> None:
+    interaction_id = prepared.interaction_id
+    source = prepared.exchange[0]
+    write_publication(tx, prepared.exchange, interaction_id, projection.trace_id, projection.evidence)
+    _publish_declarations(tx, source, interaction_id, projection)
+    if projection.payloads:
+        write_interaction(tx, source, interaction_id, projection.trace_id, projection.caller, projection.target,
+                          "LLM exchange")
+        for phase in ("request", "response"):
+            payload = projection.payloads.get(phase)
+            if payload is None:
+                tx.execute(
+                    "DELETE FROM interaction_legs WHERE interaction_id = %s AND leg_type = %s",
+                    (interaction_id, phase),
+                )
+                continue
+            phase_evidence = projection.evidence["phases"][phase]
+            provider_status = (phase_evidence["provider_status"] or {}).get("value")
+            error = True if provider_status == "failed" else False if provider_status == "completed" else None
+            write_leg(tx, interaction_id, phase, _LEG_CONTENT_KIND[phase], payload, error=error)
+        refresh_analysis(tx, projection.trace_id, interaction_id)
+    else:
+        tx.execute("DELETE FROM capture_entity_contributions WHERE interaction_id = %s", (interaction_id,))
+        _delete_interaction(tx, interaction_id)
+    _publish_proposals(tx, prepared, projection)
