@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 from datetime import datetime, timedelta
 from uuid import UUID
@@ -134,11 +135,10 @@ class Browse:
         key = _GROUPS[kind]
         field = {"sessions": "session_id", "threads": "thread_id"}.get(kind)
         params = self.params | {"limit": limit, "offset": offset, "field": field}
-        # Only decode the representative's stored identity after grouping and paging.
-        label = "page.id" if field is None else """
-            (SELECT convert_from(content, 'UTF8')::json->'reported_identity'->>%(field)s
-             FROM capture_interpretations WHERE capture_id = page.representative)
-        """
+        # Only pre-publication rows need decoding after grouping and paging.
+        label = "page.id" if field is None else "label.reported_context->'reported_identity'->>%(field)s"
+        legacy = "NULL" if field is None else "CASE WHEN label.reported_context IS NULL THEN label.content END"
+        labels_join = "" if field is None else "LEFT JOIN capture_interpretations label ON label.capture_id = page.representative"
         rows = self.tx.fetch_all(
             f"""
             WITH inputs AS ({_INPUTS}), page AS (
@@ -147,14 +147,18 @@ class Browse:
                 FROM inputs WHERE {key} IS NOT NULL GROUP BY {key}
                 ORDER BY latest DESC, id LIMIT %(limit)s OFFSET %(offset)s
             )
-            SELECT page.*, {label} FROM page ORDER BY latest DESC, id
+            SELECT page.*, {label}, {legacy}
+            FROM page {labels_join} ORDER BY latest DESC, id
             """,
             params,
         )
         return [
-            {"id": identifier.hex if isinstance(identifier, UUID) else identifier, "reported_id": values[-1]}
-            | _summary(tuple(values[:-1]))
-            for identifier, _, _, *values in rows
+            {
+                "id": identifier.hex if isinstance(identifier, UUID) else identifier,
+                "reported_id": json.loads(legacy_content)["reported_identity"].get(field)
+                if legacy_content is not None else reported,
+            } | _summary(tuple(values))
+            for identifier, _, _, *values, reported, legacy_content in rows
         ]
 
     def exchanges(self, limit: int, offset: int) -> list[dict]:

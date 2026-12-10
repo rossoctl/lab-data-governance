@@ -308,17 +308,21 @@ def reported_context(tx: db.Transaction, capture: CaptureInput) -> dict:
         return {}
     row = tx.fetch_one(
         """
-        SELECT document->'reported_identity', document->'reported_identity_state'
-        FROM (
-            SELECT convert_from(content, 'UTF8')::json AS document
-            FROM capture_interpretations WHERE capture_id = %s AND input_revision = %s
-        ) AS current
+        SELECT reported_context, CASE WHEN reported_context IS NULL THEN content END
+        FROM capture_interpretations WHERE capture_id = %s AND input_revision = %s
         """,
         (capture.capture_id, capture.input_revision),
     )
-    if row is None or row[0] is None:
+    if row is None:
         return {}
-    identity, state = row
+    metadata, legacy_content = row
+    if metadata is not None:
+        return metadata
+    # Pre-publication interpretations have no metadata companion yet.
+    view = json.loads(legacy_content)
+    identity, state = view.get("reported_identity"), view.get("reported_identity_state")
+    if identity is None:
+        return {}
     if state is None:
         # Inputs interpreted before this metadata field was added still have
         # usable reported IDs and their original diagnostics in Content.

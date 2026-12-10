@@ -360,6 +360,9 @@ def test_unrepresentable_jsonb_part_keeps_neighbor_and_raw(api_server, configure
         leg = _native(api, "request-1")["data"]["legs"]["request"]
         diagnostic = api.get(leg["links"]["diagnostic"]).json()
         overview = api.get(diagnostic["links"]["content"]).json()
+        session = overview["scope"]["session_id"]
+        session_metadata = api.get(f"{_SOURCE}/sessions/{session}").json()["data"]
+        assert session_metadata["reported_id"] == "session"
         item, = overview["data"]["items"]
         detail = api.get(item["links"]["self"]).json()["data"]
         assert detail["id"] == item["id"]

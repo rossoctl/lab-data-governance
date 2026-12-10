@@ -11,7 +11,8 @@ depends_on = None
 def upgrade() -> None:
     op.execute("""
         ALTER TABLE capture_interpretations
-        ADD COLUMN fingerprint BYTEA GENERATED ALWAYS AS (sha256(content)) STORED
+        ADD COLUMN fingerprint BYTEA GENERATED ALWAYS AS (sha256(content)) STORED,
+        ADD COLUMN reported_context JSONB
     """)
     op.execute("""
         CREATE TABLE capture_publications (
@@ -37,8 +38,7 @@ def upgrade() -> None:
     """)
     op.execute("CREATE INDEX capture_entities_by_id ON capture_entity_contributions (entity_id, interaction_id)")
 
-    # Existing successful interpretations are durable; leave them readable
-    # while the processor replays them through the new writer.
+    # Keep successful interpretations readable while the worker replays them through the new writer.
     op.execute("""
         UPDATE capture_work SET completed_at = NULL, queued_at = clock_timestamp()
         WHERE completed_at IS NOT NULL AND failure_code IS NULL
@@ -46,6 +46,7 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    op.drop_column("capture_interpretations", "reported_context")
     op.drop_column("capture_interpretations", "fingerprint")
     op.drop_table("capture_entity_contributions")
     op.execute("""

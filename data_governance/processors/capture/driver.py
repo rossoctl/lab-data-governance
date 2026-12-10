@@ -9,6 +9,7 @@ from threading import Event
 from uuid import UUID, uuid4
 
 import psycopg
+from psycopg.types.json import Jsonb
 
 from data_governance import db
 from data_governance.capture_source import publication, store
@@ -90,6 +91,9 @@ def _store_completion(
     result: Interpreted, content: bytes, failure_code: str | None,
 ) -> bool:
     location = result.location
+    reported_context = Jsonb({
+        key: result.data[key] for key in ("reported_identity", "reported_identity_state")
+    })
     attempt = tx.fetch_one(
         """
         UPDATE capture_work
@@ -106,22 +110,23 @@ def _store_completion(
         """
         INSERT INTO capture_interpretations (
             capture_id, input_revision, ending, schema_version, parser_version, mapping_version,
-            status, projection, analysis, session_key, thread_key, exchange_key, content
+            status, projection, analysis, session_key, thread_key, exchange_key, content, reported_context
         )
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
         ON CONFLICT (capture_id) DO UPDATE SET
             input_revision = EXCLUDED.input_revision, ending = EXCLUDED.ending,
             schema_version = EXCLUDED.schema_version, parser_version = EXCLUDED.parser_version,
             mapping_version = EXCLUDED.mapping_version, status = EXCLUDED.status,
             projection = EXCLUDED.projection, analysis = EXCLUDED.analysis, session_key = EXCLUDED.session_key,
-            thread_key = EXCLUDED.thread_key, exchange_key = EXCLUDED.exchange_key, content = EXCLUDED.content
+            thread_key = EXCLUDED.thread_key, exchange_key = EXCLUDED.exchange_key, content = EXCLUDED.content,
+            reported_context = EXCLUDED.reported_context
         """,
         (
             capture.capture_id, capture.input_revision, ending, result.data["schema_version"],
             result.data["parser_version"], result.data["mapping_version"],
             result.data["status"], result.data["projection"], result.data["analysis"],
             location.session_key if location else None, location.thread_key if location else None,
-            location.exchange_key if location else None, content,
+            location.exchange_key if location else None, content, reported_context,
         ),
     )
     return True
