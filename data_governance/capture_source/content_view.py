@@ -27,6 +27,10 @@ def item_id(stored_id: str) -> str:
     return hashlib.sha256(stored_id.encode()).hexdigest()
 
 
+def value_id(section: str, stored_id: str, field: str) -> str:
+    return hashlib.sha256(_json_bytes([section, stored_id, field])).hexdigest()
+
+
 def _field_location(source: dict, field: str) -> dict:
     if not source or "event_index" in source:
         return source
@@ -141,9 +145,9 @@ class ContentView:
 
         def preview(field: str, label: str, value: object, origin: dict, kind: str | None = None,
                     *, show: bool = True) -> dict:
-            value_id = hashlib.sha256(_json_bytes([section, stored["id"], field])).hexdigest()
-            selected = Value(value_id, label, kind or ("text" if isinstance(value, str) else "json"), value, origin)
-            self.values[value_id] = selected
+            key = value_id(section, stored["id"], field)
+            selected = Value(key, label, kind or ("text" if isinstance(value, str) else "json"), value, origin)
+            self.values[key] = selected
             result = selected.preview(self.leg, self.token, show=show)
             values.append(result)
             return result
@@ -185,6 +189,9 @@ class ContentView:
             if value["display_shortened"]:
                 output.update(literal=None, value=None)
             item["output"] = output
+        if error := stored.get("tool_error"):
+            value = preview("tool_error", "Reported tool error", error["value"], error["source"])
+            item["tool_error"] = error | {"value": value["preview"]}
         if "input" in stored:
             tool_input = dict(stored["input"])
             field = "input" if tool_input.get("format") == "literal" else "arguments"

@@ -169,7 +169,8 @@ def test_response_proposals_are_distinct_native_calls_with_sourced_inputs(api_se
         assert unusable_namespace["legs"]["request"]["payload_hash"] is None
         assert unusable_namespace["proposal"]["input_availability"] == "unavailable"
         rows = api.get("/api/interactions").json()["interactions"]
-        assert {row["id"] for row in rows} == {exchange["id"], *(call["id"] for call in proposals)}
+        reported, = [row for row in rows if row["summary"] == "Tool report"]
+        assert {row["id"] for row in rows} == {exchange["id"], reported["id"], *(call["id"] for call in proposals)}
 
 
 
