@@ -67,7 +67,7 @@ def verify(api, expected, case, retained, diagnostics, timeout):
         interaction = response["links"].get("interaction")
         if interaction:
             envelope = api.get(interaction).raise_for_status().json()
-            links = envelope["links"] | envelope["data"].get("links", {})
+            links = envelope["links"] | (envelope["data"] or {}).get("links", {})
             analyses = {
                 kind: api.get(links[kind]).raise_for_status().json()["data"]
                 for kind in ("classification", "lineage", "labels", "risk")

@@ -61,3 +61,10 @@ controlled detector and policy response. It classifies and derives the initial
 request, adds a response with a corrected effective model, verifies superseded
 risk and lineage during replay, and checks that the first risk result survives
 unchanged in history after the new result becomes current.
+
+The canonical Source DTO integration was also checked locally in Chromium
+against a migrated PostgreSQL database using the capture worker and native
+processors with the controlled detector and policy response. The browser
+followed both original phase links and a diagnostic from the native detail,
+showed DG Block alongside the two allowed capture phases, and opened the
+caller's scoped data-lineage view.

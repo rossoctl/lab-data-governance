@@ -1,17 +1,7 @@
 import { Link } from 'react-router-dom';
-import { Alert, Label, Spinner, Stack, StackItem, Title } from '@patternfly/react-core';
-import { useSourceRead, type Links } from '../lib/sourceRead';
+import { Alert, Label, Spinner, StackItem, Title } from '@patternfly/react-core';
+import { sourceUiPath, useSourceRead, type Links } from '../lib/sourceRead';
 
-type Participant = { display_name: string; links: Links };
-type NativeDetail = {
-  summary?: string;
-  display_name?: string;
-  caller?: Participant;
-  target?: Participant;
-  legs?: Record<string, { links: Links }>;
-  evidence?: { interaction_id: string; role: string; links: Links }[];
-  links?: Links;
-};
 type ClassificationLeg = {
   status: string;
   payload_hash?: string;
@@ -51,6 +41,7 @@ function AnalysisPanel({ url, title }: { url: string; title: string }) {
   if (!data) return null;
   return <section aria-label={title}>
     <Title headingLevel="h3" size="lg">{title}</Title>
+    {links.entity && <Link to={sourceUiPath(links.entity)}>Entity</Link>}
     {data.status && <Label>{state(data.status)}</Label>}
     {data.result?.enforcement_type && <p>DG policy {state(data.result.enforcement_type)}</p>}
     {!!data.result?.triggered_rule_ids?.length && <p>{data.result.triggered_rule_ids.join(', ')}</p>}
@@ -69,38 +60,6 @@ function AnalysisPanel({ url, title }: { url: string; title: string }) {
     {links.history && <RiskHistory url={links.history} />}
   </section>;
 }
-
-export function NativeSourceDetail({ url, kind }: { url: string; kind: 'interaction' | 'entity' }) {
-  const query = useSourceRead<NativeDetail>(url);
-  if (query.isPending) return <Spinner aria-label={`Loading native ${kind}`} />;
-  if (query.isError) return <Alert isInline variant="danger" title={query.error.message} />;
-  const { data, links } = query.data;
-  if (!data) return null;
-  const sourcePath = (link: string) => link.replace(/^\/api\//, '/');
-  return <Stack hasGutter>
-    <StackItem><Title headingLevel="h2">{data.summary ?? data.display_name}</Title></StackItem>
-    <StackItem><Link to={sourcePath(links.source)}>Source</Link></StackItem>
-    {data.caller && data.target && <StackItem>
-      <Link to={sourcePath(data.caller.links.self)}>{data.caller.display_name}</Link>
-      {' → '}
-      <Link to={sourcePath(data.target.links.self)}>{data.target.display_name}</Link>
-    </StackItem>}
-    {data.legs && <StackItem><ul>{Object.entries(data.legs).map(([phase, leg]) =>
-      <li key={phase}>{state(phase)}{' '}
-        <Link to={sourcePath(leg.links.diagnostic)}>Capture evidence</Link>{' '}
-        {leg.links.raw && <a href={leg.links.raw} download>Download Raw</a>}
-      </li>
-    )}</ul></StackItem>}
-    {data.evidence && <StackItem><ul>{data.evidence.map(item =>
-      <li key={`${item.interaction_id}-${item.role}`}>
-        <Link to={sourcePath(item.links.interaction)}>Interaction {item.interaction_id}</Link> ({item.role})
-        {item.links.lineage && <Link to={sourcePath(item.links.lineage)}> Entity data lineage</Link>}
-      </li>
-    )}</ul></StackItem>}
-    <NativeAnalysisPanels links={links} />
-  </Stack>;
-}
-
 
 export function NativeAnalysisPanels({ links }: { links: Links }) {
   const kinds = { classification: 'Classification and readiness', lineage: 'Data lineage', labels: 'Label lineage', risk: 'Risk and policy' };

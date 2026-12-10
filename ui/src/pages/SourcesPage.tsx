@@ -20,9 +20,10 @@ import {
 import { Table, Tbody, Td, Th, Thead, Tr } from '@patternfly/react-table';
 
 import { SourceContent, type ContentSelection } from './SourceContent';
-import { NativeEntityLineage, NativeSourceDetail } from './NativeSourceDetail';
+import { NativeEntityLineage } from './SourceAnalysis';
 import { SourceRaw } from './SourceRaw';
-import { useSourceRead as useRead, type Links, type Page, type ReadError } from '../lib/sourceRead';
+import { SourceNativeDetail, SourceNativeViews } from './SourceNative';
+import { useSourceRead as useRead, sourceUiPath as uiPath, type Links, type Page, type ReadError } from '../lib/sourceRead';
 
 type Phase = 'request' | 'response';
 type HarnessClaim = { name: string; version?: string; literal: string; source: { name: string } };
@@ -57,15 +58,6 @@ type Metadata = {
   };
   links?: Links;
 };
-function uiPath(link: string, search = ''): string {
-  const path = link.replace(/^\/api\//, '/');
-  const leg = /\/(request|response)(?:\/content)?$/.exec(path);
-  if (!leg) return path + search;
-  const query = new URLSearchParams(search);
-  query.set('phase', leg[1]);
-  return `${path.slice(0, leg.index)}?${query.toString()}`;
-}
-
 function showState(state: string): string {
   return state.replace(/_/g, ' ').replace(/^./, character => character.toUpperCase());
 }
@@ -254,6 +246,12 @@ function Exchange({ url }: { url: string }) {
   if (query.isError) return <Problem error={query.error} search={search} />;
   const { data, links } = query.data;
   if (!data) return null;
+  const linkedValue = parameters.get('source_value');
+  const linkedItem = linkedValue?.startsWith(links[phase] + '/content/items/');
+  const linkedFullValue = linkedValue?.startsWith(links[phase] + '/values/');
+  const linkedSelection: ContentSelection | undefined = linkedValue && (linkedItem || linkedFullValue)
+    ? { url: linkedValue, kind: linkedItem ? 'item' : 'value', title: linkedItem ? 'Captured item' : 'Full value' }
+    : undefined;
   return (
     <Stack hasGutter>
       <StackItem><Title headingLevel="h2">Exchange {data.reported_id}</Title></StackItem>
@@ -272,8 +270,15 @@ function Exchange({ url }: { url: string }) {
           <Tab eventKey="response" title={<TabTitleText>Response</TabTitleText>} />
         </Tabs>
         {data.phases?.[phase].saved
-          ? <PhaseView key={links[phase]} url={links[phase]} contentSelection={contentSelection[phase]}
-            selectContent={item => setContentSelection(previous => ({ ...previous, [phase]: item }))} />
+          ? <PhaseView key={links[phase]} url={links[phase]} contentSelection={contentSelection[phase] ?? linkedSelection}
+            selectContent={item => {
+              setContentSelection(previous => ({ ...previous, [phase]: item }));
+              if (!item && linkedSelection) {
+                const next = new URLSearchParams(parameters);
+                next.delete('source_value');
+                setParameters(next, { replace: true });
+              }
+            }} />
           : <p>{phase === 'response' ? `Response ${showState(data.response_state ?? 'waiting').toLowerCase()}.` : 'Request not observed.'}</p>}
       </StackItem>
     </Stack>
@@ -300,9 +305,9 @@ function Detail({ url, kind }: { url: string; kind: 'source' | 'session' | 'thre
           <Stack hasGutter>
             {data.harness && <StackItem><Harness key={url} firstNext={links.harness_next} initial={data.harness} /></StackItem>}
             <StackItem>
-              <Title headingLevel="h3" size="lg">Interactions and Entities</Title>
-              <Related links={links} names={[[ 'interactions', 'Interactions' ], [ 'entities', 'Entities' ]]} />
-              {!links.interactions && <p>Native records unavailable.</p>}
+              {links.interactions && links.entities && (
+                <SourceNativeViews interactionsUrl={links.interactions} entitiesUrl={links.entities} />
+              )}
             </StackItem>
           </Stack>
         )}
@@ -334,12 +339,14 @@ export function SourcesPage() {
         <StackItem><Records key={url} url={url} heading={heading} empty={`No ${last} observed.`} /></StackItem>
       </Stack>
     );
+  } else if (parts.length === 4 && ['interactions', 'entities'].includes(parts[2])) {
+    view = <SourceNativeDetail key={url} url={url} />;
+  } else if (parts.length === 3 && ['interactions', 'entities'].includes(last)) {
+    view = <Detail key={url} url={url.slice(0, url.lastIndexOf('/'))} kind="source" />;
   } else if (parts[parts.length - 2] === 'exchanges') {
     view = <Exchange key={`${parts[1]}/${last}`} url={url} />;
   } else if (parts[2] === 'entities' && parts[4] === 'analysis' && last === 'lineage') {
     view = <NativeEntityLineage url={url + search} />;
-  } else if (['interactions', 'entities'].includes(parts[2]) && parts.length === 4) {
-    view = <NativeSourceDetail key={url} url={url} kind={parts[2] === 'interactions' ? 'interaction' : 'entity'} />;
   } else {
     const section = parts[parts.length - 2];
     const kind = section === 'sessions' ? 'session' : section === 'threads' ? 'thread' : section === 'diagnostics' ? 'diagnostic' : 'source';

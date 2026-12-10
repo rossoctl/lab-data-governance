@@ -174,6 +174,7 @@ def _source_links(source_id: str) -> dict:
     url = _source_link(source_id)
     return {
         "self": url, "sessions": f"{url}/sessions", "diagnostics": f"{url}/diagnostics",
+        "interactions": f"{url}/interactions", "entities": f"{url}/entities",
     }
 
 
@@ -224,11 +225,11 @@ def _cursor(scope_key: str, token: str, offset: int) -> str:
     return base64.urlsafe_b64encode(_ReadJSON([scope_key, token, offset]).body).decode().rstrip("=")
 
 
-def _paging(request: Request, scope_key: str, token: str, *, parameter: str = "") -> tuple[int, int]:
+def _paging(request: Request, scope_key: str, token: str, *, parameter: str = "", default: int = 100, maximum: int = 500) -> tuple[int, int]:
     try:
-        limit = int(request.query_params.get(f"{parameter}limit", "100"))
+        limit = int(request.query_params.get(f"{parameter}limit", str(default)))
         cursor = request.query_params.get(f"{parameter}cursor")
-        if not 1 <= limit <= 500:
+        if not 1 <= limit <= maximum:
             raise ValueError
         if cursor is None:
             return limit, 0
@@ -316,6 +317,7 @@ def _catalogue(request: Request, kind: str, *, detail=False) -> Response:
                         "version": identities[0][1] if len(identities) == 1 else None,
                         "claims": {"items": claims, "count": count, "page": _page(limit, len(claims), next_cursor)},
                     }
+                    item["counts"] |= native_detail.Browse(tx, source).counts()
                     item["capture_mode"] = "capture_only"
                     links |= _source_links(source)
                     if next_cursor:
@@ -809,20 +811,189 @@ def _content_endpoint(view_kind: str):
         return await asyncio.to_thread(_content_read, request, view_kind)
     return content
 
-def _native_detail_endpoint(kind: str, load: Callable[[str, str], dict | None]):
+def _window(scope_key: str, token: str, offset: int, count: int) -> str:
+    return base64.urlsafe_b64encode(_ReadJSON([scope_key, token, offset, count]).body).decode().rstrip("=")
+
+
+def _window_selection(window: str, scope_key: str, token: str) -> tuple[int, int]:
+    try:
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,256}", window):
+            raise ValueError
+        parent, state, offset, count = json.loads(
+            base64.b64decode(window + "=" * (-len(window) % 4), altchars=b"-_"),
+        )
+        if (parent != scope_key or type(offset) is not int or not 0 <= offset < 2**31
+                or type(count) is not int or not 0 <= count <= 200):
+            raise ValueError
+    except (ValueError, TypeError, binascii.Error, UnicodeError):
+        raise CaptureError("invalid_page", 400) from None
+    if token != state:
+        raise CaptureError("read_changed", 409)
+    return offset, count
+
+
+def _endpoints(items: list[dict]) -> set[str]:
+    return {
+        item[role] for item in items for role in ("caller_entity_id", "callee_entity_id") if item[role]
+    }
+
+
+def _native_list(request: Request, plural: str) -> Response:
+    source = request.path_params["source_id"]
+    root = _source_link(source)
+    scope = {"source_id": source, "view": "native"}
+    path = request.url.path
+    links = {"self": path, "source": root, "current": path}
+    window_scope = _token(scope, f"{root}/interactions", "first_observed_at_desc,id")
+    is_interactions = plural == "interactions"
+    scope_key = window_scope if is_interactions else _token(scope, path, "kind,display_name,id")
+    with db.transaction() as tx:
+        tx.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        browse = native_detail.Browse(tx, source)
+        exists, state = browse.state()
+        token = _token(scope, state)
+        if not exists:
+            return _metadata_error(scope, links, "not_found", 404)
+        supplied_window = request.query_params.get("interaction_window")
+        if supplied_window is not None and not is_interactions:
+            links["current"] = f"{root}/interactions"
+        expected = request.query_params.get("expected_change_token")
+        if expected is not None and expected != token:
+            return _metadata_error(scope, links, "read_changed", 409, token=token)
+
+        def envelope(kind: str, items: list[dict], facts: dict) -> dict:
+            return {
+                "scope": scope, "change_token": token, "items": items,
+                "source_facts": {item["id"]: facts[item["id"]] for item in items},
+                "links": links if kind == plural else {"self": f"{root}/{kind}"},
+            }
+
+        def match_payload(window: str, entities: list[dict], facts: dict) -> dict:
+            return envelope("entities", entities, facts) | {
+                "interaction_window": window,
+                "links": {"catalogue": f"{root}/entities", "interactions": f"{root}/interactions"},
+            }
+
+        try:
+            if supplied_window is not None:
+                if is_interactions or any(key in request.query_params for key in ("limit", "cursor")):
+                    raise CaptureError("invalid_page", 400)
+                offset, count = _window_selection(supplied_window, window_scope, token)
+                items = browse.interactions(count, offset)
+                if len(items) != count:
+                    raise CaptureError("invalid_page", 400)
+                entities = browse.entities(None, 0, endpoints=_endpoints(items))
+                fact_map = browse.facts("entities", [entity["id"] for entity in entities])
+                return _metadata_reply(request, match_payload(supplied_window, entities, fact_map), token)
+            default, maximum = (50, 200) if is_interactions else (100, 500)
+            limit, offset = _paging(request, scope_key, token, default=default, maximum=maximum)
+        except CaptureError as exc:
+            return _metadata_error(scope, links, exc.code, exc.status, token=token)
+
+        items = browse.interactions(limit + 1, offset) if is_interactions else browse.entities(limit + 1, offset)
+        facts = browse.facts(plural, [item["id"] for item in items])
+        if is_interactions:
+            entities = browse.entities(None, 0, endpoints=_endpoints(items[:limit]))
+            entity_facts = browse.facts("entities", [entity["id"] for entity in entities])
+
+        shown = min(limit, len(items))
+        while True:
+            selected = items[:shown]
+            page_links = links.copy()
+            continuation = _cursor(scope_key, token, offset + shown) if shown < len(items) else None
+            if continuation:
+                page_links["next"] = path + "?" + urlencode({"limit": limit, "cursor": continuation})
+            payload = envelope(plural, selected, facts) | {
+                "links": page_links, "page": _page(limit, shown, continuation),
+            }
+            matching_fits = True
+            if is_interactions:
+                window = _window(window_scope, token, offset, shown)
+                payload["interaction_window"] = window
+                page_links["entities"] = f"{root}/entities?" + urlencode({
+                    "interaction_window": window, "expected_change_token": token,
+                })
+                endpoints = _endpoints(selected)
+                matched = [entity for entity in entities if entity["id"] in endpoints]
+                matching_fits = len(_ReadJSON(match_payload(window, matched, entity_facts)).body) <= _METADATA_REPLY_LIMIT
+            if matching_fits and len(_ReadJSON(payload).body) <= _METADATA_REPLY_LIMIT:
+                return _metadata_reply(request, payload, token)
+            if shown <= 1:
+                detail = {"detail": facts[selected[0]["id"]]["links"]["detail"]} if selected else {}
+                return _metadata_error(scope, links | detail, "view_too_large", 422, token=token)
+            shown //= 2
+
+
+def _native_list_endpoint(plural: str):
     @_capture_endpoint
     async def endpoint(request: Request) -> Response:
-        source_id = _source_id(request)
-        object_id = request.path_params[f"{kind}_id"]
-        scope = dict(request.path_params) | {"view": kind}
-        links = {"self": request.url.path, "source": _source_link(source_id)}
-        data = await asyncio.to_thread(load, source_id, object_id) if re.fullmatch(r"[0-9a-f]{32}", object_id) else None
-        if data is None:
-            return _metadata_error(scope, links, "not_found", 404)
-        if kind == "interaction":
-            links |= data["links"]
-        return _metadata_reply(request, {"data": data, "scope": scope, "links": links}, _token(scope, data, links))
+        return await asyncio.to_thread(_native_list, request, plural)
+    return endpoint
 
+
+def _native_detail_read(request: Request, kind: str) -> Response:
+    source = request.path_params["source_id"]
+    record_id = request.path_params[f"{kind}_id"]
+    source_scope = {"source_id": source, "view": "native"}
+    scope = source_scope | {f"{kind}_id": record_id}
+    path = request.url.path
+    links = {"self": path, "source": _source_link(source), "current": path}
+    if not re.fullmatch(r"[0-9a-f]{32}", record_id):
+        return _metadata_error(scope, links, "not_found", 404)
+    key = _token(scope, path, "origin_leg,ordinal,interaction_id,evidence_id")
+    with db.transaction() as tx:
+        tx.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        browse = native_detail.Browse(tx, source)
+        exists, state = browse.state()
+        if not exists:
+            return _metadata_error(scope, links, "not_found", 404)
+        token = _token(source_scope, state)
+        expected = request.query_params.get("expected_change_token")
+        if expected is not None and expected != token:
+            return _metadata_error(scope, links, "read_changed", 409, token=token)
+        try:
+            limit, offset = _paging(request, key, token, parameter="evidence_")
+        except CaptureError as exc:
+            return _metadata_error(scope, links, exc.code, exc.status, token=token)
+        detail = browse.detail(kind, record_id)
+        if detail is None:
+            return _metadata_error(scope, links, "not_found", 404, token=token)
+        data, facts = detail
+        count, items = browse.evidence(kind, record_id, limit, offset)
+
+    links |= facts.get("links", {})
+    shown = len(items)
+    while True:
+        next_cursor = _cursor(key, token, offset + shown) if shown and offset + shown < count else None
+        page_links = links.copy()
+        if next_cursor:
+            page_links["evidence_next"] = path + "?" + urlencode({
+                "evidence_limit": limit, "evidence_cursor": next_cursor, "expected_change_token": token,
+            })
+        embedded = {
+            "items": items[:shown], "count": count, "page": _page(limit, shown, next_cursor),
+        }
+        payload = {
+            "data": data, "scope": scope, "links": page_links,
+            "source_facts": {record_id: facts | {"source_id": source, "evidence": embedded}},
+        }
+        if len(_ReadJSON(payload | {"change_token": token}).body) <= _METADATA_REPLY_LIMIT:
+            return _metadata_reply(request, payload, token)
+        if shown <= 1:
+            retained = {
+                key: link for key, link in items[0]["links"].items()
+                if key in {"leg", "content", "item", "diagnostic", "raw"}
+            } if items else {}
+            for leg in facts.get("legs", {}).values():
+                retained |= leg["links"]
+            return _metadata_error(scope, links | retained, "view_too_large", 422, token=token)
+        shown //= 2
+
+
+def _native_detail_endpoint(kind: str):
+    @_capture_endpoint
+    async def endpoint(request: Request) -> Response:
+        return await asyncio.to_thread(_native_detail_read, request, kind)
     return endpoint
 
 
@@ -904,11 +1075,13 @@ def routes() -> list[Route]:
         Route(_PRODUCER + "/{phase_id}/cancel", _cancel, methods=["POST"]),
         Route("/api/sources", _catalogue_endpoint("sources"), methods=["GET"]),
         Route(_SOURCE, _catalogue_endpoint("sources", detail=True), methods=["GET"]),
+        Route(_SOURCE + "/interactions", _native_list_endpoint("interactions"), methods=["GET"]),
+        Route(_SOURCE + "/entities", _native_list_endpoint("entities"), methods=["GET"]),
         Route(_SOURCE + "/interactions/{interaction_id}/analysis/{analysis_kind}/history", _native_analysis, methods=["GET"]),
         Route(_SOURCE + "/interactions/{interaction_id}/analysis/{analysis_kind}", _native_analysis, methods=["GET"]),
-        Route(_SOURCE + "/interactions/{interaction_id}", _native_detail_endpoint("interaction", native_detail.interaction), methods=["GET"]),
+        Route(_SOURCE + "/interactions/{interaction_id}", _native_detail_endpoint("interaction"), methods=["GET"]),
         Route(_SOURCE + "/entities/{entity_id}/analysis/lineage", _native_entity_analysis, methods=["GET"]),
-        Route(_SOURCE + "/entities/{entity_id}", _native_detail_endpoint("entity", native_detail.entity), methods=["GET"]),
+        Route(_SOURCE + "/entities/{entity_id}", _native_detail_endpoint("entity"), methods=["GET"]),
         Route(_SESSIONS, _catalogue_endpoint("sessions"), methods=["GET"]),
         Route(_SESSION, _catalogue_endpoint("sessions", detail=True), methods=["GET"]),
         Route(_THREADS, _catalogue_endpoint("threads"), methods=["GET"]),

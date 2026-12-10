@@ -50,7 +50,7 @@ def test_classification_and_readiness_follow_the_current_native_payload(api_serv
         assert current["readiness"]["classified"] is True
         assert api.get(phase_url).json()["data"]["interpretation"]["analysis"] == "current"
         assert api.get(phase_url, params={"expected_change_token": capture["change_token"]}).status_code == 409
-        assert current["classification"] == api.get(native["legs"]["request"]["links"]["payload"]).json()["classification"]
+        assert current["classification"] == api.get(native["legs"]["request"]["links"]["native_payload"]).json()["classification"]
         assert current["classification"]["sensitivity_level"] == "PUBLIC"
         assert current["coverage"] == native["legs"]["request"]["evidence"]["interpretation"]["coverage"]
         assert api.get(analysis_url.replace("/cortex/", "/foreign/")).status_code == 404
@@ -102,8 +102,9 @@ def test_scoped_lineage_and_risk_are_superseded_until_correction_is_processed(ap
         assert graphs["lineage"]["result"]["legs"][0]["lineage"]["data_sources"]
         assert graphs["labels"]["status"] == "current"
         assert graphs["labels"]["result"]["legs"][0]["found"]["sensitivity_level"] == "PUBLIC"
-        caller = api.get(detail["caller"]["links"]["self"]).json()["data"]
-        graph_url = caller["evidence"][0]["links"]["lineage"]
+        caller = api.get(detail["caller"]["links"]["self"]).json()
+        caller_facts = caller["source_facts"][caller["data"]["id"]]
+        graph_url = caller_facts["evidence"]["items"][0]["links"]["lineage"]
         graph = api.get(graph_url).json()["data"]
         assert graph["status"] == "current"
         assert {item["interaction_id"] for item in graph["result"]["legs"]} == {detail["id"]}

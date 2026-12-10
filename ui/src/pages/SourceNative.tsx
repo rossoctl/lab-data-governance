@@ -1,0 +1,285 @@
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { Link, useLocation, useSearchParams } from 'react-router-dom';
+import { Alert, Button, Label, Spinner, Stack, StackItem, Tab, Tabs, TabTitleText, Title } from '@patternfly/react-core';
+
+import { DetailList } from '../components/DetailList';
+import { NativeAnalysisPanels } from './SourceAnalysis';
+import { InteractionDiagram } from '../components/InteractionDiagram';
+import { EntitiesTable } from '../components/flow/EntitiesTable';
+import { InteractionsTable } from '../components/flow/InteractionsTable';
+import { computeInteractionDepths } from '../lib/flow';
+import { deriveGraph } from '../lib/graph';
+import { sourceResponse, sourceUiPath, useSourceRead, type Envelope, type Links, type ReadError } from '../lib/sourceRead';
+import type { Entity, Interaction } from '../types';
+
+const EntityGraph = lazy(() => import('../components/ExecutionFlowGraph').then(module => ({ default: module.EntityGraph })));
+const PIN_COLORS = new Map<string, string>();
+
+type Evidence = {
+  id: string;
+  evidence_kind: string;
+  origin_leg: 'request' | 'response';
+  reported_phase_id?: string;
+  call_id?: string;
+  name?: string;
+  links: Links;
+};
+type Facts = {
+  id?: string;
+  links: Links;
+  legs?: Record<string, { links: Links }>;
+  caller?: { display_name: string; links: Links };
+  target?: { display_name: string; links: Links };
+  evidence?: { count: number; items: Evidence[] };
+  evidence_count?: number;
+};
+type NativeEnvelope<T> = Envelope<T> & {
+  change_token: string;
+  interaction_window?: string;
+  source_facts: Record<string, Facts>;
+};
+type MatchingWindow = {
+  interactions: NativeEnvelope<Interaction>;
+  entities: NativeEnvelope<Entity>;
+};
+
+async function nativeRead<T>(url: string, signal: AbortSignal): Promise<NativeEnvelope<T>> {
+  return (await sourceResponse(await fetch(url, { signal }))).json();
+}
+
+async function readMatchingWindow(first: string, page: string, signal: AbortSignal): Promise<MatchingWindow | null> {
+  let interactionUrl = page;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const interactions = await nativeRead<Interaction>(interactionUrl, signal);
+      const entities = await nativeRead<Entity>(interactions.links.entities, signal);
+      const required = new Set((interactions.items ?? []).flatMap(item =>
+        [item.caller_entity_id, item.callee_entity_id].filter(id => id !== null),
+      ));
+      const returned = new Set(entities.items?.map(item => item.id));
+      if (interactions.interaction_window && entities.change_token === interactions.change_token &&
+          entities.interaction_window === interactions.interaction_window &&
+          returned.size === required.size && [...required].every(id => returned.has(id))) {
+        return { interactions, entities };
+      }
+    } catch (error) {
+      const readError = error as ReadError;
+      if (readError.status !== 409 || readError.code !== 'read_changed') throw error;
+      interactionUrl = readError.links?.current ?? first;
+    }
+  }
+  return null;
+}
+
+function Paging({ active, next, setPage }: {
+  active?: string;
+  next?: string;
+  setPage: (page?: string) => void;
+}) {
+  if (!active && !next) return null;
+  return (
+    <div className="pf-v5-u-display-flex pf-v5-u-gap-sm">
+      {active && <Button variant="secondary" onClick={() => setPage(undefined)}>First page</Button>}
+      {next && <Button variant="secondary" onClick={() => setPage(next)}>Next page</Button>}
+    </div>
+  );
+}
+
+function EntityCatalogue({ url, selectedId, select }: {
+  url: string;
+  selectedId: string | null;
+  select: (link?: string) => void;
+}) {
+  const [page, setPage] = useState<string>();
+  const query = useQuery<NativeEnvelope<Entity>, ReadError>({
+    queryKey: ['source-native-entities', page ?? url],
+    queryFn: ({ signal }) => nativeRead(page ?? url, signal),
+    retry: false,
+  });
+  if (query.isPending) return <Spinner aria-label="Loading entities" />;
+  if (query.isError) return (
+    <Alert isInline variant="warning" title={query.error.message}>
+      <Button variant="secondary" onClick={() => page ? setPage(undefined) : void query.refetch()}>Restart catalogue</Button>
+    </Alert>
+  );
+  return (
+    <Stack hasGutter>
+      <StackItem>
+        {query.data.items?.length ? (
+          <EntitiesTable
+            entities={query.data.items} selectedId={selectedId} pinColor={PIN_COLORS}
+            onSelect={entity => select(query.data.source_facts[entity.id]?.links.detail)}
+          />
+        ) : <p>No entities observed.</p>}
+      </StackItem>
+      <StackItem><Paging active={page} next={query.data.links.next} setPage={setPage} /></StackItem>
+    </Stack>
+  );
+}
+
+export function SourceNativeViews({ interactionsUrl, entitiesUrl }: { interactionsUrl: string; entitiesUrl: string }) {
+  const [search, setSearch] = useSearchParams();
+  const { pathname } = useLocation();
+  const selected = search.get('record');
+  const selection = selected && [interactionsUrl, entitiesUrl].some(
+    path => selected.startsWith(path + '/') && !selected.slice(path.length + 1).includes('/'),
+  ) ? selected : undefined;
+  const selectedId = selection?.split('/').at(-1) ?? null;
+  const initialTab = pathname.endsWith('/entities') ? 'entities' : 'interactions';
+  const selectedTab = search.get('native_view');
+  const tab = selectedTab && ['interactions', 'graph', 'diagram', 'entities'].includes(selectedTab) ? selectedTab : initialTab;
+  const [page, setPage] = useState<string>();
+  const query = useQuery<MatchingWindow | null, ReadError>({
+    queryKey: ['source-native-window', interactionsUrl, page ?? interactionsUrl],
+    queryFn: ({ signal }) => readMatchingWindow(interactionsUrl, page ?? interactionsUrl, signal),
+    retry: false,
+    refetchOnWindowFocus: false,
+  });
+  const [lastMatching, setLastMatching] = useState<MatchingWindow>();
+  const match = query.data ?? lastMatching;
+  useEffect(() => {
+    if (query.data) setLastMatching(query.data);
+  }, [query.data]);
+
+  const interactions = match?.interactions.items;
+  const entities = match?.entities.items;
+  const interactionFacts = match?.interactions.source_facts;
+  const evidenceCountById = useMemo(() => new Map(
+    Object.entries(interactionFacts ?? {}).map(([id, facts]) => [id, facts.evidence_count ?? 0]),
+  ), [interactionFacts]);
+  const graph = useMemo(() => deriveGraph(entities ?? [], interactions ?? []), [entities, interactions]);
+  const entitiesById = useMemo(() => new Map(entities?.map(entity => [entity.id, entity])), [entities]);
+  const depthsById = useMemo(() => computeInteractionDepths(interactions ?? []), [interactions]);
+  const updating = query.data === null || (query.isFetching && Boolean(match));
+  const select = (link?: string) => {
+    const params = new URLSearchParams(search);
+    if (link) params.set('record', link);
+    else params.delete('record');
+    setSearch(params);
+  };
+  const selectInteraction = (id: string | null) => select(id ? match?.interactions.source_facts[id]?.links.detail : undefined);
+  const selectEntity = (id: string) => select(match?.entities.source_facts[id]?.links.detail);
+
+  return (
+    <Stack hasGutter>
+      <StackItem>
+        <Tabs activeKey={tab} onSelect={(_, key) => {
+          const params = new URLSearchParams(search);
+          params.set('native_view', String(key));
+          setSearch(params);
+        }}>
+          <Tab eventKey="interactions" title={<TabTitleText>Interactions</TabTitleText>} />
+          <Tab eventKey="graph" title={<TabTitleText>Graph</TabTitleText>} />
+          <Tab eventKey="diagram" title={<TabTitleText>Diagram</TabTitleText>} />
+          <Tab eventKey="entities" title={<TabTitleText>Entities</TabTitleText>} />
+        </Tabs>
+      </StackItem>
+      {tab === 'entities' ? (
+        <StackItem><EntityCatalogue url={entitiesUrl} selectedId={selectedId} select={select} /></StackItem>
+      ) : (
+        <>
+          <StackItem>
+            {updating && <Label color="blue">Updating</Label>}{' '}
+            <Button variant="secondary" isDisabled={query.isFetching} onClick={() => void query.refetch()}>
+              {query.data === null || query.isError ? 'Retry graph' : 'Refresh graph'}
+            </Button>
+          </StackItem>
+          {query.isError && <StackItem><Alert isInline variant="warning" title={query.error.message} /></StackItem>}
+          {match ? (
+            <>
+              <StackItem>
+                <Suspense fallback={<Spinner aria-label="Loading graph" />}>
+                  {tab === 'graph' && (
+                    <EntityGraph spec={graph} traceId={interactionsUrl} selectedInteractionId={selectedId}
+                      selectedEntityId={selectedId} onSelectInteraction={selectInteraction} onSelectEntity={selectEntity} />
+                  )}
+                  {tab === 'diagram' && (
+                    <InteractionDiagram interactions={interactions ?? []} entities={entities ?? []}
+                      selectedId={selectedId} onSelect={item => selectInteraction(item.id)} />
+                  )}
+                  {tab === 'interactions' && (interactions?.length ? (
+                    <InteractionsTable interactions={interactions} entById={entitiesById} depthById={depthsById}
+                      selectedId={selectedId} pinColor={PIN_COLORS} evidenceCountById={evidenceCountById}
+                      onSelect={item => selectInteraction(item.id)} />
+                  ) : <p>No interactions observed.</p>)}
+                </Suspense>
+              </StackItem>
+              <StackItem><Paging active={page} next={match.interactions.links.next} setPage={setPage} /></StackItem>
+            </>
+          ) : !query.isError && <StackItem><Spinner aria-label="Loading matching graph" /></StackItem>}
+        </>
+      )}
+      {selection && (
+        <StackItem><SourceNativeDetail key={selection} url={selection} onClose={() => select()} /></StackItem>
+      )}
+    </Stack>
+  );
+}
+
+function EvidenceLinks({ item }: { item: Evidence }) {
+  const roles: [string, string][] = [
+    ['leg', `Original ${item.origin_leg}`], ['item', 'Captured item'], ['value', 'Full value'],
+  ];
+  return (
+    <li>
+      {item.name ?? item.call_id ?? item.reported_phase_id ?? item.evidence_kind}{' '}
+      {roles.map(([name, label]) => item.links[name] &&
+        <Link className="pf-v5-u-mr-sm" key={name} to={sourceUiPath(item.links[name])}>{label}</Link>)}
+      {item.links.diagnostic && <Link className="pf-v5-u-mr-sm" to={sourceUiPath(item.links.diagnostic)}>Original capture</Link>}
+      {item.links.lineage && <Link className="pf-v5-u-mr-sm" to={sourceUiPath(item.links.lineage)}>Entity data lineage</Link>}
+      {item.evidence_kind === 'related_proposal' && item.links.interaction && (
+        <Link to={sourceUiPath(item.links.interaction)}>Tool interaction</Link>
+      )}
+      {item.links.entity && <Link to={sourceUiPath(item.links.entity)}>Declared tool</Link>}
+    </li>
+  );
+}
+
+export function SourceNativeDetail({ url, onClose }: { url: string; onClose?: () => void }) {
+  const [page, setPage] = useState<string>();
+  const first = useSourceRead<Interaction | Entity>(url);
+  const continuation = useSourceRead<Interaction | Entity>(page);
+  const base = first.data as NativeEnvelope<Interaction | Entity> | undefined;
+  const current = (page ? continuation.data : first.data) as NativeEnvelope<Interaction | Entity> | undefined;
+  const facts = current && Object.values(current.source_facts)[0];
+  const data = base?.data;
+  const baseFacts = base && Object.values(base.source_facts)[0];
+  if (first.isPending) return <Spinner aria-label="Loading native detail" />;
+  if (first.isError) return (
+    <Alert isInline variant="warning" title={first.error.message}>
+      {onClose && <Button variant="link" isInline onClick={onClose}>Close details</Button>}
+    </Alert>
+  );
+  if (!baseFacts) return null;
+  const title = data && 'kind' in data ? data.display_name : data?.summary;
+  const fields: [string, string][] = data && 'kind' in data ? [
+    ['Kind', data.kind], ['Detected from', data.detected_from ?? '—'],
+  ] : [['Caller', baseFacts.caller?.display_name ?? '—'], ['Callee', baseFacts.target?.display_name ?? '—']];
+  return (
+    <section className="dg-detail-card" aria-label="Native record">
+      <Stack hasGutter>
+        <StackItem>
+          <Title headingLevel="h3">{title ?? 'Interaction evidence'}</Title>
+          {onClose && <Button variant="plain" onClick={onClose} aria-label="Close details">×</Button>}
+          {!onClose && base?.links.source && <Link to={sourceUiPath(base.links.source)}>Source</Link>}
+          <DetailList pairs={fields} />
+          {[baseFacts.caller, baseFacts.target].map((participant, index) => participant?.links.self && (
+            <Link className="pf-v5-u-mr-sm" key={index} to={sourceUiPath(participant.links.self)}>{participant.display_name}</Link>
+          ))}
+          {Object.entries(baseFacts.legs ?? {}).map(([phase, leg]) => leg.links.native_payload && (
+            <a className="pf-v5-u-mr-sm" key={phase} href={leg.links.native_payload}>Native {phase} payload</a>
+          ))}
+        </StackItem>
+        <StackItem>
+          <Title headingLevel="h4" size="md">Source evidence ({facts?.evidence?.count ?? baseFacts.evidence?.count ?? 0})</Title>
+          {page && continuation.isPending && <Spinner aria-label="Loading evidence" />}
+          {page && continuation.isError && <Alert isInline variant="warning" title={continuation.error.message} />}
+          <ul>{facts?.evidence?.items.map(item => <EvidenceLinks key={item.id} item={item} />)}</ul>
+          <Paging active={page} next={current?.links.evidence_next} setPage={setPage} />
+        </StackItem>
+        {base && <NativeAnalysisPanels links={base.links} />}
+      </Stack>
+    </section>
+  );
+}
