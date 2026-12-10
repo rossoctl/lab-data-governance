@@ -44,6 +44,7 @@ def test_current_items_link_to_exact_typed_values_and_downloads(api_server, conf
         assert description not in json.dumps(overview)
         tool, = overview["data"]["tools"]
         assert tool["name"] == "fixture"
+        leg = overview["links"]["self"].removesuffix("/content")
         for entry, name, kind, expected, pointer in [
             (listing["items"][0], "Text", "text", instructions, "/instructions"),
             (listing["items"][1], "Reported output", "text", literal, "/input/0/output"),
@@ -53,6 +54,7 @@ def test_current_items_link_to_exact_typed_values_and_downloads(api_server, conf
             }, "/input/2/content/0"),
             (tool, "Description", "text", description, "/tools/0/description"),
         ]:
+            assert entry["links"]["self"].split("?", 1)[0] == f"{leg}/content/items/{entry['id']}"
             detail = api.get(entry["links"]["self"]).json()
             assert detail["data"]["id"] == entry["id"]
             preview, = [value for value in detail["data"]["values"] if value["label"] == name]

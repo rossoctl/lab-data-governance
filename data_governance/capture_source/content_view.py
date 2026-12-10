@@ -22,6 +22,11 @@ def _json_bytes(value: object) -> bytes:
     return json.dumps(value, ensure_ascii=True, allow_nan=False, separators=(",", ":")).encode("ascii")
 
 
+def item_id(stored_id: str) -> str:
+    """Give stored items a public ID that fits a single URL component."""
+    return hashlib.sha256(stored_id.encode()).hexdigest()
+
+
 def _field_location(source: dict, field: str) -> dict:
     if not source or "event_index" in source:
         return source
@@ -125,14 +130,12 @@ class ContentView:
                 record = self._item(section, stored)
                 self.entries.append((section, record))
 
-    def item_link(self, item_id: str) -> str:
-        # The parser's IDs contain JSON pointer separators. Use a path-safe
-        # selector without changing the item ID used by stored call matches.
-        key = hashlib.sha256(item_id.encode()).hexdigest()
-        return _pinned(f"{self.leg}/content/items/{key}", self.token)
-
     def _item(self, section: str, stored: dict) -> dict:
-        item = dict(stored)
+        key = item_id(stored["id"])
+        item = stored | {"id": key}
+        match = stored.get("match")
+        if match and match["item_id"] is not None:
+            item["match"] = match | {"item_id": item_id(match["item_id"])}
         source = stored.get("source", {})
         values = []
 
@@ -197,8 +200,7 @@ class ContentView:
                     tool_input["value"] = None
             item["input"] = tool_input
         item["values"] = values
-        key = hashlib.sha256(stored["id"].encode()).hexdigest()
-        item["links"] = {"self": self.item_link(stored["id"])}
+        item["links"] = {"self": _pinned(f"{self.leg}/content/items/{key}", self.token)}
         item["section"] = section
         self.items[key] = item
         return item
