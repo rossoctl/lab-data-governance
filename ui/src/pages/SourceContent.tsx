@@ -226,12 +226,13 @@ function SelectedContent({ selection, select, clear, restart }: {
   );
 }
 
-export function SourceContent({ url, selection, select }: {
+export function SourceContent({ url, phase, selection, select }: {
   url: string;
+  phase: 'request' | 'response';
   selection?: ContentSelection;
   select: (selection?: ContentSelection) => void;
 }) {
-  const [pageUrl, setPageUrl] = useSourcePage(url, 'content_page');
+  const [pageUrl, setPageUrl] = useSourcePage(url, `${phase}_content_page`);
   const query = useSourceRead<Content>(pageUrl ?? url, { stayVisible: true });
   const content = query.data?.data;
 

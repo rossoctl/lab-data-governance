@@ -22,14 +22,26 @@ test('inspect and download exact extracted text while retaining a stale selectio
     headers: {}, body_base64: Buffer.from(JSON.stringify(body).replace('"__exact__"', '9007199254740993')).toString('base64'),
   } });
   expect(created.status()).toBe(201);
+  const responseBody = { object: 'response', output: [
+    { type: 'message', role: 'assistant', content: 'Selected response fixture' },
+  ] };
+  const createdResponse = await request.post(collection, { data: {
+    id: 'typed-response', exchange_id: 'typed-exchange', phase: 'response',
+    state: 'capturing', method: 'POST', url: 'https://provider.invalid/v1/responses', status_code: 200,
+    headers: { 'Content-Type': ['application/json'] },
+    body_base64: Buffer.from(JSON.stringify(responseBody)).toString('base64'),
+  } });
+  expect(createdResponse.status()).toBe(201);
+  expect((await request.post(collection + '/typed-response/ready', { data: {} })).status()).toBe(200);
   let exchange: string | undefined;
   await expect.poll(async () => {
     const result = await request.get('/api/sources/cortex/diagnostics');
     const data = await result.json();
-    exchange = data.items.find((item: { producer_instance_id: string }) =>
-      item.producer_instance_id === instance && 'content' in (item as { links: object }).links,
-    )?.links.exchange;
-    return Boolean(exchange);
+    const saved = data.items.filter((item: { producer_instance_id: string; links: Record<string, string> }) =>
+      item.producer_instance_id === instance && item.links.content,
+    );
+    exchange = saved[0]?.links.exchange;
+    return saved.length === 2;
   }).toBe(true);
 
   const transfers: string[] = [];
@@ -63,6 +75,18 @@ test('inspect and download exact extracted text while retaining a stale selectio
   await page.goBack();
   await expect(selection.getByText(instructions, { exact: true })).toBeVisible();
   await page.goForward();
+  await expect(selection.getByRole('button', { name: 'Open full Text' })).toBeVisible();
+  await page.getByRole('tab', { name: 'Response' }).click();
+  await expect(selection).toHaveCount(0);
+  await page.getByRole('button', { name: 'Open full Text' }).click();
+  await expect(selection.getByText('Selected response fixture')).toBeVisible();
+  await page.getByRole('tab', { name: 'Request' }).click();
+  await expect(selection.getByRole('button', { name: 'Open full Text' })).toBeVisible();
+  await page.reload();
+  await expect(selection.getByRole('button', { name: 'Open full Text' })).toBeVisible();
+  await page.getByRole('tab', { name: 'Response' }).click();
+  await expect(selection.getByText('Selected response fixture')).toBeVisible();
+  await page.goBack();
   await expect(selection.getByRole('button', { name: 'Open full Text' })).toBeVisible();
   await selection.getByRole('button', { name: 'Close selection' }).click();
   await expect(selection).toHaveCount(0);

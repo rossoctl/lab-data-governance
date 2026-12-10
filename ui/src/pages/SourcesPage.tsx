@@ -185,8 +185,9 @@ function CaptureHistory({ url, initial, firstNext }: {
   );
 }
 
-function PhaseView({ url, contentSelection, selectContent }: {
+function PhaseView({ url, phase, contentSelection, selectContent }: {
   url: string;
+  phase: Phase;
   contentSelection?: ContentSelection;
   selectContent: (selection?: ContentSelection) => void;
 }) {
@@ -240,10 +241,26 @@ function PhaseView({ url, contentSelection, selectContent }: {
       {links.interaction && <StackItem><Link to={uiPath(links.interaction)}>Native interaction and DG analysis</Link></StackItem>}
       <StackItem>
         <Title headingLevel="h3" size="lg">Content</Title>
-        {data.raw?.availability === 'removed' ? <p>Captured content was removed.</p> : links.content ? <SourceContent url={links.content} selection={contentSelection} select={selectContent} /> : <p>Readable content unavailable.</p>}
+        {data.raw?.availability === 'removed' ? <p>Captured content was removed.</p> : links.content ? <SourceContent url={links.content} phase={phase} selection={contentSelection} select={selectContent} /> : <p>Readable content unavailable.</p>}
       </StackItem>
     </Stack>
   );
+}
+
+function exchangeSelection(
+  linkedValue: string | null, source: string, exchange: string | undefined, phase: Phase,
+): ContentSelection | undefined {
+  const path = linkedValue?.split('?', 1)[0];
+  const parts = path?.startsWith(source + '/') ? path.slice(source.length + 1).split('/') : [];
+  const inExchange = parts[0] === 'sessions' && parts[2] === 'threads' &&
+    parts[4] === 'exchanges' && parts[5] === exchange && parts[6] === phase &&
+    [parts[1], parts[3]].every(id => /^[a-f0-9]{32}$/.test(id));
+  const linkedItem = parts.length === 10 && parts[7] === 'content' && parts[8] === 'items';
+  const linkedFullValue = parts.length === 9 && parts[7] === 'values';
+  return linkedValue && inExchange &&
+    (linkedItem || linkedFullValue) && /^[a-f0-9]{64}$/.test(parts.at(-1) ?? '')
+    ? { url: linkedValue, kind: linkedItem ? 'item' : 'value' }
+    : undefined;
 }
 
 function Exchange({ url }: { url: string }) {
@@ -275,18 +292,9 @@ function Exchange({ url }: { url: string }) {
   if (query.isError && !query.data) return <Problem error={query.error} search={search} />;
   const { data, links } = query.data;
   if (!data) return null;
-  const linkedValue = parameters.get('source_value');
-  const path = linkedValue?.split('?', 1)[0];
-  const parts = path?.startsWith(source + '/') ? path.slice(source.length + 1).split('/') : [];
-  const inExchange = parts[0] === 'sessions' && parts[2] === 'threads' &&
-    parts[4] === 'exchanges' && parts[5] === exchange && parts[6] === phase &&
-    [parts[1], parts[3]].every(id => /^[a-f0-9]{32}$/.test(id));
-  const linkedItem = parts.length === 10 && parts[7] === 'content' && parts[8] === 'items';
-  const linkedFullValue = parts.length === 9 && parts[7] === 'values';
-  const linkedSelection: ContentSelection | undefined = linkedValue && inExchange &&
-    (linkedItem || linkedFullValue) && /^[a-f0-9]{64}$/.test(parts.at(-1) ?? '')
-    ? { url: linkedValue, kind: linkedItem ? 'item' : 'value' }
-    : undefined;
+  const valueParameter = `${phase}_source_value`;
+  const legacySelection = exchangeSelection(parameters.get('source_value'), source, exchange, phase);
+  const linkedSelection = exchangeSelection(parameters.get(valueParameter), source, exchange, phase) ?? legacySelection;
   return (
     <Stack hasGutter>
       <StackItem><Title headingLevel="h2">Exchange {data.reported_id}</Title></StackItem>
@@ -294,30 +302,25 @@ function Exchange({ url }: { url: string }) {
       <StackItem><CaptureHistory url={url} initial={data.history} firstNext={links.history_next} /></StackItem>
       <StackItem>
         <Tabs aria-label="Exchange phases" activeKey={phase} onSelect={(_event, key) => {
-          setParameters(previous => {
-            const next = new URLSearchParams(previous);
-            if (key === 'request' || key === 'response') {
-              next.set('phase', key);
-              if (key !== phase) {
-                next.delete('source_value');
-                next.delete('content_page');
-              }
-            }
-            return next;
-          });
+          if ((key === 'request' || key === 'response') && key !== phase) {
+            const next = new URLSearchParams(parameters);
+            next.set('phase', key);
+            setParameters(next);
+          }
         }}>
           <Tab eventKey="request" title={<TabTitleText>Request</TabTitleText>} />
           <Tab eventKey="response" title={<TabTitleText>Response</TabTitleText>} />
         </Tabs>
         {data.phases?.[phase].saved
-          ? <PhaseView key={phase} url={links[phase]} contentSelection={linkedSelection}
+          ? <PhaseView key={phase} url={links[phase]} phase={phase} contentSelection={linkedSelection}
             selectContent={item => {
               const next = new URLSearchParams(parameters);
+              if (legacySelection) next.delete('source_value');
               if (item) {
                 next.set('phase', phase);
-                next.set('source_value', item.url);
+                next.set(valueParameter, item.url);
               } else {
-                next.delete('source_value');
+                next.delete(valueParameter);
               }
               setParameters(next);
             }} />

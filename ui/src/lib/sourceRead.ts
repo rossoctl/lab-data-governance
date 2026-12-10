@@ -14,7 +14,7 @@ export function sourceUiPath(link: string, search = ''): string {
   const query = new URLSearchParams(search);
   query.set('phase', phase[1]);
   if (phase[2]?.startsWith('/content/items/') || phase[2]?.startsWith('/values/')) {
-    query.set('source_value', link);
+    query.set(`${phase[1]}_source_value`, link);
   }
   return `${path.slice(0, phase.index)}?${query.toString()}`;
 }
