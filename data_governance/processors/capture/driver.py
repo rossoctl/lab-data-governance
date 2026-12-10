@@ -29,7 +29,7 @@ def _claim(owner: UUID) -> tuple[store.CaptureInput, str, bytes | None] | None:
             SELECT i.source_id, i.capture_id, w.ending
             FROM capture_work AS w JOIN capture_inputs AS i USING (capture_id)
             WHERE w.attempt_owner IS NULL AND w.completed_at IS NULL
-              AND w.input_revision = i.input_revision AND i.phase = 'request'
+              AND w.input_revision = i.input_revision
             ORDER BY w.queued_at, w.capture_id
             LIMIT 1 FOR UPDATE OF w SKIP LOCKED
             """
