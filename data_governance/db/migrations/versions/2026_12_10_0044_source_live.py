@@ -3,7 +3,7 @@
 from alembic import op
 
 revision = "0044_source_live"
-down_revision = "0042_capture_agent_messages"
+down_revision = "0043_processing_recovery"
 branch_labels = None
 depends_on = None
 
@@ -15,7 +15,13 @@ _NATIVE_TABLES = (
 _ANALYSIS_TABLES = (
     "payload_classifications", "lineage_metadata", "lineage_trace_status", "data_lineage_dirty_traces",
     "payload_label_edges", "leg_inherited_labels", "label_lineage_dirty_traces",
-    "interaction_risk_records", "risk_recompute_requests",
+    "interaction_risk_records", "risk_recompute_requests", "payload_classification_attempts",
+)
+
+_WAKE_TABLES = (
+    (_NATIVE_TABLES, "dg_source_native"),
+    (_ANALYSIS_TABLES, "dg_source_analysis"),
+    (("capture_work", "capture_work_attempts"), "dg_source_work"),
 )
 
 
@@ -46,7 +52,7 @@ def upgrade() -> None:
         END
         $$;
     """)
-    for tables, channel in ((_NATIVE_TABLES, "dg_source_native"), (_ANALYSIS_TABLES, "dg_source_analysis")):
+    for tables, channel in _WAKE_TABLES:
         for table in tables:
             op.execute(f"""
                 CREATE TRIGGER dg_source_read AFTER INSERT OR UPDATE OR DELETE ON {table}
@@ -55,8 +61,9 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    for table in (*_NATIVE_TABLES, *_ANALYSIS_TABLES):
-        op.execute(f"DROP TRIGGER dg_source_read ON {table}")
+    for tables, _ in _WAKE_TABLES:
+        for table in tables:
+            op.execute(f"DROP TRIGGER dg_source_read ON {table}")
     op.execute("DROP FUNCTION dg_notify_source_read()")
     op.execute("DROP TRIGGER dg_source_input ON capture_inputs")
     op.execute("DROP FUNCTION dg_notify_source_input()")

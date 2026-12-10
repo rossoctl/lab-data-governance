@@ -21,7 +21,8 @@ PROGRESS = "dg_source_progress"
 TRANSITION = "dg_source_transition"
 NATIVE = "dg_source_native"
 ANALYSIS = "dg_source_analysis"
-CHANNELS = (PROGRESS, TRANSITION, NATIVE, ANALYSIS)
+WORK = "dg_source_work"
+CHANNELS = (PROGRESS, TRANSITION, NATIVE, ANALYSIS, WORK)
 ANALYSIS_CHANNELS = (ANALYSIS,)
 NATIVE_CHANNELS = (NATIVE, TRANSITION)
 KEEPALIVE_SECONDS = 15.0
@@ -31,7 +32,7 @@ _LOG = logging.getLogger(__name__)
 
 
 async def _stream(hub: ChangeHub, read: Callable[[bool, bool], tuple[dict, str]]) -> AsyncIterator[str]:
-    urgent_channels = (*NATIVE_CHANNELS, *ANALYSIS_CHANNELS)
+    urgent_channels = (*NATIVE_CHANNELS, *ANALYSIS_CHANNELS, WORK)
     wake = hub.subscribe((PROGRESS, *urgent_channels))
     urgent = hub.subscribe(urgent_channels)
     native = hub.subscribe(NATIVE_CHANNELS)
@@ -105,6 +106,11 @@ def analysis_state(tx: db.Transaction, source: str, interaction: str | None = No
         ), versions AS (
             SELECT 'classification' AS kind, c.xmin AS revision, c.ctid AS version
             FROM payload_classifications c JOIN hashes h ON h.payload_hash = c.content_hash
+            UNION ALL SELECT 'classification-attempt', a.xmin, a.ctid
+            FROM payload_classification_attempts a
+            JOIN interaction_payloads p ON p.content_hash = a.content_hash AND p.seq = a.payload_seq
+            JOIN hashes h ON h.payload_hash = p.content_hash
+            WHERE a.current
             UNION ALL SELECT 'lineage', l.xmin, l.ctid FROM lineage_metadata l JOIN publications USING (interaction_id)
             UNION ALL SELECT 'lineage-status', l.xmin, l.ctid FROM lineage_trace_status l JOIN traces USING (trace_id)
             UNION ALL SELECT 'lineage-dirty', l.xmin, l.ctid FROM data_lineage_dirty_traces l JOIN traces USING (trace_id)
@@ -142,7 +148,7 @@ def exchange_state(
         history.extend(phase_history)
         transition = [
             capture_id, capture.native_leg,
-            capture.native_interaction_id, capture.interpretation, capture.permission, capture.raw_available,
+            capture.native_interaction_id, capture.interpretation, capture.processing, capture.permission, capture.raw_available,
             navigation.response_state(capture, observed_at) if capture.phase == "response" else None,
             phase_history, capture.paired_capture_id.hex if capture.paired_capture_id else None,
         ]
