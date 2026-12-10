@@ -156,3 +156,32 @@ async def test_catalogue_progress_notices_are_spaced_during_append_bursts(api_se
             second = await _notice(reader)
             assert time.monotonic() - first_arrival >= 0.23
             assert len({notice["change_token"] for notice in (previous, first, second)}) == 3
+
+
+@pytest.mark.asyncio
+async def test_classification_refresh_leaves_the_native_graph_and_readable_content_current(api_server, configured_db):
+    from data_governance.processors.classification import driver as classification
+    from data_governance.processors.classification.detector import NullDetector
+
+    assert api_server.app.state.change_hub.connected.wait(5)
+    base = f"http://127.0.0.1:{api_server.port}"
+    request = _request(b'{"model":"fixture","input":"A public classification example."}')
+    request["headers"].update({"X-Codex-Session-Id": ["session"], "Thread-Id": ["thread"]})
+    with httpx.Client(base_url=base) as api, _processor(configured_db) as process:
+        assert api.post(_COLLECTION, json=request).status_code == 201
+        content = _content_link(api, process)
+        request_links = _diagnostics(api)["request-1"]["links"]
+        detail = api.get(request_links["interaction"]).json()
+        classification_url = detail["links"]["classification"]
+        content_etag = api.get(content).headers["ETag"]
+        graph = api.get(f"{_SOURCE}/interactions")
+
+        async with _stream(base + _SOURCE + "/events") as reader:
+            before = await _notice(reader)
+            classification.drain(0, detector=NullDetector())
+            after = await _notice(reader)
+            assert after["tokens"]["analysis"] != before["tokens"]["analysis"]
+            assert after["tokens"]["native"] == before["tokens"]["native"]
+            assert api.get(classification_url).json()["data"]["legs"]["request"]["status"] == "current"
+            assert api.get(content, headers={"If-None-Match": content_etag}).status_code == 304
+            assert api.get(f"{_SOURCE}/interactions", headers={"If-None-Match": graph.headers["ETag"]}).status_code == 304
