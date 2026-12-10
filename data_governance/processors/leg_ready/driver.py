@@ -76,6 +76,7 @@ import time
 from collections.abc import Callable, Iterator
 
 from data_governance import db
+from data_governance.capture_source.analysis_evidence import lock_risk_write
 from data_governance.processors import _driver
 from data_governance.processors._driver import advance_from, read_stamp
 from data_governance.processors import readiness_cursor as rc
@@ -452,6 +453,8 @@ def _drain_prefix(
                 # Phase 2 — the cursor advance + the observer's write, one txn. The
                 # advance is first and conditional: it is the fence.
                 with db.transaction() as tx:
+                    if write is not None:
+                        lock_risk_write(tx, leg.interaction_id)
                     advance_from(tx, spec.processor_name, cursor, leg.seq, stamp)
                     process_leg(tx, leg, write)
             cursor = leg.seq
@@ -545,6 +548,8 @@ def _drain_recompute_requests(
                             interaction_id, exc.__cause__ or exc)
                 break
             with db.transaction() as tx:
+                if write is not None:
+                    lock_risk_write(tx, interaction_id)
                 advance_from(tx, PROCESSOR_NAME, cursor, cursor, stamp)
                 if not labels_on and labels_pending:
                     # Fulfill the structural correction while retaining the label

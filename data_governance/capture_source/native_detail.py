@@ -64,6 +64,8 @@ _EVIDENCE = """
                'request', 'agent_message',
                m.evidence || jsonb_build_object('route_stage', p.evidence #> '{agent_message,stage}')
         FROM publications p JOIN capture_agent_messages m ON m.route_id = p.evidence #>> '{agent_message,route_id}'
+        JOIN publications owner ON owner.interaction_id = m.owner_interaction_id
+        WHERE NOT (owner.evidence ? 'retracted') AND NOT (p.evidence ? 'withdrawn')
     ), reports AS NOT MATERIALIZED (
         SELECT r.occurrence_id, r.owner_interaction_id, r.reference_id, r.interaction_id, r.active,
                r.evidence - 'reported_target' - 'reporter' - 'direct_item_reference' ||
@@ -91,7 +93,7 @@ _EVIDENCE = """
                m.origin_leg, NULL, 'related_proposal', m.facts, NULL
         FROM publications p JOIN messages m USING (interaction_id)
         WHERE %(kind)s = 'interaction' AND p.owner_interaction_id = ANY(%(ids)s)
-          AND m.kind = 'proposed'
+          AND m.kind = 'proposed' AND NOT (p.evidence ? 'withdrawn')
         UNION ALL
         SELECT occurrence.owner_interaction_id, m.interaction_id, m.evidence_id,
                m.origin_leg, NULL, 'related_agent_message', m.facts, NULL
@@ -266,7 +268,7 @@ class Browse:
         row = self.tx.fetch_one(
             f"""
             SELECT {_IDENTITY}, p.kind, p.revision, p.instance_id, p.exchange_id,
-                   p.owner_interaction_id, p.evidence - 'phases' - 'proposal' - 'lookup_key' - 'proposal_payload_hash'
+                   p.owner_interaction_id, p.evidence - 'phases' - 'proposal' - 'lookup_key' - 'proposal_payload_hash' - 'occurrence_fingerprint'
             FROM capture_publications p LEFT JOIN interactions i ON i.id = p.interaction_id
             WHERE p.source_id = %s AND p.interaction_id = %s
               AND (i.id IS NOT NULL OR p.evidence->>'has_tool_activity' = 'true'

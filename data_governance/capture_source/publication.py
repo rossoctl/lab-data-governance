@@ -50,6 +50,7 @@ class Snapshot:
     exchange: tuple[str, str, str]
     phases: tuple[Phase, ...]
     head: tuple[str, int] | None
+    retracted: bool
 
     @property
     def interaction_id(self) -> str:
@@ -106,9 +107,11 @@ def snapshot(tx: db.Transaction, exchange: tuple[str, str, str], *, with_content
         (with_content, with_content, *exchange),
     )
     head = tx.fetch_one(
-        f"SELECT trace_id, revision FROM capture_publications WHERE kind = 'llm' AND {_EXCHANGE_FILTER}", exchange,
+        f"""SELECT trace_id, revision, COALESCE(evidence ->> 'retracted' = 'withdrawn', false)
+            FROM capture_publications WHERE kind = 'llm' AND {_EXCHANGE_FILTER}""",
+        exchange,
     )
-    return Snapshot(exchange, tuple(Phase(*row) for row in rows), head)
+    return Snapshot(exchange, tuple(Phase(*row) for row in rows), head[:2] if head else None, bool(head and head[2]))
 
 
 def fence(tx: db.Transaction, prepared: Snapshot, trace_id: str) -> bool:
@@ -582,9 +585,22 @@ def refresh_analysis(tx: db.Transaction, trace_id: str, interaction_id: str) -> 
     )
 
 
-def _delete_interaction(tx: db.Transaction, interaction_id: str) -> None:
+def retract_native(tx: db.Transaction, interaction_id: str) -> bool:
+    tx.execute("DELETE FROM capture_entity_contributions WHERE interaction_id = %s", (interaction_id,))
+    # A surviving Source child loses only its link to the withdrawn parent.
+    tx.execute(
+        """
+        UPDATE interactions i SET parent_interaction_id = NULL
+        FROM interactions parent
+        JOIN capture_publications owner ON owner.interaction_id = parent.id
+        JOIN capture_publications child USING (source_id)
+        WHERE parent.id = %s AND i.id = child.interaction_id
+          AND i.trace_id = parent.trace_id AND i.parent_interaction_id = parent.id
+        """,
+        (interaction_id,),
+    )
     tx.execute("DELETE FROM interaction_legs WHERE interaction_id = %s", (interaction_id,))
-    tx.execute("DELETE FROM interactions WHERE id = %s", (interaction_id,))
+    return tx.fetch_one("DELETE FROM interactions WHERE id = %s RETURNING 1", (interaction_id,)) is not None
 
 
 def _publish_proposals(tx: db.Transaction, prepared: Snapshot, projection: Projection) -> None:
@@ -623,8 +639,7 @@ def _publish_proposals(tx: db.Transaction, prepared: Snapshot, projection: Proje
                 """,
                 (interaction_id,),
             )
-        tx.execute("DELETE FROM capture_entity_contributions WHERE interaction_id = %s", (interaction_id,))
-        _delete_interaction(tx, interaction_id)
+        retract_native(tx, interaction_id)
     for proposal in projection.proposals:
         call_id = proposal.evidence["call_id"]
         write_publication(tx, prepared.exchange, proposal.id, projection.trace_id, {
@@ -671,8 +686,7 @@ def publish(tx: db.Transaction, prepared: Snapshot, projection: Projection) -> N
             write_leg(tx, interaction_id, phase, _LEG_CONTENT_KIND[phase], payload, error=error)
         refresh_analysis(tx, projection.trace_id, interaction_id)
     else:
-        tx.execute("DELETE FROM capture_entity_contributions WHERE interaction_id = %s", (interaction_id,))
-        _delete_interaction(tx, interaction_id)
+        retract_native(tx, interaction_id)
     previous_origins = tool_reports.origin_keys(tx, interaction_id)
     _publish_proposals(tx, prepared, projection)
     tool_reports.publish(tx, prepared, projection, previous_origins)

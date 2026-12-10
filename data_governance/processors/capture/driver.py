@@ -82,7 +82,8 @@ def _complete(
         with lock.transaction() as tx:
             if not publication.fence(tx, prepared, projection.trace_id):
                 continue
-            if _store_completion(tx, capture, ending, owner, completed, content, failure_code):
+            stored = _store_completion(tx, capture, ending, owner, completed, content, failure_code)
+            if stored and not prepared.retracted:
                 publication.publish(tx, prepared, projection)
             return
 

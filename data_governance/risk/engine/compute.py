@@ -57,6 +57,7 @@ import json
 from collections.abc import Callable
 
 from data_governance import db
+from data_governance.capture_source.analysis_evidence import current_risk_input
 from data_governance.processors.leg_ready import metrics as leg_ready_metrics
 from data_governance.risk.engine import labels, utils
 from data_governance.risk.engine.evidence import gather_evidence
@@ -311,6 +312,8 @@ def _get_or_refresh_decision(
 
     decision = _ask(opa_client, interaction_id, _opa_input(evidence, evidence.inherited))
     with db.transaction() as tx:
+        if not current_risk_input(tx, interaction_id, evidence.capture_input):
+            return decision
         tx.execute(_LOCK_SQL, (_lock_key(interaction_id),))
         cached = _cached_decision(tx, interaction_id, fingerprint)
         if cached is not None:
@@ -482,6 +485,8 @@ def prepare_interaction_risk(
     )
 
     def write(tx: db.Transaction) -> None:
+        if not current_risk_input(tx, interaction_id, evidence.capture_input):
+            return
         tx.execute(_LOCK_SQL, (_lock_key(interaction_id),))
         latest_row = tx.fetch_one(_LATEST_RISK_RECORD_SQL, (interaction_id,))
         if _normalized_latest_record(latest_row) == normalized:
@@ -533,9 +538,12 @@ def prepare_early_block(interaction_id: str, *, opa_client: OpaClient) -> Record
         classifications=evidence.classifications,
         decision=decision,
         inherited=None,
+        capture_input=evidence.capture_input,
     )
 
     def write(tx: db.Transaction) -> bool:
+        if not current_risk_input(tx, interaction_id, evidence.capture_input):
+            return False
         tx.execute(_LOCK_SQL, (_lock_key(interaction_id),))
         if tx.fetch_one(_ANY_SAME_LEGS_RECORD_SQL, (interaction_id, params["legs_evidenced"])) is not None:
             return False

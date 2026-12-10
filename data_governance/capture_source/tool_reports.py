@@ -358,7 +358,8 @@ def _record_resolution(tx: db.Transaction, reference: str) -> None:
     )
 
 
-def _resolve_key(tx: db.Transaction, source: str, key: str) -> None:
+def _resolve_key(tx: db.Transaction, source: str, key: str) -> list[str]:
+    withdrawn = []
     origins = [Origin(*row) for row in tx.fetch_all(
         """
         SELECT interaction_id, evidence FROM capture_publications
@@ -453,8 +454,8 @@ def _resolve_key(tx: db.Transaction, source: str, key: str) -> None:
             "UPDATE capture_tool_reports SET interaction_id = %s WHERE reference_id = %s AND active",
             (canonical, reference),
         )
-        if canonical != reference:
-            _retract_native(tx, reference)
+        if canonical != reference and publication.retract_native(tx, reference):
+            withdrawn.append(reference)
         if canonical:
             matched[canonical].extend(reports)
     for reference, resolution in resolutions.items():
@@ -473,7 +474,8 @@ def _resolve_key(tx: db.Transaction, source: str, key: str) -> None:
     )
     for (reference,) in old:
         _record_resolution(tx, reference)
-        _retract_native(tx, reference)
+        if publication.retract_native(tx, reference):
+            withdrawn.append(reference)
     for origin in origins:
         if origin.available:
             reports = matched[origin.id]
@@ -485,11 +487,32 @@ def _resolve_key(tx: db.Transaction, source: str, key: str) -> None:
                 (origin.id,),
             )
             publication.refresh_analysis(tx, trace, origin.id)
+    return withdrawn
 
 
-def _retract_native(tx: db.Transaction, reference: str) -> None:
-    tx.execute("DELETE FROM capture_entity_contributions WHERE interaction_id = %s", (reference,))
-    publication._delete_interaction(tx, reference)
+def retract(tx: db.Transaction, source: str, owner: str) -> list[str]:
+    keys = origin_keys(tx, owner)
+    proposals = tx.fetch_all(
+        """
+        UPDATE capture_publications SET revision = revision + 1, evidence = evidence || '{"withdrawn":true}'
+        WHERE owner_interaction_id = %s AND source_id = %s AND kind = 'tool'
+          AND evidence ->> 'provenance' = 'proposed' AND NOT (evidence ? 'withdrawn')
+        RETURNING interaction_id
+        """,
+        (owner, source),
+    )
+    withdrawn = [interaction for (interaction,) in proposals if publication.retract_native(tx, interaction)]
+    reports = tx.fetch_all(
+        """
+        UPDATE capture_tool_reports SET active = false, interaction_id = NULL, content = NULL
+        WHERE owner_interaction_id = %s AND active
+        RETURNING lookup_key
+        """,
+        (owner,),
+    )
+    for key in sorted(keys | {key for (key,) in reports}):
+        withdrawn.extend(_resolve_key(tx, source, key))
+    return withdrawn
 
 
 def publish(tx: db.Transaction, prepared: Snapshot, projection: Projection, previous_origins: set[str]) -> None:

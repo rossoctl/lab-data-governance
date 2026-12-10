@@ -16,7 +16,7 @@ _INPUTS = f"""
     SELECT capture.capture_id, capture.source_id, capture.instance_id, capture.exchange_id,
            capture.phase, capture.created_at, capture.updated_at, capture.input_revision,
            capture.cancelled_at, capture.completed_at, capture.raw_available, capture.permission,
-           capture.body_bytes, interpretation.status, interpretation.projection,
+           capture.body_bytes, interpretation.status, {store._PROJECTION_STATUS} AS projection,
            {store._ANALYSIS_STATUS} AS analysis, {store._SOURCE_INTERACTION_ID} AS native_interaction_id,
            publication.revision AS publication_revision, native_leg.leg_type IS NOT NULL AS native_leg,
            context.capture_id AS context_id, context.session_key, context.thread_key, context.exchange_key,

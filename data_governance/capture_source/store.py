@@ -55,7 +55,8 @@ _INPUT_WITH_PAIR = """
     LEFT JOIN capture_publications AS publication
         ON publication.kind = 'llm' AND publication.source_id = capture.source_id AND publication.instance_id = capture.instance_id
         AND publication.exchange_id = capture.exchange_id
-        AND publication.evidence -> 'phases' -> capture.phase ->> 'capture_id' = replace(capture.capture_id::text, '-', '')
+        AND (publication.evidence ? 'retracted' OR
+             publication.evidence -> 'phases' -> capture.phase ->> 'capture_id' = replace(capture.capture_id::text, '-', ''))
     LEFT JOIN interactions AS native ON native.id = publication.interaction_id
     LEFT JOIN interaction_legs AS native_leg
         ON native_leg.interaction_id = native.id AND native_leg.leg_type = capture.phase::leg_type
@@ -80,11 +81,15 @@ _SOURCE_INTERACTION_ID = """
                              THEN publication.interaction_id END)
 """
 _ANALYSIS_STATUS = """
-    CASE WHEN native_classification.content_hash IS NOT NULL THEN 'current'
+    CASE WHEN publication.evidence ? 'retracted' THEN 'unavailable'
+         WHEN native_classification.content_hash IS NOT NULL THEN 'current'
          WHEN native_failure.content_hash IS NOT NULL THEN 'failed'
          WHEN native_leg.payload_hash IS NOT NULL THEN 'pending'
          WHEN NOT capture.raw_available THEN 'unavailable'
          ELSE interpretation.analysis END
+"""
+_PROJECTION_STATUS = """
+    CASE WHEN publication.evidence ? 'retracted' THEN 'unavailable' ELSE interpretation.projection END
 """
 _PROCESSING_COLUMNS = """
     CASE WHEN NOT capture.raw_available THEN 'unavailable'
@@ -99,7 +104,7 @@ _INTERPRETATION_COLUMNS = f"""
     context.session_key, context.thread_key, context.exchange_key,
     CASE WHEN interpretation.status = 'failed' AND work.completed_at IS NULL AND work.capture_id IS NOT NULL
          THEN NULL ELSE interpretation.status END,
-    interpretation.projection, {_ANALYSIS_STATUS},
+    {_PROJECTION_STATUS}, {_ANALYSIS_STATUS},
     {_SOURCE_INTERACTION_ID}, native_leg.leg_type IS NOT NULL,
     encode(interpretation.fingerprint, 'hex'), {_PROCESSING_COLUMNS}
 """
