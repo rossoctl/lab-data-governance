@@ -75,6 +75,7 @@ from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
 from data_governance import db, retrieval
+from data_governance.capture_source import api as capture_api
 from data_governance.risk.api import http as risk_http
 from data_governance.risk.api import (
     alert_routes,
@@ -877,6 +878,7 @@ def build_app(
         # DAS dashboard metrics (issue #111). All six paths are literal (no
         # {param}), so there is no route order to keep here.
         *metrics_routes.routes(),
+        *capture_api.routes(),
     ]
     # The rule catalog is read from the opa-policy ConfigMap on a cluster
     # (deploy/k8s/40-ui.yaml); until deploy/create-opa-configmap.sh has
