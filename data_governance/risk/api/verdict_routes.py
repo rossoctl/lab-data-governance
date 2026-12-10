@@ -120,7 +120,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import BaseRoute, Route
 
-from data_governance import db, retrieval
+from data_governance import db, json_numbers, retrieval
 from data_governance.processors.classification.projection import project
 from data_governance.processors.interactions.procedure import _interaction_id
 
@@ -375,7 +375,7 @@ class PriorityClassifier:
 
         with db.transaction() as tx:
             row = tx.fetch_one(
-                "SELECT content, seq FROM interaction_payloads WHERE content_hash = %s FOR UPDATE",
+                "SELECT content::text, seq FROM interaction_payloads WHERE content_hash = %s FOR UPDATE",
                 (content_hash,),
             )
             if row is None:
@@ -394,7 +394,7 @@ class PriorityClassifier:
             started = time.monotonic()
             process_payload(
                 tx,
-                Payload(content_hash=content_hash, content=row[0], seq=int(row[1])),
+                Payload(content_hash=content_hash, content=json_numbers.loads(row[0]), seq=int(row[1])),
                 detector=self._detector,
                 model_version=self._model_version,
             )

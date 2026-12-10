@@ -81,7 +81,7 @@ from contextlib import nullcontext
 from dataclasses import dataclass, field
 from typing import Any
 
-from data_governance import db
+from data_governance import db, json_numbers
 from data_governance.label_lineage.summary import LEVELS, highest
 from data_governance.processors.classification.projection import project
 
@@ -569,7 +569,7 @@ _HOPS_SQL = (
     "WHERE e.edge_id = ANY(%s)"
 )
 
-_PAYLOADS_SQL = "SELECT content_hash, content FROM interaction_payloads WHERE content_hash = ANY(%s)"
+_PAYLOADS_SQL = "SELECT content_hash, content::text FROM interaction_payloads WHERE content_hash = ANY(%s)"
 
 # What migration 0031 says of an edge a chain walked: its carried row (how the
 # value is known at its to leg) and its crossing row (the rule's level).
@@ -819,7 +819,7 @@ def _read_lineage(tx: db.Transaction, edge_ids: list[str]) -> dict[str, EdgeLine
     texts: dict[str, str] = {}
     if origin_hashes:
         for h, content in tx.fetch_all(_PAYLOADS_SQL, (origin_hashes,)):
-            texts[h] = project(content)
+            texts[h] = project(json_numbers.loads(content))
 
     lineage: dict[str, EdgeLineage] = {}
     for start, (path, complete) in routes.items():

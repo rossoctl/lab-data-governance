@@ -225,23 +225,27 @@ def _resolution(reference: str, reports: list[Occurrence], origins: list[Origin]
     explicit = context["explicit"]
     direct = evidence["direct_item_reference"]
     history = [direct] if direct else context["history"].get(evidence["call_id"], [])
-    qualifiers = [
-        ("item", history),
-        ("item", [value for kind, value in explicit if kind == "item"]),
-        ("response", [value for kind, value in explicit if kind == "response"]),
+    matching_history = [
+        origin for origin in origins if any(origin.matches("item", item_id) for item_id in history)
     ]
-    qualifying = [
-        {origin.id for origin in origins if any(origin.matches(kind, value) for value in values)}
-        for kind, values in qualifiers if values
-    ]
-    consistent = not qualifying
-    if qualifying:
-        intersection = set.intersection(*qualifying)
-        consistent = bool(intersection)
-        # When qualifiers disagree, retain the candidates supported by any
-        # qualifier. If all qualifiers miss, keep the call-ID candidates.
-        allowed = intersection or set.union(*qualifying)
-        if allowed:
+    consistent = not history or bool(matching_history)
+    if matching_history:
+        origins = matching_history
+    # Envelope references can narrow a set of candidates when corroborated.
+    # Unlike the directly bound history item, they can also refer to other
+    # items in the same envelope and need not match this report's origin.
+    if consistent and len(origins) > 1:
+        qualifiers = [
+            {origin.id for origin in origins if any(
+                kind == axis and origin.matches(axis, value) for kind, value in explicit
+            )}
+            for axis in ("item", "response")
+        ]
+        corroborated = [candidates for candidates in qualifiers if candidates]
+        if corroborated:
+            intersection = set.intersection(*corroborated)
+            consistent = bool(intersection)
+            allowed = intersection or set.union(*corroborated)
             origins = [origin for origin in origins if origin.id in allowed]
     candidates = [origin.id for origin in origins]
     if all(report.evidence["raw_availability"] != "retained" for report in reports):

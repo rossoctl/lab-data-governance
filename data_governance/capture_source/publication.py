@@ -11,7 +11,7 @@ from uuid import UUID
 from psycopg.types.json import Jsonb
 
 from data_governance import db
-from data_governance.json_numbers import canonical_bytes as _canonical_bytes, loads as load_json
+from data_governance.json_numbers import canonical_bytes as _canonical_bytes, dumps as dump_json, loads as load_json
 from data_governance.processors.interactions.procedure import _hash_payload
 from data_governance.processors.native_publication import lock_publication
 
@@ -209,6 +209,14 @@ def _jsonb_representable(value: object) -> bool:
     return True
 
 
+def _native_timestamps(claims: list[dict]) -> list[dict]:
+    return [
+        claim if _jsonb_representable(claim["value"])
+        else claim | {"value": None, "availability": "native_json_unrepresentable"}
+        for claim in claims
+    ]
+
+
 def _payload(view: dict) -> tuple[bytes | None, str | None, int]:
     value = {}
     omissions = 0
@@ -262,7 +270,7 @@ def _phase_evidence(phase: Phase, view: dict | None, reason: str | None, omissio
             for field in ("url", "method", "status_code", "content_type")
             if metadata.get(field)
         },
-        "supplied_timestamps": view["provider"].get("timestamps", []) if view else [],
+        "supplied_timestamps": _native_timestamps(view["provider"].get("timestamps", [])) if view else [],
         "provider_status": (
             {"value": view["provider"]["status"], "source": view["provider"]["sources"].get("status")}
             if view and view["provider"].get("status", "unknown") != "unknown" else None
@@ -374,8 +382,8 @@ def _proposals(
                     "eof_observed_at": record.completed_at.isoformat() if record.completed_at else None,
                     "cancellation_observed_at": record.cancelled_at.isoformat() if record.cancelled_at else None,
                 },
-                "supplied": item.get("timestamps", []),
-                "response_supplied": view["provider"].get("timestamps", []),
+                "supplied": _native_timestamps(item.get("timestamps", [])),
+                "response_supplied": _native_timestamps(view["provider"].get("timestamps", [])),
             },
         }
         # A filtered or partial interpretation can compact the synthetic output
@@ -538,7 +546,7 @@ def write_publication(
             owner_interaction_id = EXCLUDED.owner_interaction_id, instance_id = EXCLUDED.instance_id,
             exchange_id = EXCLUDED.exchange_id
         """,
-        (interaction_id, *exchange.parts(), trace_id, Jsonb(evidence), kind, owner_interaction_id),
+        (interaction_id, *exchange.parts(), trace_id, Jsonb(evidence, dumps=dump_json), kind, owner_interaction_id),
     )
 
 
@@ -686,9 +694,9 @@ def publish(tx: db.Transaction, prepared: Snapshot, projection: Projection) -> N
     removed = [phase.phase for phase in prepared.phases if not phase.raw_available]
     retained_legs = []
     if removed:
-        old = tx.fetch_one("SELECT evidence FROM capture_publications WHERE interaction_id = %s", (interaction_id,))
+        old = tx.fetch_one("SELECT evidence::text FROM capture_publications WHERE interaction_id = %s", (interaction_id,))
         if old:
-            previous = old[0]
+            previous = load_json(old[0])
             for phase in removed:
                 facts = evidence["phases"][phase]
                 if prior := previous.get("phases", {}).get(phase):

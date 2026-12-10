@@ -83,7 +83,7 @@ import json
 import logging
 import threading
 
-from data_governance import db
+from data_governance import db, json_numbers
 from data_governance.matching import Matcher, get_matcher
 from data_governance.processors import _driver
 from data_governance.processors.trace_lock import lock_trace
@@ -198,11 +198,11 @@ def load_payloads(tx: db.Transaction, legs: list[Leg]) -> dict[str, object]:
         return {}
     placeholders = ", ".join(["%s"] * len(hashes))
     rows = tx.fetch_all(
-        f"SELECT content_hash, content FROM interaction_payloads "
+        f"SELECT content_hash, content::text FROM interaction_payloads "
         f"WHERE content_hash IN ({placeholders})",
         list(hashes),
     )
-    return {r[0]: r[1] for r in rows}
+    return {payload_hash: json_numbers.loads(content) for payload_hash, content in rows}
 
 
 def process_leg(tx: db.Transaction, leg: ArrivingLeg, matcher: Matcher) -> None:

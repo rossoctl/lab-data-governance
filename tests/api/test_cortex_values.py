@@ -141,16 +141,29 @@ def test_removed_capture_keeps_an_explicit_removed_content_selection(api_server,
 def test_full_values_and_native_report_variants_keep_exact_json_numbers(api_server, configured_db):
     from decimal import Decimal
 
+    from data_governance.processors.classification import driver as classification
+    from data_governance.processors.classification.detector import NullDetector
     from tests.api.test_cortex_tool_reports import _native_tools, _source_tool
+
+    classified = []
+
+    class RecordingDetector(NullDetector):
+        def detect(self, text):
+            classified.append(text)
+            return super().detect(text)
 
     body = b'''{"input":[
         {"type":"function_call_output","call_id":"precise","output":0.123456789012345678901},
         {"type":"function_call_output","call_id":"precise","output":0.123456789012345678902},
-        {"type":"function_call_output","call_id":"precise","output":1e-400}
+        {"type":"function_call_output","call_id":"precise","output":1e-400},
+        {"type":"function_call_output","call_id":"precise","output":1e5000}
     ]}'''
     envelope = _request(body)
     envelope["headers"].update({"X-Codex-Session-Id": ["session"], "Thread-Id": ["thread"]})
-    expected = [Decimal("0.123456789012345678901"), Decimal("0.123456789012345678902"), Decimal("1e-400")]
+    expected = [
+        Decimal("0.123456789012345678901"), Decimal("0.123456789012345678902"),
+        Decimal("1e-400"), Decimal("1e5000"),
+    ]
     with (
         httpx.Client(base_url=f"http://127.0.0.1:{api_server.port}") as api,
         _processor(configured_db) as process,
@@ -168,7 +181,20 @@ def test_full_values_and_native_report_variants_keep_exact_json_numbers(api_serv
         report, = _native_tools(api)
         _, facts, _ = _source_tool(api, report["id"])
         hashes = {item["variant_hashes"]["output"] for item in facts["evidence"]["items"]}
-        assert len(hashes) == 3
+        assert len(hashes) == 4
         returned, = report["legs"]
         payload = api.get(f"/api/payloads/{returned['payload_hash']}")
+        assert len(payload.content) < 4096
         assert set(json.loads(payload.content, parse_float=Decimal)["content"]["outputs"]) == set(expected)
+
+        later = _request(b'{"input":"A later payload remains classifiable."}') | {
+            "id": "later", "exchange_id": "later", "headers": envelope["headers"],
+        }
+        assert api.post(_COLLECTION, json=later).status_code == 201
+        _content_link(api, process, "later")
+        classification.drain(0, detector=RecordingDetector())
+        outputs = [json.loads(text, parse_float=Decimal)["outputs"] for text in classified
+                   if text.startswith('{"outputs":')]
+        assert len(outputs) == 1
+        assert set(outputs[0]) == set(expected)
+        assert any("A later payload remains classifiable." in text for text in classified)

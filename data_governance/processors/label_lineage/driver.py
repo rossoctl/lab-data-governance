@@ -74,7 +74,7 @@ import os
 import threading
 from collections.abc import Callable, Mapping
 
-from data_governance import db
+from data_governance import db, json_numbers
 from data_governance.label_lineage import cross, find, fold
 from data_governance.label_lineage.units import Occurrence, Site, Unit
 from data_governance.label_lineage.value import Value
@@ -162,8 +162,12 @@ def load_trace(tx: db.Transaction, trace_id: str, config: Config | None = None) 
         for r in tx.fetch_all("SELECT id, natural_key, kind::text FROM entities WHERE id = ANY(%s)",
                               (entity_ids,))
     }
-    payloads = dict(tx.fetch_all(
-        "SELECT content_hash, content FROM interaction_payloads WHERE content_hash = ANY(%s)", (hashes,)))
+    payloads = {
+        payload_hash: json_numbers.loads(content)
+        for payload_hash, content in tx.fetch_all(
+            "SELECT content_hash, content::text FROM interaction_payloads WHERE content_hash = ANY(%s)", (hashes,),
+        )
+    }
     findings = {
         r[0]: list(r[1] or [])
         for r in tx.fetch_all(

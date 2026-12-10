@@ -7,7 +7,7 @@ from contextlib import contextmanager
 from dataclasses import asdict
 from uuid import UUID
 
-from data_governance import db
+from data_governance import db, json_numbers
 from data_governance.retrieval.interactions import EntityView, assemble_interactions
 
 from . import store
@@ -341,9 +341,9 @@ class Browse:
     def evidence(self, kind: str, record_id: str, limit: int, offset: int) -> tuple[int, list[dict]]:
         parameters = {"source": self.source_id, "kind": kind, "ids": [record_id], "limit": limit, "offset": offset}
         count = self.tx.fetch_one(_EVIDENCE + "SELECT count(*) FROM evidence", parameters)[0]
-        rows = self.tx.fetch_all(
+        encoded = self.tx.fetch_all(
             _EVIDENCE + """
-            SELECT interaction_id, evidence_id, origin_leg, native_leg, kind, facts, entity_id
+            SELECT interaction_id, evidence_id, origin_leg, native_leg, kind, facts::text, entity_id
             FROM evidence
             ORDER BY origin_leg, COALESCE((facts->>'order')::int, (facts->>'ordinal')::int, 0),
                      (facts->>'route_stage')::int, interaction_id, evidence_id
@@ -351,6 +351,10 @@ class Browse:
             """,
             parameters,
         )
+        rows = [
+            (interaction_id, evidence_id, origin_leg, native_leg, label, json_numbers.loads(facts), entity_id)
+            for interaction_id, evidence_id, origin_leg, native_leg, label, facts, entity_id in encoded
+        ]
         capture_ids = {
             UUID(facts.get("capture_id") or facts["source"]["capture_id"])
             for _, _, _, _, _, facts, _ in rows

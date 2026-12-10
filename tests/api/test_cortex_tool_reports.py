@@ -361,3 +361,19 @@ def test_conflicting_history_item_never_attaches_return_to_call_id_match(api_ser
         }
         returned = next(leg for leg in report["legs"] if leg["leg_type"] == "response")
         assert api.get(f"/api/payloads/{returned['payload_hash']}").json()["content"] == {"outputs": ["only B"]}
+
+
+def test_unrelated_previous_response_does_not_invalidate_exact_history_item(api_server, configured_db):
+    with (
+        httpx.Client(base_url=f"http://127.0.0.1:{api_server.port}") as api,
+        _processor(configured_db) as process,
+    ):
+        _capture(api, process, "proposal", [_call(item_id="item-a")], thread="caller", response=True)
+        origin, = _native_tools(api)
+        _capture(api, process, "history", [_call(item_id="item-a"), _output("from A")],
+                 thread="reporter", previous_response="unrelated")
+        current, = _native_tools(api)
+        assert current["id"] == origin["id"]
+        assert current["caller_entity_id"] == origin["caller_entity_id"]
+        returned = next(leg for leg in current["legs"] if leg["leg_type"] == "response")
+        assert api.get(f"/api/payloads/{returned['payload_hash']}").json()["content"] == {"outputs": ["from A"]}

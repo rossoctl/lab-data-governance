@@ -822,7 +822,7 @@ class ReviewParser:
                 "source": self._source(pointer + "/" + field) | {"carrier": "body"},
             }
             for field in ("created_at", "completed_at")
-            if type(value.get(field)) in (int, float) and value[field] >= 0
+            if type(value.get(field)) in (int, float, Decimal) and value[field] >= 0
         ]
 
     def _provider(self, payload, pointer="", transport_ended=True):

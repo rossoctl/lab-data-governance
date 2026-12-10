@@ -8,7 +8,7 @@ import logging
 import threading
 from uuid import UUID, uuid4
 
-from data_governance import db
+from data_governance import db, json_numbers
 from data_governance.processors import _driver
 
 from . import metrics, projection, verdict
@@ -115,11 +115,11 @@ def _write_verdict(tx: db.Transaction, payload: Payload, v: verdict.Verdict) -> 
 
 def _fetch_batch(tx: db.Transaction, cursor: int, limit: int) -> list[Payload]:
     rows = tx.fetch_all(
-        "SELECT content_hash, content, seq "
+        "SELECT content_hash, content::text, seq "
         "FROM interaction_payloads WHERE seq > %s ORDER BY seq ASC LIMIT %s",
         (cursor, limit),
     )
-    return [Payload(content_hash=r[0], content=r[1], seq=int(r[2])) for r in rows]
+    return [Payload(content_hash=r[0], content=json_numbers.loads(r[1]), seq=int(r[2])) for r in rows]
 
 
 def _spec() -> _driver.StreamSpec[Payload]:
@@ -305,13 +305,13 @@ def _claim_retry(tx: db.Transaction, model_version: int) -> tuple[Payload, UUID]
     if claimed is None:
         return None
     payload = tx.fetch_one(
-        "SELECT content FROM interaction_payloads WHERE content_hash = %s AND seq = %s",
+        "SELECT content::text FROM interaction_payloads WHERE content_hash = %s AND seq = %s",
         (payload_hash, payload_seq),
     ) if current else None
     if payload is None:
         _finish(tx, Payload(payload_hash, None, payload_seq), attempt, None, None, None)
         return None
-    return Payload(payload_hash, payload[0], payload_seq), attempt
+    return Payload(payload_hash, json_numbers.loads(payload[0]), payload_seq), attempt
 
 
 def _recover(lock: db.SessionLock) -> None:

@@ -1,13 +1,12 @@
 """Explicit cleanup of one Cortex exchange selected by capture incarnation."""
 
-import json
 from dataclasses import dataclass
 from datetime import datetime
 from uuid import UUID
 
 from psycopg.types.json import Jsonb
 
-from data_governance import db
+from data_governance import db, json_numbers
 from data_governance.processors.leg_ready import driver as readiness
 from data_governance.processors.native_publication import lock_publication
 from data_governance.processors.risk.trace_trigger import driver as trace_risk
@@ -129,7 +128,7 @@ def _remove_body(tx: db.Transaction, owner: str, capture_id: UUID) -> None:
     )
     if interpretation:
         content, reported_context, fingerprint = interpretation
-        view = json.loads(content) if content else {}
+        view = json_numbers.loads(content) if content else {}
         # Keep compact metadata for late pairing and existing diagnostics.
         # Content reads use raw_available and never expose this as a view.
         compact = {key: view[key] for key in (
@@ -169,7 +168,7 @@ def _remove_body(tx: db.Transaction, owner: str, capture_id: UUID) -> None:
             UPDATE capture_interpretations SET content = %s, reported_context = %s
             WHERE capture_id = %s
             """,
-            (json.dumps(compact, ensure_ascii=True).encode("ascii"),
+            (json_numbers.dumps(compact).encode("ascii"),
              Jsonb(retained_context), capture_id),
         )
     tx.execute("DELETE FROM capture_chunks WHERE capture_id = %s", (capture_id,))

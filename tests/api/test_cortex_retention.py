@@ -314,3 +314,51 @@ def test_cleanup_and_retraction_serialize_on_the_same_capture(api_server, config
         assert api.get(capture["links"]["raw"]).status_code == 410
         assert api.get(capture["links"]["self"]).json()["data"]["raw"]["availability"] == "removed"
         assert api.get(f"{_COLLECTION}/request-1/decision").json() == _ALLOW
+
+
+def test_fractional_provider_time_survives_cleanup_and_late_pairing(api_server, configured_db, monkeypatch):
+    from decimal import Decimal
+
+    from tests.api.test_cortex_native_publication import _native, _source_facts
+    from tests.api.test_cortex_response_content import _envelope
+
+    monkeypatch.setenv("RISK_INHERITED_LABELS", "on")
+    literal = "1700000000.50000000001"
+    response = _envelope(
+        b'{"object":"response","created_at":' + literal.encode()
+        + b',"output":[{"type":"function_call","id":"proposal","call_id":"call","name":"lookup","arguments":"{}"}]}',
+    )
+    with (
+        httpx.Client(base_url=f"http://127.0.0.1:{api_server.port}") as api,
+        _processor(configured_db) as worker,
+    ):
+        assert api.post(_COLLECTION, json=response).status_code == 201
+        assert api.post(f"{_COLLECTION}/response-1/ready", json={}).status_code == 200
+        content = _content_link(api, worker, "response-1")
+        document = api.get(content)
+        stamp, = json.loads(document.content, parse_float=Decimal)["data"]["provider"]["timestamps"]
+        assert stamp["value"] == Decimal(literal)
+        assert stamp["clock"] == "provider" and stamp["units"] == "unix_seconds"
+        assert stamp["source"]["json_pointer"] == "/created_at"
+        capture = _diagnostic(api, "response-1")
+        native_url = capture["links"]["interaction"]
+
+        def fact_timestamps():
+            detail = json.loads(api.get(native_url).content, parse_float=Decimal)
+            facts = _source_facts(detail)
+            captured, = [item for item in facts["evidence"]["items"]
+                         if item["evidence_kind"] == "captured" and item["origin_leg"] == "response"]
+            proposed, = [item for item in facts["evidence"]["items"] if item["evidence_kind"] == "related_proposal"]
+            return captured["supplied_timestamps"], proposed["timing"]["response_supplied"]
+
+        assert fact_timestamps() == ([stamp], [stamp])
+        _drain_analysis()
+        assert _operator(configured_db, "cleanup", "cortex", capture["id"]) == {"captures": 1, "removal": "bodies"}
+        assert api.get(capture["links"]["raw"]).status_code == 410
+
+        request = _request(b'{"input":"late context"}')
+        request["headers"] |= {"X-Codex-Session-Id": ["late-context"], "Thread-Id": ["thread"]}
+        assert api.post(_COLLECTION, json=request).status_code == 201
+        _content_link(api, worker)
+        assert _native(api, "request-1")["data"]["id"] == native_url.rsplit("/", 1)[-1]
+        assert fact_timestamps() == ([stamp], [stamp])
