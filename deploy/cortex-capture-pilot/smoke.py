@@ -30,23 +30,29 @@ def run_kube(args: list[str], timeout: int = 10) -> str:
 
 def diagnostics(origin: str, instance: str) -> dict[str, dict]:
     base = "/api/sources/cortex/diagnostics?limit=100"
-    path = base
-    items = {}
-    for _ in range(20):
-        try:
-            _, body, _ = read(origin, path)
-        except HTTPError as exc:
-            if exc.code == 404 and path == base:
-                return {}
-            raise
-        data = json.loads(body)
-        items.update((item["id"], item) for item in data["items"]
-                     if item["producer_instance_id"] == instance)
-        cursor = data["page"]["next_cursor"]
-        if not cursor:
-            return items
-        path = base + "&cursor=" + UUID(cursor).hex
-    raise RuntimeError("Source listing exceeded the pilot's diagnostic page budget")
+    for _ in range(3):
+        path = base
+        items = {}
+        for _ in range(20):
+            try:
+                _, body, _ = read(origin, path)
+            except HTTPError as exc:
+                if exc.code == 404 and path == base:
+                    return {}
+                if exc.code != 409 or path == base:
+                    raise
+                # A new publication invalidated the page cursor. Start a fresh listing.
+                break
+            data = json.loads(body)
+            items.update((item["id"], item) for item in data["items"]
+                         if item["producer_instance_id"] == instance)
+            path = data["links"].get("next")
+            if not path:
+                return items
+        else:
+            raise RuntimeError("Source listing exceeded the pilot's diagnostic page budget")
+        time.sleep(0.2)
+    raise RuntimeError("Source listing changed during all three diagnostic attempts")
 
 
 def main() -> None:
