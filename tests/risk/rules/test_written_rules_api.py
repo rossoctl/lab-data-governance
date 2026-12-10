@@ -146,6 +146,17 @@ def test_no_sentences_when_the_catalogue_cannot_be_read(monkeypatch, caplog):
     assert "CatalogUnavailable" in caplog.text and "gone" not in caplog.text
 
 
+@pytest.mark.parametrize("error", [ValueError("not JSON"), written.WriteRefused(["bad scope"])],
+                         ids=["unparseable-catalogue", "refused-scope"])
+def test_no_sentences_when_a_read_is_refused(monkeypatch, error):
+    class _Refusing:
+        def stored(self, kind, agent):
+            raise error
+
+    monkeypatch.setattr(written, "store", lambda: _Refusing())
+    assert written.sentences(["agent/x/R1"]) == []
+
+
 def test_without_the_switch_the_endpoints_are_not_mounted(configured_db, monkeypatch):
     monkeypatch.setattr(risk_config, "WRITTEN_POLICIES", False)
     assert TestClient(build_app()).put(ORG, json=_write(_rule())).status_code in (404, 405)

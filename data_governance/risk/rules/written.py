@@ -147,7 +147,9 @@ def sentences(rule_keys: list[str]) -> list[str]:
     rules_store = store()
     try:
         writes = [w for w in (rules_store.stored(kind, agent) for kind, agent in scopes) if w is not None]
-    except (CatalogUnavailable, OSError) as exc:
+    except (CatalogUnavailable, OSError, ValueError, WriteRefused) as exc:
+        # An unreadable catalogue (missing, or not JSON: a ValueError), or a key naming
+        # a scope the store refuses: the verdict is answered without sentences.
         log.warning("written rules: no sentences, the catalogue could not be read (%s)", type(exc).__name__)
         return []
     text = {r["rule_id"]: r["source_text"] for w in writes for r in w.keyed_rules()}

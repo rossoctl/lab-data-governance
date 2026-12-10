@@ -19,7 +19,8 @@
 # truth and cannot drift from a second copy pasted into YAML. A policy change
 # is: edit the catalog, re-run the script, restart the pod. The ConfigMap
 # (and so the policy) survives pod restarts; real-OPA coverage for the
-# compiled policy runs via tests/risk/rules/test_rego_opa.py (-m opa).
+# compiled policy runs in sentry's tests/data_rules/test_rego_opa.py and dg's
+# tests/risk/rules/test_policy_text_scenarios.py (-m opa).
 #
 # OPA's REST API is unauthenticated and can replace or delete the loaded
 # policy, so ingress is restricted to the leg-ready consumer by

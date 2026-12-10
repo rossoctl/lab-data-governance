@@ -309,8 +309,9 @@ uv run pytest
 uv run pytest -m opa
 ```
 
-OPA-dependent tests are marked `@pytest.mark.opa` (module-level in
-`tests/risk/rules/test_rego_opa.py`) and are **deselected by default** via
+OPA-dependent tests are marked `@pytest.mark.opa` (for example
+`tests/risk/rules/test_policy_text_scenarios.py`; the compiler's own OPA tests are
+sentry's, `tests/data_rules/test_rego_opa.py` in s-and-p-team/sentry) and are **deselected by default** via
 `pyproject.toml`'s `addopts = "-ra -m 'not opa'"`. Run them explicitly with
 `-m opa` when changing anything under `risk/rules/` (the JSON→Rego compiler,
 the combining semantics, or the catalog itself) — these tests bridge the
@@ -319,10 +320,10 @@ which the mocked/pure-Python tests cannot verify.
 
 Relevant test locations:
 - `tests/risk/test_config.py` — config defaults and overrides
-- `tests/risk/rules/test_rego_opa.py` — compiler-to-live-OPA bridge (`-m opa`)
+- `tests/risk/rules/test_policy_text_scenarios.py` — the 46 scenarios through dg's write path and a live OPA (`-m opa`)
 - `tests/risk/engine/test_anchor_facts.py` — anchor-fact extraction, evidence
   gathering (no OPA needed)
-- `tests/risk/engine/test_compute.py`, `test_trace_compute.py`, `test_utils.py`
+- `tests/risk/engine/test_compute.py`, `test_trace_compute.py`
   — engine unit tests
 - `tests/risk/alerts/` — alert generation, supersession, title/description,
   and the two concurrency guards
