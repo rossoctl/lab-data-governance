@@ -12,7 +12,7 @@ import httpx
 import pytest
 
 from data_governance.risk import config as risk_config
-from data_governance.risk.engine.opa import create_opa_client
+from data_governance.risk.engine.opa import create_opa_client, deadline_seconds
 
 
 def _opa_input(**overrides) -> dict:
@@ -60,3 +60,13 @@ def test_create_opa_client_uses_config_defaults(monkeypatch: pytest.MonkeyPatch)
     assert calls["n"] == 1
 
 
+
+
+def test_the_call_keeps_every_attempt_its_full_timeout():
+    # sentry bounds a whole evaluate at 4 s by default (sized for DAM's gate); dg's attempt
+    # alone may take RISK_OPA_TIMEOUT_SECONDS (5 s), so dg passes a deadline that fits every
+    # attempt and the longest wait between them.
+    client = create_opa_client(base_url="http://opa.test", timeout_seconds=5, max_retries=2)
+    assert client._deadline == deadline_seconds(5, 2) == 5 * 3 + 1 * 2
+    assert deadline_seconds(5, 0) == 5
+    assert deadline_seconds(1, -1) == 4  # sentry's default stays the floor; a negative is no retry
