@@ -196,8 +196,11 @@ def test_stream_call_ids_cannot_collapse_distinct_output_occurrences(api_server,
         exchange = _native(api, "response-1")["data"]
         proposals = [api.get(link["links"]["interaction"]).json()["data"] for link in exchange["tool_proposals"]]
         assert [call["proposal"]["source"]["output_index"] for call in proposals] == [3, 6]
-        assert [call["proposal"]["source"]["event_index"] for call in proposals] == [2, 3]
-        assert [call["proposal"]["timing"]["response_supplied"][0]["source"]["event_index"] for call in proposals] == [1, 1]
+        assert [call["proposal"]["source"]["event_index"] for call in proposals] == [1, 2]
+        for call in proposals:
+            claim, = call["proposal"]["timing"]["response_supplied"]
+            assert claim["source"]["event_index"] == 0
+            assert claim["source"]["json_pointer"] == "/response/created_at"
         assert {
             api.get(call["legs"]["request"]["links"]["payload"]).json()["content"]["value"]["which"]
             for call in proposals
