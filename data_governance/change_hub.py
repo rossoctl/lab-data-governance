@@ -61,7 +61,7 @@ class ChangeHub:
         self._dsn = dsn
         self._channels = tuple(channels)
         self._loop: asyncio.AbstractEventLoop | None = None
-        self._waiters: set[asyncio.Event] = set()
+        self._waiters: dict[asyncio.Event, frozenset[str]] = {}
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         #: Set while the ``LISTEN`` session is registered; cleared on any
@@ -94,18 +94,19 @@ class ChangeHub:
 
     # -- loop side ---------------------------------------------------------
 
-    def subscribe(self) -> asyncio.Event:
+    def subscribe(self, channels: Sequence[str] | None = None) -> asyncio.Event:
         """Register a waiter. Called on the loop thread by a stream."""
         event = asyncio.Event()
-        self._waiters.add(event)
+        self._waiters[event] = frozenset(self._channels if channels is None else channels)
         return event
 
     def unsubscribe(self, event: asyncio.Event) -> None:
-        self._waiters.discard(event)
+        self._waiters.pop(event, None)
 
-    def _wake_all(self) -> None:
-        for event in self._waiters:
-            event.set()
+    def _wake_channels(self, channels: set[str]) -> None:
+        for event, subscribed in self._waiters.items():
+            if not subscribed.isdisjoint(channels):
+                event.set()
 
     # -- hub thread ---------------------------------------------------------
 
@@ -113,12 +114,13 @@ class ChangeHub:
         assert self._dsn is not None
         while not self._stop.is_set():
             try:
-                with db.listen(self._channels, self._dsn) as listener:
+                with db.listen_payloads(self._channels, self._dsn) as listener:
                     self.connected.set()
                     log.info("change hub listening on %s", ", ".join(self._channels))
                     while not self._stop.is_set():
-                        if listener.wait(BACKSTOP_SECONDS) and self._loop is not None:
-                            self._loop.call_soon_threadsafe(self._wake_all)
+                        channels = {channel for channel, _ in listener.wait(BACKSTOP_SECONDS)}
+                        if channels and self._loop is not None:
+                            self._loop.call_soon_threadsafe(self._wake_channels, channels)
             except Exception as exc:  # noqa: BLE001 — any session fault → re-open
                 self.connected.clear()
                 if self._stop.is_set():

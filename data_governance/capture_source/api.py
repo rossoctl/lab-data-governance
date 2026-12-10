@@ -23,7 +23,7 @@ from starlette.routing import Route
 
 from data_governance import db
 
-from . import content_view, native_analysis, native_detail, navigation, observations, protocol, store
+from . import content_view, live, native_analysis, native_detail, navigation, observations, protocol, store
 from .location import Location
 from .protocol import CaptureError
 
@@ -1065,6 +1065,68 @@ async def _native_entity_analysis(request: Request) -> Response:
     return _metadata_reply(request, {"data": data, "scope": scope, "links": links}, _token(scope, data, links))
 
 
+@_capture_endpoint
+async def _catalogue_events(request: Request) -> Response:
+    source = _source_id(request) if "source_id" in request.path_params else None
+    scope = {"view": "source", "source_id": source} if source else {"view": "sources"}
+    links = _source_links(source) if source else {"self": "/api/sources"}
+    if source:
+        links["analysis"] = links["interactions"]
+    tokens = {}
+
+    def read(native: bool, analysis: bool) -> tuple[dict, str]:
+        with db.transaction() as tx:
+            count, metadata, transition = navigation.Browse(tx, source).live_state()
+            tokens["metadata"] = _token(count, metadata)
+            if source and native:
+                exists, state = native_detail.Browse(tx, source).state()
+                tokens["native"] = _token(exists, state)
+            if source and analysis:
+                tokens["analysis"] = _token(live.analysis_state(tx, source))
+        priority = _token(count, transition, tokens.get("native"), tokens.get("analysis"))
+        return _invalidation(scope, links, tokens), priority
+
+    return live.response(request.app.state.change_hub, read)
+
+
+def _invalidation(scope: dict, links: dict, tokens: dict) -> dict:
+    tokens = dict(sorted(tokens.items()))
+    return {
+        "scope": scope, "change_token": _token(scope, links, tokens),
+        "tokens": tokens, "links": links,
+    }
+
+
+@_capture_endpoint
+async def _exchange_events(request: Request) -> Response:
+    source = _source_id(request)
+    _, location, _ = _leg_location(request)
+    tokens = {}
+
+    def read(_native: bool, analysis: bool) -> tuple[dict, str]:
+        with db.transaction() as tx:
+            tx.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            current, state, transitions = live.exchange_state(tx, source, location, analysis=analysis)
+        target = current or location
+        links = _exchange_links(source, target.session_key.hex, target.thread_key.hex, target.exchange_key.hex)
+        if current and current != location:
+            links["current"] = links["self"]
+        scope = _nested_scope(source, location, None, "exchange")
+        current_tokens = {key: _token(source, location.exchange_key.hex, value) for key, value in state.items()}
+        for phase in ("request", "response"):
+            analysis_key = f"{phase}_analysis"
+            if not analysis and phase in state and analysis_key in tokens:
+                current_tokens[analysis_key] = tokens[analysis_key]
+            if f"{phase}_content" in current_tokens:
+                links[f"{phase}_content"] = links[phase] + "/content"
+        tokens.clear()
+        tokens.update(current_tokens)
+        priority_tokens = sorted((key, value) for key, value in tokens.items() if key.endswith(("_analysis", "_content")))
+        priority = _token(links, transitions, priority_tokens)
+        return _invalidation(scope, links, tokens), priority
+
+    return live.response(request.app.state.change_hub, read)
+
 
 def routes() -> list[Route]:
     return [
@@ -1073,7 +1135,9 @@ def routes() -> list[Route]:
         Route(_PRODUCER + "/{phase_id}/ready", _ready, methods=["POST"]),
         Route(_PRODUCER + "/{phase_id}/decision", _decision, methods=["GET"]),
         Route(_PRODUCER + "/{phase_id}/cancel", _cancel, methods=["POST"]),
+        Route("/api/sources/events", _catalogue_events, methods=["GET"]),
         Route("/api/sources", _catalogue_endpoint("sources"), methods=["GET"]),
+        Route(_SOURCE + "/events", _catalogue_events, methods=["GET"]),
         Route(_SOURCE, _catalogue_endpoint("sources", detail=True), methods=["GET"]),
         Route(_SOURCE + "/interactions", _native_list_endpoint("interactions"), methods=["GET"]),
         Route(_SOURCE + "/entities", _native_list_endpoint("entities"), methods=["GET"]),
@@ -1088,6 +1152,7 @@ def routes() -> list[Route]:
         Route(_THREAD, _catalogue_endpoint("threads", detail=True), methods=["GET"]),
         Route(_SESSION + "/exchanges", _catalogue_endpoint("exchanges"), methods=["GET"]),
         Route(_THREAD + "/exchanges", _catalogue_endpoint("exchanges"), methods=["GET"]),
+        Route(_EXCHANGE + "/events", _exchange_events, methods=["GET"]),
         Route(_EXCHANGE, _exchange_metadata, methods=["GET"]),
         Route(_LEG, _exchange_metadata, methods=["GET"]),
         Route(_LEG + "/content", _content_endpoint("overview"), methods=["GET"]),

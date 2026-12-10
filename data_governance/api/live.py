@@ -80,7 +80,7 @@ _KEEPALIVE = ": keepalive\n\n"
 
 
 async def _stream(hub: ChangeHub, trace_id: str) -> AsyncIterator[str]:
-    event = hub.subscribe()
+    event = hub.subscribe(CHANNELS)
     try:
         token = await asyncio.to_thread(retrieval.get_trace_version, trace_id)
         yield _sse_event(token)

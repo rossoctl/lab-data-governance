@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { Link, useLocation, useSearchParams } from 'react-router-dom';
+import { useEffect, useState } from 'react';
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Alert,
   Button,
@@ -23,6 +23,7 @@ import { SourceContent, type ContentSelection } from './SourceContent';
 import { NativeEntityLineage } from './SourceAnalysis';
 import { SourceRaw } from './SourceRaw';
 import { SourceNativeDetail, SourceNativeViews } from './SourceNative';
+import { useSourceLive } from '../lib/sourceLive';
 import { useSourceRead as useRead, sourceUiPath as uiPath, type Links, type Page, type ReadError } from '../lib/sourceRead';
 
 type Phase = 'request' | 'response';
@@ -38,6 +39,7 @@ type Metadata = {
   first_observed_at?: string;
   last_observed_at?: string;
   body_bytes?: number;
+  raw?: { availability: 'retained' | 'removed' };
   completed_at?: string | null;
   transport_eof_observed?: boolean;
   parsing_eligible?: boolean;
@@ -82,7 +84,7 @@ function Records({ url, heading, empty }: { url: string; heading: string; empty:
   const [nextUrl, showPage] = useState<string>();
   const query = useRead<Metadata>(nextUrl ?? url);
   if (query.isPending) return <Spinner aria-label={`Loading ${heading.toLowerCase()}`} />;
-  if (query.isError) return (
+  if (query.isError && !query.data) return (
     <Stack hasGutter>
       <StackItem><Problem error={query.error} /></StackItem>
       {nextUrl && <StackItem><Button variant="secondary" onClick={() => showPage(undefined)}>Restart list</Button></StackItem>}
@@ -116,6 +118,7 @@ function Records({ url, heading, empty }: { url: string; heading: string; empty:
           </Table>
         ) : <p>{empty}</p>}
       </StackItem>
+      {query.isError && <StackItem><Problem error={query.error} /></StackItem>}
       {(nextUrl || next) && (
         <StackItem>
           {nextUrl && <Button variant="secondary" onClick={() => showPage(undefined)}>First page</Button>}
@@ -177,9 +180,9 @@ function PhaseView({ url, contentSelection, selectContent }: {
   contentSelection?: ContentSelection;
   selectContent: (selection?: ContentSelection) => void;
 }) {
-  const query = useRead<Metadata>(url);
+  const query = useRead<Metadata>(url, { stayVisible: true });
   if (query.isPending) return <Spinner aria-label="Loading saved phase" />;
-  if (query.isError) return <Problem error={query.error} />;
+  if (query.isError && !query.data) return <Problem error={query.error} />;
   const { data, links } = query.data;
   if (!data) return null;
   const fields: [string, string | number | undefined][] = [
@@ -227,28 +230,47 @@ function PhaseView({ url, contentSelection, selectContent }: {
       {links.interaction && <StackItem><Link to={uiPath(links.interaction)}>Native interaction and DG analysis</Link></StackItem>}
       <StackItem>
         <Title headingLevel="h3" size="lg">Content</Title>
-        {links.content ? <SourceContent url={links.content} selection={contentSelection} select={selectContent} /> : <p>Readable content unavailable.</p>}
+        {data.raw?.availability === 'removed' ? <p>Captured content was removed.</p> : links.content ? <SourceContent url={links.content} selection={contentSelection} select={selectContent} /> : <p>Readable content unavailable.</p>}
       </StackItem>
     </Stack>
   );
 }
 
 function Exchange({ url }: { url: string }) {
-  const query = useRead<Metadata>(url);
+  const query = useRead<Metadata>(url, { stayVisible: true });
   const { search } = useLocation();
+  const navigate = useNavigate();
   const [parameters, setParameters] = useSearchParams();
   const [contentSelection, setContentSelection] = useState<Partial<Record<Phase, ContentSelection>>>({});
   const selection = parameters.get('phase');
+  const [initialPhase, setInitialPhase] = useState<Phase>();
+  const moved = query.error?.code === 'context_changed' ? query.error.links?.current : undefined;
+  const source = url.split('/').slice(0, 4).join('/');
+  const exchange = url.split('/').at(-1);
   const phases = query.data?.data?.phases;
-  const defaultPhase = phases?.response.saved && !phases.request.saved ? 'response' : 'request';
+  const observedPhase = phases?.response.saved && !phases.request.saved ? 'response' : 'request';
+  useEffect(() => {
+    if (phases) setInitialPhase(previous => previous ?? observedPhase);
+  }, [phases, observedPhase]);
+  const defaultPhase = initialPhase ?? observedPhase;
   const phase = selection === 'request' || selection === 'response' ? selection : defaultPhase;
+  useEffect(() => {
+    if (moved && moved.startsWith(source + '/sessions/') && moved.endsWith('/exchanges/' + exchange)) {
+      const current = new URLSearchParams(search);
+      if (initialPhase) current.set('phase', phase);
+      const next = current.toString();
+      navigate(uiPath(moved, next ? '?' + next : ''), { replace: true, preventScrollReset: true });
+    }
+  }, [moved, source, exchange, search, initialPhase, phase, navigate]);
   if (query.isPending) return <Spinner aria-label="Loading exchange" />;
-  if (query.isError) return <Problem error={query.error} search={search} />;
+  if (query.isError && !query.data) return <Problem error={query.error} search={search} />;
   const { data, links } = query.data;
   if (!data) return null;
   const linkedValue = parameters.get('source_value');
-  const linkedItem = linkedValue?.startsWith(links[phase] + '/content/items/');
-  const linkedFullValue = linkedValue?.startsWith(links[phase] + '/values/');
+  const inExchange = (suffix: string) => linkedValue?.startsWith(source + '/sessions/') &&
+    linkedValue.includes(`/exchanges/${exchange}/${phase}/${suffix}`);
+  const linkedItem = inExchange('content/items/');
+  const linkedFullValue = inExchange('values/');
   const linkedSelection: ContentSelection | undefined = linkedValue && (linkedItem || linkedFullValue)
     ? { url: linkedValue, kind: linkedItem ? 'item' : 'value', title: linkedItem ? 'Captured item' : 'Full value' }
     : undefined;
@@ -261,8 +283,7 @@ function Exchange({ url }: { url: string }) {
         <Tabs aria-label="Exchange phases" activeKey={phase} onSelect={(_event, key) => {
           setParameters(previous => {
             const next = new URLSearchParams(previous);
-            if (key === defaultPhase) next.delete('phase');
-            else if (key === 'request' || key === 'response') next.set('phase', key);
+            if (key === 'request' || key === 'response') next.set('phase', key);
             return next;
           });
         }}>
@@ -270,7 +291,7 @@ function Exchange({ url }: { url: string }) {
           <Tab eventKey="response" title={<TabTitleText>Response</TabTitleText>} />
         </Tabs>
         {data.phases?.[phase].saved
-          ? <PhaseView key={links[phase]} url={links[phase]} contentSelection={contentSelection[phase] ?? linkedSelection}
+          ? <PhaseView key={phase} url={links[phase]} contentSelection={contentSelection[phase] ?? linkedSelection}
             selectContent={item => {
               setContentSelection(previous => ({ ...previous, [phase]: item }));
               if (!item && linkedSelection) {
@@ -288,7 +309,7 @@ function Exchange({ url }: { url: string }) {
 function Detail({ url, kind }: { url: string; kind: 'source' | 'session' | 'thread' | 'diagnostic' }) {
   const query = useRead<Metadata>(url);
   if (query.isPending) return <Spinner aria-label={`Loading ${kind}`} />;
-  if (query.isError) return <Problem error={query.error} />;
+  if (query.isError && !query.data) return <Problem error={query.error} />;
   const { data, links } = query.data;
   if (!data) return null;
   return (
@@ -330,6 +351,10 @@ export function SourcesPage() {
   const url = `/api${pathname}`;
   const parts = pathname.split('/').filter(Boolean);
   const last = parts[parts.length - 1];
+  const exchangeUrl = parts.at(-2) === 'exchanges' ? url : undefined;
+  const { mode, last: refreshed, fetching, stale, unavailable } = useSourceLive(
+    parts.length > 1 ? `/api/sources/${parts[1]}` : '/api/sources', exchangeUrl,
+  );
   let view;
   if (parts.length === 1 || ['sessions', 'threads', 'diagnostics'].includes(last)) {
     const heading = showState(last);
@@ -352,5 +377,16 @@ export function SourcesPage() {
     const kind = section === 'sessions' ? 'session' : section === 'threads' ? 'thread' : section === 'diagnostics' ? 'diagnostic' : 'source';
     view = <Detail key={url} url={url} kind={kind} />;
   }
-  return <PageSection>{view}</PageSection>;
+  return (
+    <PageSection>
+      <div aria-label="Source refresh" role="status" className="pf-v5-u-mb-md">
+        <Label color={mode === 'Live' ? 'green' : 'grey'}>{mode}</Label>{' '}
+        {!!fetching && !!refreshed && <Label color="blue">Updating</Label>}{' '}
+        {!!stale && <Label color="orange">Stale</Label>}{' '}
+        {!!unavailable && <Label color="orange">Unavailable</Label>}{' '}
+        {!!refreshed && <>Last refresh <time dateTime={new Date(refreshed).toISOString()}>{new Date(refreshed).toLocaleTimeString()}</time></>}
+      </div>
+      {view}
+    </PageSection>
+  );
 }

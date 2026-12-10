@@ -28,7 +28,7 @@ function JsonEvidence({ label, value }: { label: string; value: object }) {
 function RiskHistory({ url }: { url: string }) {
   const query = useSourceRead<Analysis>(url);
   if (query.isPending) return <Spinner aria-label="Loading risk history" />;
-  if (query.isError) return <Alert isInline variant="danger" title={query.error.message} />;
+  if (query.isError && !query.data) return <Alert isInline variant="danger" title={query.error.message} />;
   const items = query.data.items;
   return items && <JsonEvidence label="Risk history" value={items} />;
 }
@@ -36,7 +36,7 @@ function RiskHistory({ url }: { url: string }) {
 function AnalysisPanel({ url, title }: { url: string; title: string }) {
   const query = useSourceRead<Analysis>(url);
   if (query.isPending) return <Spinner aria-label={`Loading ${title.toLowerCase()}`} />;
-  if (query.isError) return <Alert isInline variant="danger" title={query.error.message} />;
+  if (query.isError && !query.data) return <Alert isInline variant="danger" title={query.error.message} />;
   const { data, links } = query.data;
   if (!data) return null;
   return <section aria-label={title}>

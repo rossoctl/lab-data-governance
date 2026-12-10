@@ -78,7 +78,7 @@ _ANALYSIS_STATUS = """
 _INTERPRETATION_COLUMNS = f"""
     context.session_key, context.thread_key, context.exchange_key,
     interpretation.status, interpretation.projection, {_ANALYSIS_STATUS},
-    {_SOURCE_INTERACTION_ID}, native_leg.leg_type IS NOT NULL
+    {_SOURCE_INTERACTION_ID}, native_leg.leg_type IS NOT NULL, encode(interpretation.fingerprint, 'hex')
 """
 
 
@@ -105,6 +105,7 @@ class CaptureInput:
     interpretation: dict | None = None
     native_interaction_id: str | None = None
     native_leg: bool = False
+    content_fingerprint: str | None = None
 
 
 def _queue_work(tx: db.Transaction, capture_id: UUID, input_revision: int, ending: str) -> None:
@@ -320,12 +321,12 @@ def cancel(source_id: str, instance_id: str, phase_id: str, fingerprint: str) ->
 
 
 def _capture_record(row: tuple) -> CaptureInput:
-    *capture_columns, session, thread, exchange, status, projection, analysis, interaction_id, native_leg = row
+    *capture_columns, session, thread, exchange, status, projection, analysis, interaction_id, native_leg, content_fingerprint = row
     return CaptureInput(
         *capture_columns,
         location=Location(session, thread, exchange) if session else None,
         interpretation={"status": status, "projection": projection, "analysis": analysis} if status else None,
-        native_interaction_id=interaction_id, native_leg=native_leg,
+        native_interaction_id=interaction_id, native_leg=native_leg, content_fingerprint=content_fingerprint,
     )
 
 

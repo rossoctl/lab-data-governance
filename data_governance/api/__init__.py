@@ -75,7 +75,7 @@ from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
 from data_governance import db, retrieval
-from data_governance.capture_source import api as capture_api
+from data_governance.capture_source import api as capture_api, live as capture_live
 from data_governance.risk.api import http as risk_http
 from data_governance.risk.api import (
     alert_routes,
@@ -84,7 +84,7 @@ from data_governance.risk.api import (
     rules_routes,
 )
 from data_governance.risk.rules import catalog
-from data_governance.api.live import ChangeHub, trace_events_handler
+from data_governance.api.live import CHANNELS, ChangeHub, trace_events_handler
 
 __all__ = ["SpansApiServer", "build_app"]
 
@@ -891,7 +891,7 @@ def build_app(
         exception_handlers={catalog.CatalogUnavailable: _catalog_unavailable_handler},
     )
     app.state.hide_connect_only_traces = hide_connect_only_traces
-    app.state.change_hub = ChangeHub(listen_dsn)
+    app.state.change_hub = ChangeHub(listen_dsn, channels=(*CHANNELS, *capture_live.CHANNELS))
     return app
 
 
