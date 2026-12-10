@@ -373,6 +373,7 @@ def _record_params(
     classifications: dict,
     decision: utils.PolicyDecision,
     inherited: labels.Inherited | None = None,
+    capture_input: dict | None = None,
 ) -> tuple[dict, dict]:
     """Build the params dict for both the insert and the idempotency
     comparison, returned together so callers can't drift them apart.
@@ -393,6 +394,8 @@ def _record_params(
     """
     legs_evidenced = utils.legs_evidenced(legs)
     classification_summary = utils.classification_summary(classifications, inherited)
+    if capture_input is not None:
+        classification_summary["capture_input"] = capture_input
     confidence = utils.quantize_confidence(decision.confidence)
     fired_rule_ids = [r for r in decision.triggered_rules if r != FALLBACK_RULE_ID]
     policy_event_count = 1 if fired_rule_ids else 0
@@ -475,6 +478,7 @@ def prepare_interaction_risk(
         classifications=evidence.classifications,
         decision=decision,
         inherited=evidence.inherited,
+        capture_input=evidence.capture_input,
     )
 
     def write(tx: db.Transaction) -> None:

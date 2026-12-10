@@ -126,6 +126,7 @@ was exhaustively traced".
 from __future__ import annotations
 
 from collections import deque
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 
 from data_governance import db
@@ -900,7 +901,7 @@ def _fetch_entities(
 
 
 def get_lineage_graph(
-    trace_id: str, entity_id: str, direction: str, source: str
+    trace_id: str, entity_id: str, direction: str, source: str, *, tx: db.Transaction | None = None,
 ) -> GetLineageGraphResult:
     """Walk one trace's lineage for *source*, from *entity_id*, upstream or downstream.
 
@@ -968,7 +969,7 @@ def get_lineage_graph(
             "source is required: a data source natural key, as listed by "
             "the data-lineage-summary read's `sources`"
         )
-    with db.transaction() as tx:
+    with (db.transaction() if tx is None else nullcontext(tx)) as tx:
         if not _lineage_tables_exist(tx):
             # No status either: the table it lives in may be equally absent, and
             # `_trace_status` is not safe to call before the probe.

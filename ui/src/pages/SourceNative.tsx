@@ -4,6 +4,7 @@ import { Link, useLocation, useSearchParams } from 'react-router-dom';
 import { Alert, Button, Label, Spinner, Stack, StackItem, Tab, Tabs, TabTitleText, Title } from '@patternfly/react-core';
 
 import { DetailList } from '../components/DetailList';
+import { NativeAnalysisPanels } from './SourceAnalysis';
 import { InteractionDiagram } from '../components/InteractionDiagram';
 import { EntitiesTable } from '../components/flow/EntitiesTable';
 import { InteractionsTable } from '../components/flow/InteractionsTable';
@@ -236,7 +237,8 @@ function EvidenceLinks({ item }: { item: Evidence }) {
       )}
       {roles.map(([name, label]) => item.links[name] &&
         <Link className="pf-v5-u-mr-sm" key={name} to={sourceUiPath(item.links[name])}>{label}</Link>)}
-      {item.links.diagnostic && !item.links.leg && <Link to={sourceUiPath(item.links.diagnostic)}>Original capture</Link>}
+      {item.links.diagnostic && <Link className="pf-v5-u-mr-sm" to={sourceUiPath(item.links.diagnostic)}>Original capture</Link>}
+      {item.links.lineage && <Link className="pf-v5-u-mr-sm" to={sourceUiPath(item.links.lineage)}>Entity data lineage</Link>}
       {['related_proposal', 'related_report', 'candidate_proposal'].includes(item.evidence_kind) && item.links.interaction && (
         <Link className="pf-v5-u-mr-sm" to={sourceUiPath(item.links.interaction)}>
           {item.evidence_kind === 'candidate_proposal' ? 'Candidate proposal' : 'Tool interaction'}
@@ -298,8 +300,11 @@ export function SourceNativeDetail({ url, onClose }: { url: string; onClose?: ()
             </Link>
           )}
           {baseFacts.links?.canonical_interaction && (
-            <Link to={sourceUiPath(baseFacts.links.canonical_interaction)}>Current tool interaction</Link>
+            <Link className="pf-v5-u-mr-sm" to={sourceUiPath(baseFacts.links.canonical_interaction)}>Current tool interaction</Link>
           )}
+          {[baseFacts.caller, baseFacts.target].map((participant, index) => participant?.links.self && (
+            <Link className="pf-v5-u-mr-sm" key={index} to={sourceUiPath(participant.links.self)}>{participant.display_name}</Link>
+          ))}
           {Object.entries(baseFacts.legs ?? {}).map(([phase, leg]) => leg.links.native_payload && (
             <a className="pf-v5-u-mr-sm" key={phase} href={leg.links.native_payload}>Native {phase} payload</a>
           ))}
@@ -311,6 +316,7 @@ export function SourceNativeDetail({ url, onClose }: { url: string; onClose?: ()
           <ul>{facts?.evidence?.items.map(item => <EvidenceLinks key={item.id} item={item} />)}</ul>
           <Paging active={page} next={current?.links.evidence_next} setPage={setPage} />
         </StackItem>
+        {base && <NativeAnalysisPanels links={base.links} />}
       </Stack>
     </section>
   );

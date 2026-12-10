@@ -64,7 +64,7 @@ from __future__ import annotations
 
 import datetime as dt
 from collections.abc import Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import dataclasses
 from dataclasses import dataclass, field
 from typing import Any
@@ -518,10 +518,10 @@ def _cursor_predicate(cursor: dict[str, Any], *, sort: str) -> tuple[str, list[A
 # ---------------------------------------------------------------------------
 
 
-def get_interaction_risk(interaction_id: str) -> InteractionRiskView | None:
+def get_interaction_risk(interaction_id: str, *, tx: db.Transaction | None = None) -> InteractionRiskView | None:
     """The latest version of one interaction's risk record, or ``None`` if
     absent (unknown id, or migration 0016 hasn't run)."""
-    with db.transaction() as tx:
+    with (db.transaction() if tx is None else nullcontext(tx)) as tx:
         if not _risk_tables_exist(tx):
             return None
         row = tx.fetch_one(
@@ -576,10 +576,11 @@ def get_interaction_risk_history(
     *,
     cursor: dict[str, Any] | None = None,
     limit: int = 50,
+    tx: db.Transaction | None = None,
 ) -> InteractionRiskPage:
     """All versions of one interaction's risk record, ascending by version
     (AC-DAS-017). Empty page for an unknown id or before migration 0016."""
-    with db.transaction() as tx:
+    with (db.transaction() if tx is None else nullcontext(tx)) as tx:
         if not _risk_tables_exist(tx):
             return InteractionRiskPage()
 
