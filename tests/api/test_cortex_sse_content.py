@@ -125,8 +125,10 @@ def test_fragmented_sse_matches_equivalent_json_and_remains_open_until_ready(api
         body_leg, = [leg for leg in native_body["data"]["legs"] if leg["leg_type"] == "response"]
         stream_facts = _source_facts(native_stream)
         body_facts = _source_facts(native_body)
-        stream_capture, = [item for item in stream_facts["evidence"]["items"] if item["evidence_kind"] == "captured"]
-        body_capture, = [item for item in body_facts["evidence"]["items"] if item["evidence_kind"] == "captured"]
+        stream_capture, = [item for item in stream_facts["evidence"]["items"]
+                           if item["evidence_kind"] == "captured" and item["origin_leg"] == "response"]
+        body_capture, = [item for item in body_facts["evidence"]["items"]
+                         if item["evidence_kind"] == "captured" and item["origin_leg"] == "response"]
         payload = api.get(stream_facts["legs"]["response"]["links"]["native_payload"]).json()["content"]
         assert payload == api.get(body_facts["legs"]["response"]["links"]["native_payload"]).json()["content"]
         assert stream_leg["payload_hash"] == body_leg["payload_hash"]
