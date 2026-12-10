@@ -165,16 +165,20 @@ def test_without_the_switch_the_endpoints_are_not_mounted(configured_db, monkeyp
 
 
 def test_the_start_up_publish_waits_for_a_writer_holding_the_lock(configured_db, monkeypatch):
-    # A write holds sentry's advisory lock from its read to its publish; publish_stored takes the
-    # same lock, so it never publishes an older policy over a write that commits meanwhile.
+    # A write holds sentry's advisory lock (LOCK_KEY) from its read to its publish; sentry's
+    # publish_stored, which dg's calls, composes and publishes under the same lock (the store's
+    # publish_composed), so it never publishes an older policy over a write that commits meanwhile.
+    import importlib
     import threading
 
     import psycopg
-    from sentry.store.postgres.rules import LOCK_KEY
+    from sentry.store.postgres import LOCK_KEY
+
+    # The module, not sentry.store's function of the same name.
+    sentry_publish = importlib.import_module("sentry.store.publish")
 
     published: list[str] = []
-    monkeypatch.setattr(written, "_publish_stored",
-                        lambda store, opa, policy_id: published.append(policy_id) or store.composed())
+    monkeypatch.setattr(sentry_publish, "publish", lambda rego, opa, policy_id: published.append(policy_id))
     with psycopg.connect(configured_db, autocommit=True) as writer:
         writer.execute("SELECT pg_advisory_lock(%s)", (LOCK_KEY,))
         thread = threading.Thread(target=written.publish_stored)
