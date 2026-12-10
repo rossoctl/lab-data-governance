@@ -392,10 +392,13 @@ def reported_context(tx: db.Transaction, capture: CaptureInput) -> dict:
     return {"reported_identity": identity, "reported_identity_state": state}
 
 
-def exchange_inputs(tx: db.Transaction, source_id: str, exchange_key: UUID) -> list[CaptureInput]:
+def exchange_inputs(
+    tx: db.Transaction, source_id: str, exchange_key: UUID, *, include_metadata: bool = True,
+) -> list[CaptureInput]:
+    metadata = "capture.metadata" if include_metadata else "NULL"
     rows = tx.fetch_all(
         f"""
-        SELECT {_INPUT_COLUMNS}, capture.metadata, {_INTERPRETATION_COLUMNS}
+        SELECT {_INPUT_COLUMNS}, {metadata}, {_INTERPRETATION_COLUMNS}
         {_INPUT_WITH_PAIR}
         WHERE capture.source_id = %s AND context.exchange_key = %s
         ORDER BY capture.phase

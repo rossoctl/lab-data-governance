@@ -23,7 +23,7 @@ NATIVE = "dg_source_native"
 ANALYSIS = "dg_source_analysis"
 CHANNELS = (PROGRESS, TRANSITION, NATIVE, ANALYSIS)
 ANALYSIS_CHANNELS = (ANALYSIS,)
-NATIVE_CHANNELS = (NATIVE, TRANSITION, "dg_entity_ready", "dg_legs_inserted")
+NATIVE_CHANNELS = (NATIVE, TRANSITION)
 KEEPALIVE_SECONDS = 15.0
 COALESCE_SECONDS = 0.25
 
@@ -126,7 +126,7 @@ def exchange_state(
     tx: db.Transaction, source: str, location: Location, *, analysis: bool,
 ) -> tuple[Location | None, dict[str, object], list]:
     """Read only retained metadata and comparison tokens for this exchange."""
-    captures = store.exchange_inputs(tx, source, location.exchange_key)
+    captures = store.exchange_inputs(tx, source, location.exchange_key, include_metadata=False)
     if not captures:
         return None, {}, []
     current = captures[0].location

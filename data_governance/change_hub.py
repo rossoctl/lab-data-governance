@@ -1,4 +1,4 @@
-"""The change hub: one ``LISTEN`` session per process, fanned out to every waiter.
+"""The change hub: one ``LISTEN`` session per process, fanned out by channel.
 
 Shared by the UI-facing API (the trace page's change stream, :mod:`data_governance.api.live`)
 and the verdict service (:mod:`data_governance.risk.api.verdict_app`). It lives outside both so
@@ -42,7 +42,7 @@ RECONNECT_SECONDS = 2.0
 
 
 class ChangeHub:
-    """One ``LISTEN`` session per process, fanned out to every open stream.
+    """One ``LISTEN`` session per process, shared by open streams.
 
     Lives on ``app.state``. :meth:`start` is called from the app's lifespan with
     the running event loop; the hub thread then holds the session for the life
@@ -54,7 +54,7 @@ class ChangeHub:
 
     Waiters are plain :class:`asyncio.Event` objects, touched only on the loop
     thread: the hub thread hands each notification to the loop with
-    ``call_soon_threadsafe``, so no lock guards the set.
+    ``call_soon_threadsafe``, so no lock guards the waiter registry.
     """
 
     def __init__(self, dsn: str | None, channels: Sequence[str] = CHANNELS) -> None:
@@ -95,7 +95,7 @@ class ChangeHub:
     # -- loop side ---------------------------------------------------------
 
     def subscribe(self, channels: Sequence[str] | None = None) -> asyncio.Event:
-        """Register a waiter. Called on the loop thread by a stream."""
+        """Register a waiter on the loop thread for the given channels or all channels."""
         event = asyncio.Event()
         self._waiters[event] = frozenset(self._channels if channels is None else channels)
         return event

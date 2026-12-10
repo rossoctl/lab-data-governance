@@ -124,3 +124,31 @@ test('refresh Source diagnostics from the Source stream without an exchange subs
   await expect(page.getByRole('link', { name: instance })).toBeVisible({ timeout: 4_000 });
   expect([...new Set(streamPaths)]).toEqual(['/api/sources/cortex/events']);
 });
+
+test('revalidate conditionally on tab return and on the connected polling interval', async ({ page, request }) => {
+  test.skip(process.env.DG_CAPTURE_E2E !== '1', 'Requires a local DG API and running capture processor.');
+
+  const instance = `poll-live-${Date.now()}`;
+  const producer = `/api/v1/sources/cortex/instances/${instance}/reviews`;
+  expect((await request.post(producer, { data: {
+    id: instance, exchange_id: instance, phase: 'response', state: 'capturing', method: 'POST',
+    url: 'https://provider.invalid/v1/responses', status_code: 200, headers: {}, body_base64: 'e30=',
+  } })).status()).toBe(201);
+
+  const diagnostics = '/api/sources/cortex/diagnostics';
+  const conditional = () => page.waitForResponse(reply =>
+    new URL(reply.url()).pathname === diagnostics && reply.status() === 304);
+  await page.clock.install();
+  await page.goto('/ui/sources/cortex/diagnostics');
+  await expect(page.getByText('Live', { exact: true })).toBeVisible();
+  await expect(page.getByRole('link', { name: instance })).toBeVisible();
+
+  const returned = conditional();
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await returned;
+
+  const polled = conditional();
+  await page.clock.fastForward(30_000);
+  await polled;
+  await expect(page.getByText('Live', { exact: true })).toBeVisible();
+});
