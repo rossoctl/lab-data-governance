@@ -85,6 +85,8 @@ def test_report_across_agents_and_restarts_attaches_to_exact_origin(api_server, 
         assert detail == current
         proposed, reported = sorted(facts["evidence"]["items"], key=lambda item: item["evidence_kind"])
         assert proposed["origin_leg"] == "response"
+        assert proposed["reported_call_id"] == "Exact-7"
+        assert proposed["original_caller_entity_id"] == proposed["reporter_entity_id"] == original["caller_entity_id"]
         assert reported["origin_leg"] == "request" and reported["native_leg"] == "response"
         assert reported["reported_call_id"] == "Exact-7"
         assert reported["reporter_display_name"] == "reporter"

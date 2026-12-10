@@ -58,7 +58,7 @@ _EVIDENCE = """
         SELECT p.interaction_id, 'proposal', p.evidence->'proposal'->>'capture_phase',
                'request', 'proposed', p.evidence->'proposal'
         FROM publications p WHERE p.evidence ? 'proposal'
-    ), reports AS (
+    ), reports AS NOT MATERIALIZED (
         SELECT r.occurrence_id, r.owner_interaction_id, r.reference_id, r.interaction_id, r.active,
                r.evidence - 'reported_target' - 'reporter' - 'direct_item_reference' ||
                jsonb_build_object(
@@ -123,7 +123,7 @@ _EVIDENCE = """
         CROSS JOIN LATERAL jsonb_array_elements_text(p.evidence->'resolution'->'candidate_interaction_ids') c(id)
         JOIN messages m ON m.interaction_id = c.id
         WHERE %(kind)s = 'interaction' AND p.interaction_id = ANY(%(ids)s)
-          AND p.evidence->'resolution'->>'status' = 'ambiguous' AND m.kind = 'proposed'
+          AND p.evidence->'resolution'->>'status' IN ('ambiguous', 'unavailable') AND m.kind = 'proposed'
     )
 """
 

@@ -619,7 +619,10 @@ def _publish_proposals(tx: db.Transaction, prepared: Snapshot, projection: Proje
         write_publication(tx, prepared.exchange, proposal.id, projection.trace_id, {
             "mapping_version": MAPPING_VERSION,
             "provenance": "proposed",
-            "proposal": proposal.evidence,
+            "proposal": proposal.evidence | {
+                "reported_call_id": call_id, "original_caller_entity_id": projection.caller.id,
+                "reporter_entity_id": projection.caller.id,
+            },
             "lookup_key": tool_reports.lookup_key(projection.trace_id, call_id) if call_id else None,
             "proposal_payload_hash": proposal.payload[0] if proposal.payload else None,
             "execution": "unknown",
