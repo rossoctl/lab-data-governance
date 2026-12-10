@@ -61,7 +61,7 @@ classification = [
 # of its wheel's metadata, so a consumer sets it too): no nvidia-* or triton
 # packages in the classification image. On macOS PyPI's wheel is already CPU.
 [tool.uv.sources]
-sentry = { git = "https://github.com/s-and-p-team/sentry", rev = "a6176895a0dbeabfc95267df3bb75a43d75fed7c" }
+sentry = { git = "https://github.com/s-and-p-team/sentry", rev = "8b4253adc91dacf1820d822c3ce03f923a5b6d77" }
 torch = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux'" }]
 
 [[tool.uv.index]]

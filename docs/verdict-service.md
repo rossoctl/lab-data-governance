@@ -37,8 +37,9 @@ GitHub clones only, and `run-all.sh` runs the whole experiment and checks each s
 **The tier.** Leg-ready asks the policy per tier of evidence on one snapshot (classification; with
 `RISK_INHERITED_LABELS=on` the labels known inside the conversation; with `LABEL_CROSS_CONVERSATION=on` too the
 crossed labels), keeps the strictest decision on the catalog's enforcement order (among equals the highest tier's; an
-enforcement type the order does not rank, or none, ranks with `allow`, so a lower tier's `allow` never replaces the
-full evidence's answer, and a lower tier's `block` or `redact` does), and records the tier that decided it: the first
+enforcement type the order does not rank, or none, is restrictive (sentry's fail-closed rank, after `escalate`), so
+no lower tier's permissive answer (`allow`, `warn`, ...) replaces the full evidence's answer, and a lower tier's
+`block`, `redact` or `escalate` does; a version going from `allow` to such a type is `late`), and records the tier that decided it: the first
 tier that blocks, else the highest asked (`interaction_risk_tiers`, one row per record version, `0` with inherited
 labels off). A version's tier is the tier it was decided at when it was written: a later computation that reaches the
 same record at another tier writes nothing, so the stored and served tier stays. When a lower tier cannot be asked, a

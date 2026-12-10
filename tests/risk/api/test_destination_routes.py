@@ -33,9 +33,12 @@ def _resolve(client, host):
 def test_a_written_entry_decides_a_host_and_reaches_the_engine(client):
     response = client.put("/risk/destinations/writer-a", json={"entries": [_entry()]})
     assert response.status_code == 200, response.text
-    assert response.json() == {"source": "writer-a", "entries": [{**_entry(), "source": "writer-a"}]}
+    # A written entry's types always hold unknown beside its own (sentry 8927b40): a rule on
+    # unknown destinations catches a host a writer named as it catches an unnamed one.
+    stored = _entry(types=("external_api", "unknown"))
+    assert response.json() == {"source": "writer-a", "entries": [{**stored, "source": "writer-a"}]}
     answer = _resolve(client, "tool.example:443")
-    assert answer["data_destination"]["data_destination_types"] == ["external_api"]
+    assert answer["data_destination"]["data_destination_types"] == ["external_api", "unknown"]
     assert answer["entry"]["source"] == "writer-a"
     assert destinations.current().resolve("tool.example").entry.source == "writer-a"
 

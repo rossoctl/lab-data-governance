@@ -271,10 +271,12 @@ dg fills a flow's destination from the entry that matches its host:
   services, chat and code hosts the type enum names), and takes over the patterns of
   `RISK_INTERNAL_URL_WHITELIST_PATTERNS` as operator entries (category internal, trust level `UNKNOWN`, the meaning they
   have today).
-- **Another system** writes entries through the API. A written entry never makes a destination trusted: its trust level
-  is never a `TRUSTED_*` value, and its category is never `internal`, because an internal category would exempt the
-  host from every rule about external destinations, which is trusting it by another name. dg refuses such an entry
-  rather than changing it.
+- **Another system** writes entries through the API. A written entry never makes a destination safer than an unknown
+  one: its category must be `external` and its trust level `UNTRUSTED_EXTERNAL` (what a host no entry names gets), its
+  pattern at least a registrable domain (`tool.example`, `*.example.com`; never `*` or `*.com`) or a bounded network.
+  dg refuses such an entry rather than changing it, and a row stored before that is read
+  clamped to it, or dropped. Its types are its own and `unknown` beside them, at write and at read (`["webhook"]` is
+  stored as `["webhook", "unknown"]`), so a rule on unknown destinations still catches a host a writer named.
 - **A source removes only its own entries.** A write replaces every entry of its source and no other; a delete names
   its source.
 

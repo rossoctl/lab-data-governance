@@ -290,7 +290,25 @@ def test_a_written_policys_outcome_is_answered_with_its_sentences(serve, configu
     that fired are quoted, each once, so the gate's refusal can name them; a shipped rule has none."""
     _seed(configured_db)
     sentence = "Phone numbers must be masked before they are sent to an external destination."
-    rule = {"rule_id": "R1", "source_text": sentence, "rule_decision": {"enforcement_type": "mask"}}
+    # A stored row is held to the write check when read (sentry 566a27e, dadfd77): a rule that
+    # names no condition is skipped, so this one is a whole rule, as the split writes it.
+    rule = {
+        "rule_id": "R1",
+        "rule_name": "phone_numbers_masked",
+        "rule_categories": ["pii_exposure"],
+        "rule_sources": [{"document_name": "Security policy", "version": "v1"}],
+        "source_text": sentence,
+        "event_type": "external_sharing",
+        "data_items": [{"regulatory_tags": ["PII"]}],
+        "data_destinations": [{"data_destination_categories": ["external"]}],
+        "rule_decision": {
+            "risk_level": "medium",
+            "enforcement_type": "mask",
+            "allowed_actions": [],
+            "explanation": sentence,
+            "confidence": 1.0,
+        },
+    }
     with psycopg.connect(configured_db) as conn:
         conn.execute(
             "INSERT INTO written_rules (scope_kind, agent_name, policy_name, policy_version, writer, rules, unclear) "
