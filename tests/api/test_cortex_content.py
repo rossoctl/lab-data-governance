@@ -140,6 +140,7 @@ def test_request_coverage_preserves_reasoning_opaque_parts_and_unknown_inventory
         assert opaque["source"]["input_revision"] == 1
         assert content["coverage"]["scope"] == "selected_content"
         assert content["coverage"]["inventory"] == "unknown"
+        assert content["coverage"]["extraction_omitted"] is True
         assert content["coverage"]["counts"]["items"]["omitted"] == 1
         assert any(item["code"] == "item_limit" for item in content["diagnostics"])
 
@@ -177,7 +178,10 @@ def test_request_interpretation_cap_counts_decoded_body_and_framing(api_server, 
                 if size <= 262_144:
                     item, = view["items"]
                     assert item["kind"] == "message" and item["speaker"] is None
-                    assert item["content"][0]["text"].encode() == body[len(prefix):-len(suffix)]
+                    preview, = item["values"]
+                    assert preview["display_shortened"]
+                    value = api.get(preview["links"]["full_value"]).json()["data"]
+                    assert value["value"].encode() == body[len(prefix):-len(suffix)]
                     assert view["status"] == "complete"
                 else:
                     assert view["status"] == "limited"
