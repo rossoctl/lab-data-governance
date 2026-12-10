@@ -20,6 +20,7 @@ import {
 import { Table, Tbody, Td, Th, Thead, Tr } from '@patternfly/react-table';
 
 import { SourceContent, type ContentSelection } from './SourceContent';
+import { SourceRaw } from './SourceRaw';
 import { useSourceRead as useRead, type Links, type Page, type ReadError } from '../lib/sourceRead';
 
 type Phase = 'request' | 'response';
@@ -35,6 +36,10 @@ type Metadata = {
   first_observed_at?: string;
   last_observed_at?: string;
   body_bytes?: number;
+  completed_at?: string | null;
+  transport_eof_observed?: boolean;
+  parsing_eligible?: boolean;
+  history?: { items: { kind: string; observed_at: string }[]; count: number };
   capture_mode?: string;
   native_leg?: boolean;
   reason?: { message: string };
@@ -149,6 +154,31 @@ function Harness({ initial, firstNext }: { initial: NonNullable<Metadata['harnes
   );
 }
 
+function CaptureHistory({ initial, firstNext }: { initial?: Metadata['history']; firstNext?: string }) {
+  const [nextUrl, showPage] = useState<string>();
+  const query = useRead<Metadata>(nextUrl);
+  const history = query.data?.data?.history ?? initial;
+  const next = nextUrl ? query.data?.links.history_next : firstNext;
+  if (!history?.count) return null;
+
+  return (
+    <details>
+      <summary>Capture history ({history.count})</summary>
+      {nextUrl && query.isError && <Problem error={query.error} />}
+      {nextUrl && query.isPending && <Spinner aria-label="Loading capture history" />}
+      <ul>
+        {history.items.map((event, index) => (
+          <li key={`${event.kind}:${event.observed_at}:${index}`}>
+            {showState(event.kind)} · <time dateTime={event.observed_at}>{new Date(event.observed_at).toLocaleString()}</time>
+          </li>
+        ))}
+      </ul>
+      {nextUrl && <Button variant="secondary" onClick={() => showPage(undefined)}>First observations</Button>}
+      {next && <Button variant="secondary" onClick={() => showPage(next)}>More observations</Button>}
+    </details>
+  );
+}
+
 function PhaseView({ url, contentSelection, selectContent }: {
   url: string;
   contentSelection?: ContentSelection;
@@ -163,8 +193,9 @@ function PhaseView({ url, contentSelection, selectContent }: {
     ['Capture mode', data.capture_mode && showState(data.capture_mode)],
     ['Cortex permission', data.permission && showState(data.permission.state)],
     ['Received bytes', data.body_bytes],
+    ['Transport EOF', data.transport_eof_observed === undefined ? undefined : data.transport_eof_observed ? 'Observed' : 'Not observed'],
     ['Provider status', data.metadata?.status_code || undefined],
-    ['Parsing', data.interpretation?.status && showState(data.interpretation.status)],
+    ['Parsing', data.parsing_eligible === false ? 'Awaiting capture end' : data.interpretation?.status && showState(data.interpretation.status)],
     ['DG analysis', data.interpretation?.analysis && showState(data.interpretation.analysis)],
   ];
   return (
@@ -197,7 +228,7 @@ function PhaseView({ url, contentSelection, selectContent }: {
           </details>
         </StackItem>
       )}
-      {links.raw && <StackItem><a href={links.raw} download>Download Raw</a></StackItem>}
+      {links.raw && <StackItem><SourceRaw url={links.raw} complete={Boolean(data.completed_at)} /></StackItem>}
       <StackItem>
         <Title headingLevel="h3" size="lg">Content</Title>
         {links.content ? <SourceContent url={links.content} selection={contentSelection} select={selectContent} /> : <p>Readable content unavailable.</p>}
@@ -223,6 +254,7 @@ function Exchange({ url }: { url: string }) {
     <Stack hasGutter>
       <StackItem><Title headingLevel="h2">Exchange {data.reported_id}</Title></StackItem>
       <StackItem><Related links={links} names={[[ 'source', 'Source' ], [ 'session', 'Session' ], [ 'thread', 'Thread' ]]} /></StackItem>
+      <StackItem><CaptureHistory initial={data.history} firstNext={links.history_next} /></StackItem>
       <StackItem>
         <Tabs aria-label="Exchange phases" activeKey={phase} onSelect={(_event, key) => {
           setParameters(previous => {
@@ -272,8 +304,10 @@ function Detail({ url, kind }: { url: string; kind: 'source' | 'session' | 'thre
         )}
         {kind === 'diagnostic' && (
           <Stack hasGutter>
-            <StackItem><p>{data.reason?.message} {data.body_bytes} received bytes.</p></StackItem>
-            {links.raw && <StackItem><a href={links.raw} download>Download Raw</a></StackItem>}
+            <StackItem><p>{data.reason?.message} {data.body_bytes?.toLocaleString()} received bytes.</p></StackItem>
+            {data.activity && <StackItem><Label>{showState(data.activity)}</Label></StackItem>}
+            {links.raw && <StackItem><SourceRaw url={links.raw} complete={Boolean(data.completed_at)} /></StackItem>}
+            <StackItem><CaptureHistory initial={data.history} firstNext={links.history_next} /></StackItem>
           </Stack>
         )}
         {links.exchanges && <Records key={links.exchanges} url={links.exchanges} heading="Exchanges" empty="No exchanges observed." />}
