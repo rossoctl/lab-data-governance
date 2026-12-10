@@ -163,6 +163,9 @@ class ReviewParser:
         self._omission_codes: set[str] = set()
         self._seen_item_ids = set()
         self._source_context = {}
+        self._body_sources = {}
+        self._complete_inputs = set()
+        self._sse_trace_omissions = 0
         self._id_prefix = None
         self._view = empty_view(phase, status_code)
 
@@ -183,6 +186,14 @@ class ReviewParser:
                 severity="informational", partial=False,
             )
         media_type = self.content_type.split(";", 1)[0].strip().lower()
+        if self.phase == "response" and media_type == "text/event-stream":
+            from .review_stream import ResponsesStream
+
+            try:
+                ResponsesStream(self).finish(self._buffer, transport_ended=transport_ended)
+            finally:
+                self._buffer.clear()
+            return
         if media_type and media_type != "application/json" and not media_type.endswith("+json"):
             self._buffer.clear()
             self._view["status"] = "unsupported"
@@ -224,14 +235,14 @@ class ReviewParser:
             self._diagnostic(
                 "incomplete_json", "The retained prefix does not contain a complete JSON response.", pointer,
             )
-        if isinstance(payload, dict):
-            self.client_metadata = payload.get("client_metadata")
         request_keys = {"input", "instructions", "tools", "previous_response_id", "conversation"}
         responses_shape = isinstance(payload, dict) and (
             bool(request_keys & payload.keys()) if self.phase == "request"
             else "output" in payload or payload.get("object") == "response" or payload.get("error") is not None
         )
         if not responses_shape:
+            if isinstance(payload, dict):
+                self.client_metadata = payload.get("client_metadata")
             if not transport_ended and self._inventory_unknown:
                 return
             self._view["status"] = "unsupported"
@@ -241,9 +252,13 @@ class ReviewParser:
         self._view["format"] = "responses_json"
         if self._view["status"] == "queued":
             self._view["status"] = "complete"
+        self._interpret_payload(payload, transport_ended=transport_ended)
+
+    def _interpret_payload(self, payload, *, transport_ended, stream=False):
+        self.client_metadata = payload.get("client_metadata")
         self._view["model"] = self._label(payload.get("model"), "/model") or ""
         has_error = self.phase == "response" and payload.get("error") is not None
-        if has_error and "output" not in payload and payload.get("object") != "response":
+        if has_error and not stream and "output" not in payload and payload.get("object") != "response":
             self._view["format"] = "error_json"
         self._tools(payload.get("tools", []), "/tools")
         instructions = self._view["items"] if self.phase == "request" else self._view["context"]
@@ -270,7 +285,7 @@ class ReviewParser:
                     item["tool"] = None
                     self._diagnostic(
                         "limited_match_context", "Limited history cannot establish a unique call-ID match.",
-                        item["source"]["json_pointer"], severity="informational", partial=False,
+                        item["source"]["json_pointer"], severity="informational", partial=False, source=item["source"],
                     )
         self._seen_item_ids.clear()
 
@@ -416,6 +431,8 @@ class ReviewParser:
                            "availability": "supplied" if "output" in value else "unavailable"},
                 "match": {"status": "unresolved", "item_id": None},
             })
+            if self._body_sources and "output" in value:
+                item["output"]["source"] = self._source(pointer + "/output")
             target.append(item)
             return
         if item_type not in {None, "message"} or (item_type is None and "content" not in value):
@@ -472,14 +489,18 @@ class ReviewParser:
         custom = value["type"] == "custom_tool_call"
         field = "input" if custom else "arguments"
         item = self._item("tool_call", value, pointer, target)
+        input_pointer = pointer + "/" + field
+        input_status = "complete" if input_pointer in self._complete_inputs else item["status"]
         item.update({
             "provenance": "history" if self.phase == "request" or instruction else "proposed",
             "call_id": self._label(value.get("call_id"), pointer + "/call_id"),
             "tool": {"type": "custom" if custom else "function",
                      "name": self._label(value.get("name"), pointer + "/name"),
                      "namespace": self._label(value.get("namespace"), pointer + "/namespace")},
-            "input": self._tool_input(value.get(field), pointer + "/" + field, item["status"], custom),
+            "input": self._tool_input(value.get(field), input_pointer, input_status, custom),
         })
+        if self._body_sources and field in value:
+            item["input"]["source"] = self._source(input_pointer)
         if not isinstance(item["call_id"], str) or not item["call_id"]:
             self._diagnostic("missing_call_id", "Tool call has no usable call ID.", pointer + "/call_id")
         return item
@@ -560,28 +581,30 @@ class ReviewParser:
                     and isinstance(item["call_id"], str) and item["call_id"]):
                 calls.setdefault(item["call_id"], []).append(item)
         for item in self._view["items"] + self._view["context"]:
-            if item["kind"] == "tool_output":
-                call_id = item["call_id"]
-                if not isinstance(call_id, str) or not call_id:
-                    self._diagnostic("missing_call_id", "Tool output has no usable call ID.",
-                                     item["source"]["json_pointer"] + "/call_id")
-                    continue
-                matches = calls.get(call_id, [])
-                if len(matches) == 1 and not self._matching_limited:
-                    item["match"] = {"status": "matched", "item_id": matches[0]["id"]}
-                    item["tool"] = copy.deepcopy(matches[0]["tool"])
-                elif len(matches) > 1:
-                    item["match"]["status"] = "ambiguous"
-                    self._diagnostic("ambiguous_call_id", "Multiple captured historical calls share this call ID.",
-                                     item["source"]["json_pointer"], severity="informational", partial=False)
-                elif self._matching_limited:
-                    self._diagnostic(
-                        "limited_match_context", "Limited history cannot establish a unique call-ID match.",
-                        item["source"]["json_pointer"], severity="informational", partial=False,
-                    )
-                else:
-                    self._diagnostic("unresolved_call_id", "No captured historical call has this exact call ID.",
-                                     item["source"]["json_pointer"], severity="informational", partial=False)
+            if item["kind"] != "tool_output":
+                continue
+            call_id = item["call_id"]
+            source = item["source"]
+            pointer = source["json_pointer"]
+            if not isinstance(call_id, str) or not call_id:
+                pointer += "/call_id"
+                self._diagnostic("missing_call_id", "Tool output has no usable call ID.", pointer,
+                                 source=source | {"json_pointer": pointer})
+                continue
+            matches = calls.get(call_id, [])
+            if len(matches) == 1 and not self._matching_limited:
+                item["match"] = {"status": "matched", "item_id": matches[0]["id"]}
+                item["tool"] = copy.deepcopy(matches[0]["tool"])
+            elif len(matches) > 1:
+                item["match"]["status"] = "ambiguous"
+                self._diagnostic("ambiguous_call_id", "Multiple captured historical calls share this call ID.",
+                                 pointer, severity="informational", partial=False, source=source)
+            elif self._matching_limited:
+                self._diagnostic("limited_match_context", "Limited history cannot establish a unique call-ID match.",
+                                 pointer, severity="informational", partial=False, source=source)
+            else:
+                self._diagnostic("unresolved_call_id", "No captured historical call has this exact call ID.",
+                                 pointer, severity="informational", partial=False, source=source)
 
     def _diagnostic(self, code, message, pointer, severity="warning", partial=True, source=None):
         if partial:
@@ -653,9 +676,21 @@ class ReviewParser:
             "limits": dict(self.limits), "diagnostics_limited": self._diagnostic_limited,
             "diagnostics_omitted": self._diagnostics_omitted,
         }
+        if view["format"] == "responses_sse":
+            view["coverage"]["trace_limited"] = bool(self._sse_trace_omissions)
+            view["coverage"]["contributors_omitted"] = self._sse_trace_omissions
+            if "events" in self._omissions:
+                view["coverage"]["events_omitted"] = self._omissions["events"]
         return view
 
-    def _source(self, pointer):
+    def _source(self, pointer, *, envelope=False):
+        if not envelope and "event_index" not in self._source_context:
+            ancestor = pointer
+            while ancestor:
+                if ancestor in self._body_sources:
+                    source = self._body_sources[ancestor]
+                    return source | {"json_pointer": source["json_pointer"] + pointer[len(ancestor):]}
+                ancestor = ancestor.rpartition("/")[0]
         return {"json_pointer": pointer, **self._source_context}
 
     def _item(self, kind, value, pointer, target):

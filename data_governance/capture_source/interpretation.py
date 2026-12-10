@@ -13,7 +13,7 @@ from .store import CaptureInput
 
 MAX_BODY_BYTES = 262_144
 SCHEMA_VERSION = 1
-PARSER_VERSION = "responses-json-2"
+PARSER_VERSION = "responses-3"
 MAPPING_VERSION = "content-1"
 _METADATA_FIELDS = {
     "session_id", "thread_id", "parent_thread_id", "agent_name", "turn_id",
@@ -80,8 +80,9 @@ def _claims(headers: dict, client_metadata: object, parser: ReviewParser) -> tup
         field: str, value: object, pointer: str, priority: int, *,
         decoded_pointer: str | None = None, decoded_occurrence: int | None = None,
     ) -> None:
-        source = parser._source(pointer)
-        source["carrier"] = "capture_envelope" if pointer.startswith("/headers/") else "body"
+        envelope = pointer.startswith("/headers/")
+        source = parser._source(pointer, envelope=envelope)
+        source["carrier"] = "capture_envelope" if envelope else "body"
         if decoded_pointer is not None:
             source["decoded_pointer"] = decoded_pointer
         if decoded_occurrence is not None:
@@ -213,7 +214,8 @@ def interpret(
         })
     if _usable_label(metadata.get("model")):
         view["model_claims"].append({
-            "value": metadata["model"], "source": parser._source("/model") | {"carrier": "capture_envelope"},
+            "value": metadata["model"],
+            "source": parser._source("/model", envelope=True) | {"carrier": "capture_envelope"},
         })
     has_selected_content = any(
         item.get("disposition") != "unsupported"
