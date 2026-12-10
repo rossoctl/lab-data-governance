@@ -60,9 +60,13 @@ def _claims(headers: dict, client_metadata: object, parser: ReviewParser) -> tup
     claims = []
     field_claims: dict[str, list[tuple[int, str]]] = {}
 
-    def add(field: str, value: object, pointer: str, priority: int) -> None:
+    def add(
+        field: str, value: object, pointer: str, priority: int, *, decoded_pointer: str | None = None,
+    ) -> None:
         source = parser._source(pointer)
         source["carrier"] = "capture_envelope" if pointer.startswith("/headers/") else "body"
+        if decoded_pointer is not None:
+            source["decoded_pointer"] = decoded_pointer
         if field == _TURN_KEY:
             decoded = None
             if isinstance(value, str) and len(value) <= 8192 and not parser._scan_limits(value):
@@ -84,7 +88,7 @@ def _claims(headers: dict, client_metadata: object, parser: ReviewParser) -> tup
                 )
                 return
             for name in sorted(_METADATA_FIELDS & decoded.keys()):
-                add(name, decoded[name], pointer + "/decoded/" + name, priority)
+                add(name, decoded[name], pointer, priority, decoded_pointer="/" + name)
             return
 
         usable = _usable_label(value)
@@ -170,14 +174,18 @@ def interpret(
         view["model_claims"].append({
             "value": metadata["model"], "source": parser._source("/model") | {"carrier": "capture_envelope"},
         })
+    has_selected_content = any(
+        item.get("disposition") != "unsupported"
+        for item in (*view["items"], *view["context"], *view["tools"])
+    )
     view.update({
         "schema_version": SCHEMA_VERSION,
         "parser_version": PARSER_VERSION,
         "mapping_version": MAPPING_VERSION,
         "reported_metadata": claims,
         "reported_identity": reported,
-        "projection": "pending" if view["items"] or view["context"] or view["tools"] else "unavailable",
-        "analysis": "pending" if view["items"] or view["context"] or view["tools"] else "unavailable",
+        "projection": "pending" if has_selected_content else "unavailable",
+        "analysis": "pending" if has_selected_content else "unavailable",
     })
     view["source"].update({
         "source_id": capture.source_id,
@@ -199,4 +207,3 @@ def interpret(
             reported.get("session_id"), reported.get("thread_id"),
         ),
     )
-

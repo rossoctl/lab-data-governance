@@ -27,15 +27,16 @@ _SOURCE = "/api/sources/{source_id}"
 _LEG = _SOURCE + "/sessions/{session_id}/threads/{thread_id}/exchanges/{exchange_id}/{phase}"
 
 
-class _ReadJSON(JSONResponse):
-    def render(self, content) -> bytes:
-        return json.dumps(content, ensure_ascii=True, allow_nan=False, separators=(",", ":")).encode("ascii")
-
 # JSON escapes can take up to six wire bytes per UTF-8 metadata byte.
 _CREATE_WIRE_LIMIT = (
     protocol.base64_wire_bytes(protocol.REQUEST_BYTES) + 6 * protocol.METADATA_BYTES + 32
 )
 _APPEND_WIRE_LIMIT = protocol.base64_wire_bytes(protocol.RESPONSE_BYTES) + 32
+
+
+class _ReadJSON(JSONResponse):
+    def render(self, content) -> bytes:
+        return json.dumps(content, ensure_ascii=True, allow_nan=False, separators=(",", ":")).encode("ascii")
 
 
 def _capture_endpoint(handler: Callable[[Request], Awaitable[Response]]) -> Callable:
