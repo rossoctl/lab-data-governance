@@ -19,6 +19,7 @@ from __future__ import annotations
 import dataclasses
 
 from data_governance import db
+from data_governance.capture_source.analysis_evidence import read_input
 from data_governance.processors.classification.verdict import Verdict
 from data_governance.risk import config
 from data_governance.risk.engine import labels, utils
@@ -49,6 +50,7 @@ class Evidence:
     # The label-lineage edges into each leg (RISK_INHERITED_LABELS=on); None
     # when off, so nothing downstream changes shape.
     inherited: labels.Inherited | None = None
+    capture_input: dict | None = None
 
 
 _INTERACTION_SQL = (
@@ -193,6 +195,21 @@ def _gather_classifications(
     return classifications
 
 
+def _capture_anchor(capture_input: dict) -> utils.AnchorFacts | None:
+    """Use the reported destination without an authenticated caller or workload."""
+    claim = capture_input["facts"]["destination"]
+    if not claim:
+        return None
+    endpoint = claim["value"]
+    host = endpoint["host"]
+    if ":" in host:
+        host = f"[{host}]"
+    scheme = endpoint["scheme"]
+    if endpoint["port"] != {"http": 80, "https": 443}[scheme]:
+        host = f"{host}:{endpoint['port']}"
+    return utils.AnchorFacts(direction="outbound", peer_host=host, url_scheme=scheme, url_path=endpoint["path"])
+
+
 def gather_evidence(interaction_id: str) -> Evidence:
     """Read everything the engine needs for *interaction_id*.
 
@@ -202,12 +219,14 @@ def gather_evidence(interaction_id: str) -> Evidence:
     """
     mode = config.inherited_labels_mode()
     with db.transaction() as tx:
+        tx.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
         row = tx.fetch_one(_INTERACTION_SQL, (interaction_id,))
         if row is None:
             raise InteractionNotFoundError(
                 f"no interaction found for id {interaction_id!r}"
             )
         legs = _fetch_legs(tx, interaction_id)
+        capture_input = read_input(tx, interaction_id, {leg.leg_type: leg.payload_hash for leg in legs})
         return Evidence(
             interaction_id=row[0],
             trace_id=row[1],
@@ -217,7 +236,8 @@ def gather_evidence(interaction_id: str) -> Evidence:
             legs=legs,
             span_ids=_fetch_span_ids(tx, interaction_id),
             classifications=_gather_classifications(tx, legs),
-            anchor=_fetch_anchor(tx, interaction_id),
+            anchor=_capture_anchor(capture_input) if capture_input else _fetch_anchor(tx, interaction_id),
+            capture_input=capture_input,
             inherited=(
                 _fetch_inherited(tx, interaction_id, legs, mode, config.cross_conversation())
                 if mode != "off" else None

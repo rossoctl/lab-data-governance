@@ -8,6 +8,8 @@ import time
 import httpx
 
 from data_governance import db
+from data_governance.processors.classification import driver as classification
+from data_governance.processors.classification.detector import NullDetector
 from tests.api.test_cortex_capture import _COLLECTION, _SOURCE, _diagnostics, _response
 from tests.api.test_cortex_content import _content_link, _processor
 from tests.api.test_cortex_tool_publication import _tool_request
@@ -83,6 +85,13 @@ def test_report_across_agents_and_restarts_attaches_to_exact_origin(api_server, 
         assert payload == {"outputs": ["aborted"]}
         detail, facts, _ = _source_tool(api, current["id"])
         assert detail == current
+        assert facts["links"]["exchange_interaction"].startswith(f"{_SOURCE}/interactions/")
+        analysis = api.get(facts["links"]["classification"])
+        assert analysis.status_code == 200, analysis.text
+        legs = analysis.json()["data"]["legs"]
+        assert legs["request"]["payload_hash"] == request["payload_hash"]
+        assert legs["response"]["payload_hash"] == returned["payload_hash"]
+        assert legs["response"]["readiness"] == {"classified": False, "ready": False}
         proposed, reported = sorted(facts["evidence"]["items"], key=lambda item: item["evidence_kind"])
         assert proposed["origin_leg"] == "response"
         assert proposed["reported_call_id"] == "Exact-7"
@@ -99,6 +108,10 @@ def test_report_across_agents_and_restarts_attaches_to_exact_origin(api_server, 
                     if item["evidence_kind"] == "related_report"]
         assert related["links"]["interaction"] == f"{_SOURCE}/interactions/{current['id']}"
         assert related["links"]["reference"] == reported["links"]["reference"]
+        classification.drain(0, detector=NullDetector())
+        classified = api.get(analysis.json()["links"]["self"]).json()["data"]["legs"]["response"]
+        assert classified["status"] == "current"
+        assert classified["payload_hash"] == returned["payload_hash"]
 
 
 def test_late_origin_and_collision_replace_current_report_association(api_server, configured_db):
@@ -114,6 +127,9 @@ def test_late_origin_and_collision_replace_current_report_association(api_server
         assert facts["resolution"]["status"] == "unresolved"
         assert facts["caller"]["evidence"]["reason"] == "unknown_original_caller"
         assert facts["target"]["display_name"] == "Unknown tool"
+        report_analysis = api.get(facts["links"]["classification"]).json()["data"]["legs"]
+        assert set(report_analysis) == {"response"}
+        assert report_analysis["response"]["payload_hash"] == unresolved["legs"][0]["payload_hash"]
         report, = facts["evidence"]["items"]
         original_source_links = report["links"]
         _capture(api, process, "first", [_call(item_id="one")], thread="first", response=True)

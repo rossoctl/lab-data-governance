@@ -10,6 +10,7 @@ from data_governance.retrieval.interactions import EntityView, assemble_interact
 
 from . import store
 from .location import Location
+from .native_analysis import entity_lineage_link, interaction_links
 
 
 def interaction_link(source_id: str, interaction_id: str) -> str:
@@ -275,12 +276,13 @@ class Browse:
             "producer_instance_id": instance, "reported_exchange_id": exchange,
             "native_present": native is not None,
         }
+        facts["links"] = interaction_links(self.source_id, record_id)
         if owner is not None:
-            facts["links"] = {"exchange_interaction": interaction_link(self.source_id, owner)}
+            facts["links"]["exchange_interaction"] = interaction_link(self.source_id, owner)
         if resolution := facts.get("resolution"):
             canonical = resolution["canonical_interaction_id"]
             if canonical and canonical != record_id:
-                facts.setdefault("links", {})["canonical_interaction"] = interaction_link(self.source_id, canonical)
+                facts["links"]["canonical_interaction"] = interaction_link(self.source_id, canonical)
             candidates = resolution["candidate_interaction_ids"]
             resolution["candidate_count"] = len(candidates)
             resolution["candidate_interaction_ids"] = candidates[:100]
@@ -328,6 +330,21 @@ class Browse:
             {"source": self.source_id, "captures": list(capture_ids)},
         )
         by_capture = {record[0]: record[1:] for record in messages}
+        lineage_inputs = {}
+        if kind == "entity" and rows:
+            lineage_inputs = {
+                interaction_id: (trace, natural_key)
+                for interaction_id, trace, natural_key in self.tx.fetch_all(
+                    """
+                    SELECT p.interaction_id, p.trace_id, origin.natural_key
+                    FROM capture_publications p
+                    JOIN interactions i ON i.id = p.interaction_id
+                    JOIN entities origin ON origin.id = i.caller_entity_id
+                    WHERE p.source_id = %s AND p.interaction_id = ANY(%s)
+                    """,
+                    (self.source_id, list({row[0] for row in rows if "role" in row[5]})),
+                )
+            }
         items = []
         for interaction_id, evidence_id, origin_leg, native_leg, label, facts, entity_id in rows:
             source = facts.get("source") or {}
@@ -339,6 +356,12 @@ class Browse:
             )
             if entity_id:
                 links["entity"] = entity_link(self.source_id, entity_id)
+            if "role" in facts and (inputs := lineage_inputs.get(interaction_id)):
+                trace, natural_key = inputs
+                links["lineage"] = entity_lineage_link(
+                    self.source_id, record_id, trace,
+                    direction="fanout" if facts["role"] == "caller" else "fanin", data_source=natural_key,
+                )
             if available:
                 links["raw"] = f"{diagnostic}/raw?prefix_token={capture_id}.{facts['body_bytes']}"
             if session and thread and exchange:

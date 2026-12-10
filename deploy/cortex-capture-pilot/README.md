@@ -82,13 +82,23 @@ pod name. Use `--origin http://127.0.0.1:18080` with `smoke.py` and open
 preview port-forward after replacing the preview API pod.
 
 For browser and classifier acceptance, build the API image with the matching
-Source UI from the selected integration commit. Give the classifier deployment
-a preview name and point both its migrate init container and classifier at
-the preview PostgreSQL Service and Secret. Its baked offline model and
-schema revision must match the selected DG build. Add the preview classifier's
-pod name label to the preview PostgreSQL ingress policy. Use the same preview
-database for all native readiness and analysis processors needed for those
-checks.
+Source UI and build the classifier image with the offline model. Use the same
+DG source and Alembic revision for both. First apply the API/worker preview as
+above and wait for its rollout. Then add the production analysis processors
+and an isolated OPA deployment from the shipped policy catalog.
+
+```sh
+python deploy/cortex-capture-pilot/render-preview.py --image "$DG_IMAGE" \
+  --classification-image "$CLASSIFICATION_IMAGE" |
+  kubectl --context kind-dg -n data-governance apply -f -
+python deploy/cortex-capture-pilot/verify-analysis.py --origin "$DG_ORIGIN"
+```
+
+The analysis verifier uses the public capture API to submit both phases of
+a public and a sensitive text exchange. It checks current Source-scoped
+analysis, native payload hashes, Raw fidelity, classification coverage and
+readiness, lineage, policy, and independent Cortex permissions. The classifier
+must run with its baked model enabled. See [the synthetic analysis run](verification-411.md).
 
 ## Smoke and restart
 

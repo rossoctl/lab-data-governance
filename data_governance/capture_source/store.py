@@ -52,6 +52,8 @@ _INPUT_WITH_PAIR = """
     LEFT JOIN interactions AS native ON native.id = publication.interaction_id
     LEFT JOIN interaction_legs AS native_leg
         ON native_leg.interaction_id = native.id AND native_leg.leg_type = capture.phase::leg_type
+    LEFT JOIN payload_classifications AS native_classification
+        ON native_classification.content_hash = native_leg.payload_hash
     CROSS JOIN LATERAL (
         SELECT COALESCE(paired_request.capture_id, interpretation.capture_id) AS capture_id,
                CASE WHEN paired_request.capture_id IS NULL THEN interpretation.session_key
@@ -68,9 +70,14 @@ _SOURCE_INTERACTION_ID = """
     COALESCE(native.id, CASE WHEN publication.evidence ->> 'has_tool_activity' = 'true'
                              THEN publication.interaction_id END)
 """
+_ANALYSIS_STATUS = """
+    CASE WHEN native_classification.content_hash IS NOT NULL THEN 'current'
+         WHEN native_leg.payload_hash IS NOT NULL THEN 'pending'
+         ELSE interpretation.analysis END
+"""
 _INTERPRETATION_COLUMNS = f"""
     context.session_key, context.thread_key, context.exchange_key,
-    interpretation.status, interpretation.projection, interpretation.analysis,
+    interpretation.status, interpretation.projection, {_ANALYSIS_STATUS},
     {_SOURCE_INTERACTION_ID}, native_leg.leg_type IS NOT NULL
 """
 
