@@ -31,6 +31,10 @@ _MEMBERS = """
     SELECT d.entity_id FROM capture_tool_declarations d
     JOIN capture_publications p ON p.interaction_id = d.publication_id
     WHERE p.source_id = %(source)s AND d.entity_id IS NOT NULL
+    UNION
+    SELECT r.evidence->'reporter'->>'id'
+    FROM capture_tool_reports r JOIN capture_publications p ON p.interaction_id = r.owner_interaction_id
+    WHERE p.source_id = %(source)s AND r.active
 """
 _MESSAGE_STATE = f"""
     SELECT capture.capture_id, capture.phase, capture.raw_available,
@@ -54,6 +58,24 @@ _EVIDENCE = """
         SELECT p.interaction_id, 'proposal', p.evidence->'proposal'->>'capture_phase',
                'request', 'proposed', p.evidence->'proposal'
         FROM publications p WHERE p.evidence ? 'proposal'
+    ), reports AS (
+        SELECT r.occurrence_id, r.owner_interaction_id, r.reference_id, r.interaction_id, r.active,
+               r.evidence - 'reported_target' - 'reporter' - 'direct_item_reference' ||
+               jsonb_build_object(
+                   'reference_id', r.reference_id,
+                   'reported_call_id', r.evidence->'call_id',
+                   'reporter_entity_id', r.evidence->'reporter'->'id',
+                   'reporter_display_name', r.evidence->'reporter'->'display_name',
+                   'reporter_assurance', r.evidence->'reporter'->'evidence'->'assurance',
+                   'reporter_reported_identity', r.evidence->'reporter'->'reported_identity',
+                   'original_caller_entity_id', i.caller_entity_id,
+                   'archived', NOT r.active
+               ) AS facts,
+               r.evidence->>'capture_phase' AS origin_leg,
+               r.evidence->>'native_leg' AS native_leg, r.evidence->'reporter'->>'id' AS reporter
+        FROM capture_tool_reports r
+        JOIN publications p ON p.interaction_id = r.owner_interaction_id
+        LEFT JOIN interactions i ON i.id = r.interaction_id
     ), evidence AS (
         SELECT m.interaction_id AS native_id, m.interaction_id, m.evidence_id,
                m.origin_leg, m.native_leg, m.kind, m.facts, NULL::text AS entity_id
@@ -76,6 +98,32 @@ _EVIDENCE = """
                d.evidence, d.entity_id
         FROM capture_tool_declarations d JOIN publications p ON p.interaction_id = d.publication_id
         WHERE CASE WHEN %(kind)s = 'interaction' THEN d.publication_id ELSE d.entity_id END = ANY(%(ids)s)
+        UNION ALL
+        SELECT r.interaction_id, r.interaction_id, r.occurrence_id, r.origin_leg, r.native_leg,
+               'reported', r.facts, r.reporter
+        FROM reports r WHERE %(kind)s = 'interaction' AND r.interaction_id = ANY(%(ids)s)
+        UNION ALL
+        SELECT h.reference_id, COALESCE(r.interaction_id, h.reference_id), r.occurrence_id,
+               r.origin_leg, r.native_leg, 'reported', r.facts, r.reporter
+        FROM capture_tool_report_references h JOIN reports r USING (occurrence_id)
+        WHERE %(kind)s = 'interaction' AND h.reference_id = ANY(%(ids)s)
+          AND h.reference_id IS DISTINCT FROM r.interaction_id
+        UNION ALL
+        SELECT r.owner_interaction_id, COALESCE(r.interaction_id, r.reference_id), r.occurrence_id,
+               r.origin_leg, NULL, 'related_report', r.facts, r.reporter
+        FROM reports r WHERE %(kind)s = 'interaction' AND r.active AND r.owner_interaction_id = ANY(%(ids)s)
+        UNION ALL
+        SELECT r.reporter, COALESCE(r.interaction_id, r.reference_id), r.occurrence_id, r.origin_leg, r.native_leg,
+               'reported', r.facts, r.reporter
+        FROM reports r WHERE %(kind)s = 'entity' AND r.active AND r.reporter = ANY(%(ids)s)
+        UNION ALL
+        SELECT p.interaction_id, m.interaction_id, m.evidence_id, m.origin_leg, m.native_leg,
+               'candidate_proposal', m.facts, NULL
+        FROM publications p
+        CROSS JOIN LATERAL jsonb_array_elements_text(p.evidence->'resolution'->'candidate_interaction_ids') c(id)
+        JOIN messages m ON m.interaction_id = c.id
+        WHERE %(kind)s = 'interaction' AND p.interaction_id = ANY(%(ids)s)
+          AND p.evidence->'resolution'->>'status' = 'ambiguous' AND m.kind = 'proposed'
     )
 """
 
@@ -111,6 +159,9 @@ class Browse:
                 UNION ALL
                 SELECT 'declaration', d.publication_id || ':' || d.ordinal, to_jsonb(d)
                 FROM capture_tool_declarations d JOIN publications p ON p.interaction_id = d.publication_id
+                UNION ALL
+                SELECT 'report', r.occurrence_id, to_jsonb(r) - 'content'
+                FROM capture_tool_reports r JOIN publications p ON p.interaction_id = r.owner_interaction_id
                 UNION ALL
                 SELECT 'message', m.capture_id::text, to_jsonb(m) FROM message_state m
                 WHERE EXISTS (
@@ -198,10 +249,12 @@ class Browse:
         row = self.tx.fetch_one(
             f"""
             SELECT {_IDENTITY}, p.kind, p.revision, p.instance_id, p.exchange_id,
-                   p.owner_interaction_id, p.evidence - 'phases' - 'proposal'
+                   p.owner_interaction_id, p.evidence - 'phases' - 'proposal' - 'lookup_key' - 'proposal_payload_hash'
             FROM capture_publications p LEFT JOIN interactions i ON i.id = p.interaction_id
             WHERE p.source_id = %s AND p.interaction_id = %s
-              AND (i.id IS NOT NULL OR p.evidence->>'has_tool_activity' = 'true')
+              AND (i.id IS NOT NULL OR p.evidence->>'has_tool_activity' = 'true'
+                   OR p.evidence ? 'resolution' OR p.evidence ? 'withdrawn'
+                   OR p.evidence->'proposal'->>'raw_availability' = 'removed')
             """,
             (self.source_id, record_id),
         )
@@ -224,6 +277,13 @@ class Browse:
         }
         if owner is not None:
             facts["links"] = {"exchange_interaction": interaction_link(self.source_id, owner)}
+        if resolution := facts.get("resolution"):
+            canonical = resolution["canonical_interaction_id"]
+            if canonical and canonical != record_id:
+                facts.setdefault("links", {})["canonical_interaction"] = interaction_link(self.source_id, canonical)
+            candidates = resolution["candidate_interaction_ids"]
+            resolution["candidate_count"] = len(candidates)
+            resolution["candidate_interaction_ids"] = candidates[:100]
         for role, entity_id, entity_kind, name, evidence in participants:
             facts[role] = {
                 "id": entity_id, "kind": entity_kind,
@@ -284,14 +344,26 @@ class Browse:
             if session and thread and exchange:
                 leg = Location(session, thread, exchange).leg(self.source_id, phase)
                 links["leg"] = leg
-                if content_token and available:
+                if content_token and available and not facts.get("archived"):
                     links["content"] = f"{leg}/content?expected_change_token={content_token}"
                     if item_path := facts.get("item_path"):
                         item_id = item_path.rsplit("/", 1)[-1]
                         links["item"] = f"{leg}/content/items/{item_id}?expected_change_token={content_token}"
+                    for field, link in (("value_id", "value"), ("error_value_id", "error_value")):
+                        if identifier := facts.get(field):
+                            links[link] = f"{leg}/values/{identifier}?expected_change_token={content_token}"
+            if reference_id := facts.get("reference_id"):
+                links["reference"] = interaction_link(self.source_id, reference_id)
+            location = facts.get("value_source") or facts.get("error_source") or source
             items.append({
-                **{key: value for key, value in facts.items() if key != "item_path"},
-                "id": f"{interaction_id}:{evidence_id}", "interaction_id": interaction_id,
+                **{key: value for key, value in facts.items() if key not in {"item_path", "value_id", "error_value_id"}},
+                **({"location": {
+                    "kind": "sse" if "event_index" in location else "json_pointer",
+                    "pointer": location["json_pointer"],
+                    **({"event_index": location["event_index"]} if "event_index" in location else {}),
+                }} if "json_pointer" in location else {}),
+                "id": evidence_id if facts.get("reference_id") else f"{interaction_id}:{evidence_id}",
+                "interaction_id": interaction_id,
                 "origin_leg": origin_leg, "native_leg": native_leg, "evidence_kind": label,
                 "raw_availability": "retained" if available else "removed",
                 "links": links,

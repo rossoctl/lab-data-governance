@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from collections import defaultdict
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from typing import TYPE_CHECKING
 from uuid import UUID
 
@@ -59,6 +59,11 @@ def capture_reports(
                 and item["provider_item_id"] and item["call_id"]):
             history[item["call_id"]].add(item["provider_item_id"])
     reports = []
+    reporter_claims = {
+        field: value for field, value in view.get("reported_identity", {}).items()
+        if field in {"session_id", "thread_id", "agent_name"}
+    }
+    reported_by = asdict(reporter) | {"reported_identity": reporter_claims}
     direct_refs = {call_id: sorted(ids) for call_id, ids in history.items()}
     explicit_key = _hash_payload(_canonical_bytes(explicit))
     history_keys = {call_id: _hash_payload(_canonical_bytes(ids)) for call_id, ids in direct_refs.items()}
@@ -79,7 +84,7 @@ def capture_reports(
         evidence = publication._item_evidence(view, item, leg) | {
             "capture_phase": phase.phase, "order": item["order"],
             "call_id": call_id, "provider_item_id": item["provider_item_id"],
-            "reporter": asdict(reporter), "native_leg": "request" if is_history else "response",
+            "reporter": reported_by, "native_leg": "request" if is_history else "response",
             "direct_item_reference": direct,
             "reported_tool": item["tool"] if is_history else None,
             "reported_target": asdict(target) if target else None,
@@ -188,10 +193,11 @@ def _replace_reports(tx: db.Transaction, prepared: Snapshot, projection: Project
 class Origin:
     id: str
     evidence: dict
+    available: bool = True
 
     @property
-    def available(self) -> bool:
-        return self.evidence["proposal"]["raw_availability"] == "retained"
+    def capture_id(self) -> UUID:
+        return UUID(self.evidence["proposal"]["source"]["capture_id"])
 
     def matches(self, kind: str, value: str) -> bool:
         field = "provider_item_id" if kind == "item" else "provider_response_id"
@@ -208,6 +214,10 @@ class Occurrence:
     instance: str
     exchange: str
     trace: str
+
+    @property
+    def capture_id(self) -> UUID:
+        return UUID(self.evidence["source"]["capture_id"])
 
 
 def _resolution(reference: str, reports: list[Occurrence], origins: list[Origin], context: dict) -> dict:
@@ -259,10 +269,13 @@ def _variant_payload(reports: list[Occurrence], fields: dict[str, str]) -> tuple
     return _hash_payload(canonical), canonical
 
 
-def _publish_reported(
-    tx: db.Transaction, source: str, reference: str, reports: list[Occurrence], trace: str,
-) -> None:
-    instance = reports[0].instance
+def _publish_reported(tx: db.Transaction, source: str, reference: str, reports: list[Occurrence]) -> None:
+    # A grouped reference keeps its original instance's Unknown caller when a
+    # compatible reporter in another producer lifetime supplies more evidence.
+    instance, trace = tx.fetch_one(
+        "SELECT instance_id, trace_id FROM capture_publications WHERE interaction_id = %s",
+        (reference,),
+    )
     caller = publication._participant(
         "agent", "Unknown agent", {"assurance": "unknown", "reason": "unknown_original_caller"},
         "unknown", source, instance, "agent",
@@ -368,13 +381,38 @@ def _resolve_key(tx: db.Transaction, source: str, key: str) -> None:
     ):
         occurrence = Occurrence(*row)
         groups[occurrence.reference_id].append(occurrence)
-    context_ids = {UUID(reports[0].evidence["source"]["capture_id"]) for reports in groups.values()}
+    # Raw lifecycle changes lock capture inputs independently of native
+    # publication. Fence the current availability of related inputs to commit.
+    captures = {origin.capture_id for origin in origins} | {
+        report.capture_id for reports in groups.values() for report in reports
+    }
+    available = dict(tx.fetch_all(
+        """
+        SELECT capture_id, raw_available FROM capture_inputs
+        WHERE capture_id = ANY(%s::uuid[]) ORDER BY capture_id FOR SHARE
+        """,
+        (sorted(captures),),
+    )) if captures else {}
+    origins = [
+        replace(origin, available=available.get(origin.capture_id, False)
+                and origin.evidence["proposal"]["raw_availability"] == "retained")
+        for origin in origins
+    ]
+    groups = {
+        reference: [
+            report if available.get(report.capture_id, False)
+            else replace(report, content=None, evidence=report.evidence | {"raw_availability": "removed"})
+            for report in reports
+        ]
+        for reference, reports in groups.items()
+    }
+    context_ids = {reports[0].capture_id for reports in groups.values()}
     contexts = dict(tx.fetch_all(
         "SELECT capture_id, qualifiers FROM capture_tool_report_context WHERE capture_id = ANY(%s::uuid[])",
         (list(context_ids),),
     )) if context_ids else {}
     resolutions = {
-        reference: _resolution(reference, reports, origins, contexts[UUID(reports[0].evidence["source"]["capture_id"])])
+        reference: _resolution(reference, reports, origins, contexts[reports[0].capture_id])
         for reference, reports in groups.items()
     }
     unqualified = native_id("tool-report-reference", key, _EMPTY_REFERENCE_KEY, _EMPTY_REFERENCE_KEY)
@@ -419,21 +457,19 @@ def _resolve_key(tx: db.Transaction, source: str, key: str) -> None:
             _retract_native(tx, reference)
         if canonical:
             matched[canonical].extend(reports)
-    for reference, reports in groups.items():
-        if resolutions[reference]["canonical_interaction_id"] == reference:
-            first = reports[0]
-            _publish_reported(tx, source, reference, matched[reference], first.trace)
+    for reference, resolution in resolutions.items():
+        if resolution["canonical_interaction_id"] == reference:
+            _publish_reported(tx, source, reference, matched[reference])
+    unavailable = Jsonb({"status": "unavailable", "canonical_interaction_id": None, "candidate_interaction_ids": []})
     old = tx.fetch_all(
         """
         UPDATE capture_publications SET revision = revision + 1,
-            evidence = jsonb_set(evidence, '{resolution}',
-                '{"status":"unavailable","canonical_interaction_id":null,"candidate_interaction_ids":[]}')
+            evidence = jsonb_set(evidence, '{resolution}', %s)
         WHERE kind = 'tool' AND evidence ->> 'provenance' = 'reported' AND evidence ->> 'lookup_key' = %s
-          AND NOT (interaction_id = ANY(%s::text[]))
-          AND evidence -> 'resolution' ->> 'status' IS DISTINCT FROM 'unavailable'
+          AND NOT (interaction_id = ANY(%s::text[])) AND evidence -> 'resolution' IS DISTINCT FROM %s
         RETURNING interaction_id
         """,
-        (key, list(groups)),
+        (unavailable, key, list(groups), unavailable),
     )
     for (reference,) in old:
         _record_resolution(tx, reference)
@@ -444,7 +480,10 @@ def _resolve_key(tx: db.Transaction, source: str, key: str) -> None:
             _publish_request(tx, origin, reports)
             _publish_return(tx, origin.id, reports)
             # Evidence changes can affect analysis while the values remain equal.
-            trace, = tx.fetch_one("SELECT trace_id FROM capture_publications WHERE interaction_id = %s", (origin.id,))
+            trace, = tx.fetch_one(
+                "UPDATE capture_publications SET revision = revision + 1 WHERE interaction_id = %s RETURNING trace_id",
+                (origin.id,),
+            )
             publication.refresh_analysis(tx, trace, origin.id)
 
 

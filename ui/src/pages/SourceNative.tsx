@@ -21,6 +21,7 @@ type Evidence = {
   origin_leg: 'request' | 'response';
   reported_phase_id?: string;
   call_id?: string;
+  reporter_display_name?: string;
   name?: string;
   links: Links;
 };
@@ -30,6 +31,7 @@ type Facts = {
   legs?: Record<string, { links: Links }>;
   caller?: { display_name: string; links: Links };
   target?: { display_name: string; links: Links };
+  resolution?: { status: 'resolved' | 'unresolved' | 'ambiguous' | 'unavailable'; candidate_count: number };
   evidence?: { count: number; items: Evidence[] };
   evidence_count?: number;
 };
@@ -219,17 +221,26 @@ export function SourceNativeViews({ interactionsUrl, entitiesUrl }: { interactio
 function EvidenceLinks({ item }: { item: Evidence }) {
   const roles: [string, string][] = [
     ['leg', `Original ${item.origin_leg}`], ['item', 'Captured item'], ['value', 'Full value'],
+    ['error_value', 'Reported error'],
   ];
   return (
     <li>
       {item.name ?? item.call_id ?? item.reported_phase_id ?? item.evidence_kind}{' '}
+      {item.reporter_display_name && item.links.entity && (
+        <span className="pf-v5-u-mr-sm">Reported by <Link to={sourceUiPath(item.links.entity)}>{item.reporter_display_name}</Link></span>
+      )}
       {roles.map(([name, label]) => item.links[name] &&
         <Link className="pf-v5-u-mr-sm" key={name} to={sourceUiPath(item.links[name])}>{label}</Link>)}
       {item.links.diagnostic && !item.links.leg && <Link to={sourceUiPath(item.links.diagnostic)}>Original capture</Link>}
-      {item.evidence_kind === 'related_proposal' && item.links.interaction && (
-        <Link to={sourceUiPath(item.links.interaction)}>Tool interaction</Link>
+      {['related_proposal', 'related_report', 'candidate_proposal'].includes(item.evidence_kind) && item.links.interaction && (
+        <Link className="pf-v5-u-mr-sm" to={sourceUiPath(item.links.interaction)}>
+          {item.evidence_kind === 'candidate_proposal' ? 'Candidate proposal' : 'Tool interaction'}
+        </Link>
       )}
-      {item.links.entity && <Link to={sourceUiPath(item.links.entity)}>Declared tool</Link>}
+      {item.evidence_kind === 'related_report' && item.links.reference && (
+        <Link to={sourceUiPath(item.links.reference)}>Report reference</Link>
+      )}
+      {item.evidence_kind === 'declared' && item.links.entity && <Link to={sourceUiPath(item.links.entity)}>Declared tool</Link>}
     </li>
   );
 }
@@ -254,6 +265,11 @@ export function SourceNativeDetail({ url, onClose }: { url: string; onClose?: ()
   const fields: [string, string][] = data && 'kind' in data ? [
     ['Kind', data.kind], ['Detected from', data.detected_from ?? '—'],
   ] : [['Caller', baseFacts.caller?.display_name ?? '—'], ['Callee', baseFacts.target?.display_name ?? '—']];
+  if (baseFacts.resolution) {
+    const { status, candidate_count } = baseFacts.resolution;
+    const statusLabel = status.charAt(0).toUpperCase() + status.slice(1);
+    fields.push(['Report reference', status === 'ambiguous' ? `${statusLabel} (${candidate_count} candidates)` : statusLabel]);
+  }
   return (
     <section className="dg-detail-card" aria-label="Native record">
       <Stack hasGutter>
@@ -262,6 +278,9 @@ export function SourceNativeDetail({ url, onClose }: { url: string; onClose?: ()
           {onClose && <Button variant="plain" onClick={onClose} aria-label="Close details">×</Button>}
           {!onClose && base?.links.source && <Link to={sourceUiPath(base.links.source)}>Source</Link>}
           <DetailList pairs={fields} />
+          {baseFacts.links?.canonical_interaction && (
+            <Link to={sourceUiPath(baseFacts.links.canonical_interaction)}>Current tool interaction</Link>
+          )}
           {Object.entries(baseFacts.legs ?? {}).map(([phase, leg]) => leg.links.native_payload && (
             <a className="pf-v5-u-mr-sm" key={phase} href={leg.links.native_payload}>Native {phase} payload</a>
           ))}
