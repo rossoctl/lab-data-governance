@@ -582,25 +582,37 @@ def _publish_proposals(tx: db.Transaction, prepared: Snapshot, projection: Proje
     keep_history = any(phase.phase == "response" and not phase.raw_available for phase in prepared.phases)
     retracted = tx.fetch_all(
         """
-        SELECT interaction_id FROM capture_publications
-        WHERE owner_interaction_id = %s AND kind = 'tool'
+        SELECT interaction_id, evidence -> 'proposal' ->> 'call_id' FROM capture_publications
+        WHERE owner_interaction_id = %s AND kind = 'tool' AND NOT (evidence ? 'withdrawn')
           AND evidence ->> 'provenance' = 'proposed' AND NOT (interaction_id = ANY(%s::text[]))
         """,
         (owner, retained),
     )
-    for (interaction_id,) in retracted:
+    for interaction_id, call_id in retracted:
         if keep_history:
             tx.execute(
                 """
+                UPDATE capture_publications SET revision = revision + 1, trace_id = %s,
+                    evidence = jsonb_set(
+                        jsonb_set(evidence, '{proposal,raw_availability}', '"removed"') - 'lookup_key',
+                        '{lookup_key}', %s
+                    )
+                WHERE interaction_id = %s
+                  AND (evidence -> 'proposal' ->> 'raw_availability' <> 'removed' OR trace_id <> %s)
+                """,
+                (projection.trace_id, Jsonb(tool_reports.lookup_key(projection.trace_id, call_id) if call_id else None),
+                 interaction_id, projection.trace_id),
+            )
+        else:
+            tx.execute(
+                """
                 UPDATE capture_publications SET revision = revision + 1,
-                    evidence = jsonb_set(evidence, '{proposal,raw_availability}', '"removed"')
-                WHERE interaction_id = %s AND evidence -> 'proposal' ->> 'raw_availability' <> 'removed'
+                    evidence = evidence || '{"withdrawn":true}'
+                WHERE interaction_id = %s
                 """,
                 (interaction_id,),
             )
-            tx.execute("DELETE FROM capture_entity_contributions WHERE interaction_id = %s", (interaction_id,))
-        else:
-            tx.execute("DELETE FROM capture_publications WHERE interaction_id = %s", (interaction_id,))
+        tx.execute("DELETE FROM capture_entity_contributions WHERE interaction_id = %s", (interaction_id,))
         _delete_interaction(tx, interaction_id)
     for proposal in projection.proposals:
         call_id = proposal.evidence["call_id"]

@@ -16,6 +16,7 @@ def upgrade() -> None:
             lookup_key TEXT NOT NULL,
             reference_id TEXT NOT NULL,
             interaction_id TEXT,
+            active BOOLEAN NOT NULL DEFAULT true,
             evidence JSONB NOT NULL,
             content BYTEA
         )
@@ -29,7 +30,7 @@ def upgrade() -> None:
     """)
     op.execute("CREATE INDEX capture_tool_report_context_by_owner ON capture_tool_report_context (owner_interaction_id)")
     op.execute("CREATE INDEX capture_tool_reports_by_owner ON capture_tool_reports (owner_interaction_id)")
-    op.execute("CREATE INDEX capture_tool_reports_by_key ON capture_tool_reports (lookup_key, reference_id)")
+    op.execute("CREATE INDEX capture_tool_reports_by_key ON capture_tool_reports (lookup_key, reference_id) WHERE active")
     op.execute("CREATE INDEX capture_tool_reports_by_interaction ON capture_tool_reports (interaction_id, occurrence_id)")
     op.execute("CREATE INDEX capture_tool_reports_by_reference ON capture_tool_reports (reference_id, occurrence_id)")
     op.execute("""
@@ -60,6 +61,12 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    op.execute("""
+        UPDATE interaction_legs l SET payload_hash = p.evidence ->> 'proposal_payload_hash'
+        FROM capture_publications p
+        WHERE l.interaction_id = p.interaction_id AND l.leg_type = 'request'
+          AND p.kind = 'tool' AND p.evidence ? 'proposal_payload_hash'
+    """)
     op.execute("""
         DELETE FROM interaction_legs l USING capture_publications p
         WHERE l.interaction_id = p.interaction_id AND p.kind = 'tool'

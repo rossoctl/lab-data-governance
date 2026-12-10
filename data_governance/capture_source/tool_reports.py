@@ -36,7 +36,7 @@ class ToolReport:
 @dataclass(frozen=True)
 class ReportBatch:
     capture_id: UUID
-    references: dict
+    qualifiers: dict
     reports: tuple[ToolReport, ...]
 
 
@@ -114,6 +114,7 @@ def origin_keys(tx: db.Transaction, owner: str) -> set[str]:
             """
             SELECT evidence ->> 'lookup_key' FROM capture_publications
             WHERE owner_interaction_id = %s AND kind = 'tool' AND evidence ->> 'provenance' = 'proposed'
+              AND NOT (evidence ? 'withdrawn')
             """,
             (owner,),
         ) if key
@@ -125,7 +126,7 @@ def _replace_reports(tx: db.Transaction, prepared: Snapshot, projection: Project
     old = tx.fetch_all(
         """
         SELECT occurrence_id, lookup_key, evidence -> 'source' ->> 'capture_id'
-        FROM capture_tool_reports WHERE owner_interaction_id = %s
+        FROM capture_tool_reports WHERE owner_interaction_id = %s AND active
         """,
         (owner,),
     )
@@ -144,7 +145,13 @@ def _replace_reports(tx: db.Transaction, prepared: Snapshot, projection: Project
         )
     retracted = [occurrence for occurrence, _, _ in old if occurrence not in retained and occurrence not in expired]
     if retracted:
-        tx.execute("DELETE FROM capture_tool_reports WHERE occurrence_id = ANY(%s)", (retracted,))
+        tx.execute(
+            """
+            UPDATE capture_tool_reports SET active = false, interaction_id = NULL, content = NULL
+            WHERE occurrence_id = ANY(%s)
+            """,
+            (retracted,),
+        )
     batches = [batch for batch in projection.tool_reports if batch.reports]
     retained_context = [batch.capture_id for batch in batches] + [UUID(capture) for capture in removed_captures]
     tx.execute(
@@ -159,14 +166,15 @@ def _replace_reports(tx: db.Transaction, prepared: Snapshot, projection: Project
             VALUES (%s, %s, %s)
             ON CONFLICT (capture_id) DO UPDATE SET qualifiers = EXCLUDED.qualifiers
             """,
-            ((batch.capture_id, owner, Jsonb(batch.references)) for batch in batches),
+            ((batch.capture_id, owner, Jsonb(batch.qualifiers)) for batch in batches),
         )
         tx.execute_many(
             """
             INSERT INTO capture_tool_reports (occurrence_id, owner_interaction_id, lookup_key, reference_id, evidence, content)
             VALUES (%s, %s, %s, %s, %s, %s)
             ON CONFLICT (occurrence_id) DO UPDATE SET lookup_key = EXCLUDED.lookup_key,
-                reference_id = EXCLUDED.reference_id, evidence = EXCLUDED.evidence, content = EXCLUDED.content
+                reference_id = EXCLUDED.reference_id, evidence = EXCLUDED.evidence, content = EXCLUDED.content,
+                active = true
             """,
             (
                 (report.occurrence_id, owner, report.lookup_key, report.reference_id, Jsonb(report.evidence), report.content)
@@ -342,6 +350,7 @@ def _resolve_key(tx: db.Transaction, source: str, key: str) -> None:
         """
         SELECT interaction_id, evidence FROM capture_publications
         WHERE kind = 'tool' AND evidence ->> 'provenance' = 'proposed' AND evidence ->> 'lookup_key' = %s
+          AND NOT (evidence ? 'withdrawn')
         ORDER BY interaction_id
         """,
         (key,),
@@ -352,7 +361,7 @@ def _resolve_key(tx: db.Transaction, source: str, key: str) -> None:
         SELECT r.occurrence_id, r.reference_id, r.owner_interaction_id, r.evidence, r.content,
                p.instance_id, p.exchange_id, p.trace_id
         FROM capture_tool_reports r JOIN capture_publications p ON p.interaction_id = r.owner_interaction_id
-        WHERE r.lookup_key = %s
+        WHERE r.lookup_key = %s AND r.active
         ORDER BY p.interaction_id, r.occurrence_id
         """,
         (key,),
@@ -397,13 +406,13 @@ def _resolve_key(tx: db.Transaction, source: str, key: str) -> None:
         tx.execute(
             """
             INSERT INTO capture_tool_report_references (reference_id, occurrence_id)
-            SELECT reference_id, occurrence_id FROM capture_tool_reports WHERE reference_id = %s
+            SELECT reference_id, occurrence_id FROM capture_tool_reports WHERE reference_id = %s AND active
             ON CONFLICT DO NOTHING
             """,
             (reference,),
         )
         tx.execute(
-            "UPDATE capture_tool_reports SET interaction_id = %s WHERE reference_id = %s",
+            "UPDATE capture_tool_reports SET interaction_id = %s WHERE reference_id = %s AND active",
             (canonical, reference),
         )
         if canonical != reference:
