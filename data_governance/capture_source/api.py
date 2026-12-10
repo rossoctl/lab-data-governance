@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import re
 import time
 from collections.abc import Awaitable, Callable
 from functools import wraps
@@ -34,6 +35,7 @@ class _ReadJSON(JSONResponse):
 _CREATE_WIRE_LIMIT = (
     protocol.base64_wire_bytes(protocol.REQUEST_BYTES) + 6 * protocol.METADATA_BYTES + 32
 )
+_APPEND_WIRE_LIMIT = protocol.base64_wire_bytes(protocol.RESPONSE_BYTES) + 32
 
 
 def _capture_endpoint(handler: Callable[[Request], Awaitable[Response]]) -> Callable:
@@ -87,6 +89,28 @@ async def _create(request: Request) -> Response:
     )
     created = await asyncio.to_thread(store.create, protocol.SOURCE_ID, instance_id, envelope)
     return JSONResponse({"id": envelope.metadata["id"]}, status_code=201 if created else 200)
+
+
+@_capture_endpoint
+async def _append(request: Request) -> Response:
+    instance_id, phase_id = _producer_ids(request)
+    payload = await _read_envelope(request, _APPEND_WIRE_LIMIT)
+    if payload.keys() != {"chunk_base64"}:
+        raise CaptureError("invalid_envelope")
+    body = await asyncio.to_thread(
+        protocol.decode_body, payload["chunk_base64"], protocol.RESPONSE_BYTES,
+    )
+    await asyncio.to_thread(store.append, protocol.SOURCE_ID, instance_id, phase_id, body)
+    return JSONResponse({"id": phase_id})
+
+
+@_capture_endpoint
+async def _ready(request: Request) -> Response:
+    instance_id, phase_id = _producer_ids(request)
+    if await _read_envelope(request, 32):
+        raise CaptureError("invalid_envelope")
+    await asyncio.to_thread(store.ready, protocol.SOURCE_ID, instance_id, phase_id)
+    return JSONResponse({"id": phase_id})
 
 
 @_capture_endpoint
@@ -207,6 +231,7 @@ def _diagnostic_entry(capture: store.CaptureInput, *, detail: bool) -> dict:
         "producer_instance_id": capture.instance_id,
         "reported_exchange_id": capture.exchange_id,
         "reported_phase_id": capture.phase_id,
+        "paired_capture_id": capture.paired_capture_id.hex if capture.paired_capture_id else None,
         "body_bytes": capture.body_bytes,
         "input_revision": capture.input_revision,
         "created_at": capture.created_at.isoformat(),
@@ -219,6 +244,8 @@ def _diagnostic_entry(capture: store.CaptureInput, *, detail: bool) -> dict:
             "prefix_token": prefix_token if capture.raw_available else None,
         },
     }
+    if capture.phase == "response":
+        data["transport_eof_observed"] = capture.completed_at is not None
     if detail:
         data["metadata"] = capture.metadata
     links = {"self": url}
@@ -270,20 +297,24 @@ async def _diagnostic(request: Request) -> Response:
 async def _raw(request: Request) -> Response:
     source_id, diagnostic_id = _source_id(request), _diagnostic_id(request)
     capture, body = await asyncio.to_thread(store.raw, source_id, diagnostic_id)
-    prefix_token = f"{diagnostic_id.hex}.{capture.body_bytes}"
+    end = capture.body_bytes
     selected = request.query_params.get("prefix_token")
-    if selected is not None and selected != prefix_token:
-        raise CaptureError("read_changed", 409)
-    complete = str(capture.completed_at is not None).lower()
+    if selected is not None:
+        match = re.fullmatch(rf"{diagnostic_id.hex}\.([0-9]{{1,8}})", selected)
+        if match is None or int(match[1]) > end:
+            raise CaptureError("read_changed", 409)
+        end = int(match[1])
+    prefix_token = f"{diagnostic_id.hex}.{end}"
+    complete = capture.completed_at is not None
     return Response(
-        body, media_type="application/octet-stream",
+        body[:end], media_type="application/octet-stream",
         headers={
             "Content-Disposition": "attachment",
             "X-Raw-Prefix-Token": prefix_token,
-            "X-Raw-Prefix-Bytes": str(len(body)),
+            "X-Raw-Prefix-Bytes": str(end),
             "X-Captured-Bytes": str(capture.body_bytes),
-            "X-Capture-Complete": complete,
-            "X-Raw-Prefix-Complete": complete,
+            "X-Capture-Complete": str(complete).lower(),
+            "X-Raw-Prefix-Complete": str(complete and end == capture.body_bytes).lower(),
         },
     )
 
@@ -323,6 +354,8 @@ async def _content(request: Request) -> Response:
 def routes() -> list[Route]:
     return [
         Route(_PRODUCER, _create, methods=["POST"]),
+        Route(_PRODUCER + "/{phase_id}/capture", _append, methods=["PATCH"]),
+        Route(_PRODUCER + "/{phase_id}/ready", _ready, methods=["POST"]),
         Route(_PRODUCER + "/{phase_id}/decision", _decision, methods=["GET"]),
         Route(_PRODUCER + "/{phase_id}/cancel", _cancel, methods=["POST"]),
         Route("/api/sources", _sources, methods=["GET"]),

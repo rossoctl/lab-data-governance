@@ -4,12 +4,16 @@ from __future__ import annotations
 
 import base64
 import json
+import time
+from concurrent.futures import ThreadPoolExecutor
 
 import httpx
 import psycopg
+import pytest
 
 from data_governance import db
 from data_governance.api import SpansApiServer
+from data_governance.processors.native_publication import lock_publication
 from tests.api.conftest import _wait_port
 
 
@@ -206,3 +210,228 @@ def test_create_rolls_back_if_storage_cannot_record_work(api_server, configured_
 
         assert api.post(_COLLECTION, json=payload).status_code == 201
         assert api.get(f"{_COLLECTION}/request-1/decision").json() == _ALLOW
+
+
+def _response(body: bytes, **fields: object) -> dict:
+    return _request(body) | {"id": "response-1", "phase": "response", "state": "capturing"} | fields
+
+
+def _append(api: httpx.Client, review: str, body: bytes) -> httpx.Response:
+    return api.patch(f"{review}/capture", json={"chunk_base64": base64.b64encode(body).decode()})
+
+
+def _diagnostics(api: httpx.Client) -> dict[str, dict]:
+    return {
+        item["reported_phase_id"]: item
+        for item in api.get(f"{_SOURCE}/diagnostics").json()["items"]
+    }
+
+
+def test_open_response_keeps_ordered_raw_after_a_provider_terminal_event(api_server):
+    initial = b'event: response.completed\ndata: {"type":"response.completed"}\n\n'
+    repeated = b"\x00same\xff"
+    review = f"{_COLLECTION}/response-1"
+    with httpx.Client(base_url=f"http://127.0.0.1:{api_server.port}") as api:
+        assert api.post(_COLLECTION, json=_response(initial)).status_code == 201
+        original = _diagnostics(api)["response-1"]
+        assert original["completed_at"] is None
+        assert original["transport_eof_observed"] is False
+        assert original["permission"] is None
+        assert _append(api, review, repeated).status_code == 200
+        assert _append(api, review, repeated).status_code == 200
+
+        wait_started = time.monotonic()
+        waiting = api.get(f"{review}/decision?wait_seconds=1")
+        assert time.monotonic() - wait_started >= 1
+        assert waiting.status_code == 202
+        assert waiting.json() == {"state": "capturing"}
+
+        current = _diagnostics(api)["response-1"]
+        raw = api.get(current["links"]["raw"])
+        assert raw.status_code == 200
+        assert raw.content == initial + repeated + repeated
+        assert raw.headers["X-Capture-Complete"] == "false"
+        pinned = api.get(original["links"]["raw"])
+        assert pinned.status_code == 200
+        assert pinned.content == initial
+        assert int(pinned.headers["X-Captured-Bytes"]) == len(raw.content)
+
+
+def test_ready_allows_response_during_a_long_poll(api_server, configured_db):
+    review = f"{_COLLECTION}/response-1"
+    with (
+        httpx.Client(base_url=f"http://127.0.0.1:{api_server.port}", timeout=4.0) as api,
+        ThreadPoolExecutor(max_workers=1) as executor,
+    ):
+        assert api.post(_COLLECTION, json=_response(b'{"status":"completed"}')).status_code == 201
+        assert api.get(f"{review}/decision?wait_seconds=31").status_code == 422
+        waiting = executor.submit(api.get, f"{review}/decision?wait_seconds=25")
+        # Give the request enough time to make its first decision query.
+        time.sleep(0.35)
+        assert not waiting.done()
+        # A sleeping poll has released its read transaction and native publication is independent.
+        with psycopg.connect(configured_db) as conn:
+            conn.execute("SET LOCAL lock_timeout = '750ms'")
+            conn.execute("LOCK TABLE capture_inputs IN ACCESS EXCLUSIVE MODE")
+        with db.transaction() as tx:
+            lock_publication(tx, [])
+            assert _append(api, review, b"\n").status_code == 200
+            assert api.post(f"{review}/ready", json={}).status_code == 200
+            decision = waiting.result(timeout=2.0)
+        assert decision.status_code == 200
+        assert decision.json() == _ALLOW
+        current = _diagnostics(api)["response-1"]
+        assert current["completed_at"] is not None
+        assert current["transport_eof_observed"] is True
+        assert current["cancelled_at"] is None
+        assert current["permission"] == _ALLOW
+        raw = api.get(current["links"]["raw"])
+        assert raw.content == b'{"status":"completed"}\n'
+        assert raw.headers["X-Capture-Complete"] == "true"
+        assert _append(api, review, b"late").status_code == 409
+
+
+@pytest.mark.parametrize("ready_before_cancel", [False, True])
+def test_response_controls_replay_with_the_original_bytes_after_restart(
+    api_server, configured_db, ready_before_cancel,
+):
+    port = api_server.port
+    url = f"http://127.0.0.1:{port}"
+    initial = _response(b"initial", status_code=502)
+    review = f"{_COLLECTION}/response-1"
+    cancel = {"reason": "The exchange ended"}
+    decision = _ALLOW if ready_before_cancel else {
+        "action": "deny",
+        "state": "cancelled",
+        "reason": "The originating exchange ended before capture completed.",
+        "replacement_body_base64": None,
+    }
+    with httpx.Client(base_url=url) as api:
+        assert api.post(_COLLECTION, json=initial).status_code == 201
+        assert _append(api, review, b"\x00prefix\xff").status_code == 200
+        if ready_before_cancel:
+            assert api.post(f"{review}/ready", json={}).status_code == 200
+        assert api.post(f"{review}/cancel", json=cancel).status_code == 200
+        original = _diagnostics(api)["response-1"]
+        assert original["permission"] == decision
+        assert original["cancelled_at"] is not None
+
+    api_server.stop(grace=5.0)
+    db.close_pool()
+    db.configure(configured_db)
+    restarted = SpansApiServer(host="127.0.0.1", port=port, listen_dsn=configured_db)
+    restarted.start()
+    try:
+        _wait_port("127.0.0.1", port)
+        with httpx.Client(base_url=url) as api:
+            assert api.post(_COLLECTION, json=initial).status_code == 200
+            assert api.post(
+                _COLLECTION, json=_response(b"initial\x00prefix\xff", status_code=502),
+            ).status_code == 409
+            assert api.post(_COLLECTION, json=initial | {"id": "new-response"}).status_code == 409
+            assert api.post(f"{review}/cancel", json=cancel).status_code == 200
+            assert api.post(f"{review}/cancel", json={"reason": "different"}).status_code == 409
+            ready = api.post(f"{review}/ready", json={})
+            assert ready.status_code == (200 if ready_before_cancel else 409)
+            assert _append(api, review, b"late").status_code == 409
+            assert api.get(f"{review}/decision?wait_seconds=30").json() == decision
+            assert _diagnostics(api) == {"response-1": original}
+            detail = api.get(original["links"]["self"]).json()["data"]
+            assert detail["metadata"]["status_code"] == 502
+            assert detail["transport_eof_observed"] is ready_before_cancel
+            raw = api.get(original["links"]["raw"])
+            assert raw.content == b"initial\x00prefix\xff"
+            assert raw.headers["X-Capture-Complete"] == str(ready_before_cancel).lower()
+    finally:
+        restarted.stop(grace=5.0)
+
+
+def test_response_first_pairs_only_with_the_exact_later_request(api_server):
+    review = f"{_COLLECTION}/response-1"
+    foreign = _COLLECTION.replace("producer-1", "producer-2")
+    with httpx.Client(base_url=f"http://127.0.0.1:{api_server.port}") as api:
+        assert api.post(_COLLECTION, json=_response(b"initial")).status_code == 201
+        assert _append(api, review, b" suffix").status_code == 200
+        assert api.post(f"{review}/ready", json={}).status_code == 200
+        assert api.get(f"{review}/decision").json() == _ALLOW
+        assert api.post(foreign, json=_request() | {"id": "foreign-request"}).status_code == 201
+        wrong_exchange = _request() | {"id": "other-request", "exchange_id": "other-exchange"}
+        assert api.post(_COLLECTION, json=wrong_exchange).status_code == 201
+        unpaired = _diagnostics(api)["response-1"]
+        assert unpaired["paired_capture_id"] is None
+
+        assert api.post(_COLLECTION, json=_request()).status_code == 201
+        assert api.post(_COLLECTION, json=_response(b"initial")).status_code == 200
+        phases = _diagnostics(api)
+        response, request = phases["response-1"], phases["request-1"]
+        assert response["id"] == unpaired["id"]
+        assert response["paired_capture_id"] == request["id"]
+        assert request["paired_capture_id"] == response["id"]
+        detail = api.get(response["links"]["self"]).json()["data"]
+        assert detail["paired_capture_id"] == request["id"]
+        assert detail["permission"] == _ALLOW
+        assert api.get(response["links"]["raw"]).content == b"initial suffix"
+
+
+def test_concurrent_appends_respect_the_accumulated_response_limit(api_server):
+    limit = 10 << 20
+    initial = b"z" * (limit - 2)
+    review = f"{_COLLECTION}/response-1"
+    with (
+        httpx.Client(base_url=f"http://127.0.0.1:{api_server.port}", timeout=20.0) as api,
+        ThreadPoolExecutor(max_workers=2) as executor,
+    ):
+        too_large = _response(initial + b"xyz")
+        assert api.post(_COLLECTION, json=too_large).status_code == 413
+        assert api.post(_COLLECTION, json=_response(initial)).status_code == 201
+        attempts = {
+            b"ab": executor.submit(_append, api, review, b"ab"),
+            b"cd": executor.submit(_append, api, review, b"cd"),
+        }
+        status = {chunk: call.result().status_code for chunk, call in attempts.items()}
+        assert sorted(status.values()) == [200, 413]
+        accepted = next(chunk for chunk, result in status.items() if result == 200)
+        current = _diagnostics(api)["response-1"]
+        assert current["body_bytes"] == limit
+        assert api.get(current["links"]["raw"]).content == initial + accepted
+
+
+@pytest.mark.parametrize("operation", ["ready", "cancel"])
+def test_response_ending_rolls_back_when_work_cannot_be_recorded(api_server, configured_db, operation):
+    review = f"{_COLLECTION}/response-1"
+    with (
+        psycopg.connect(configured_db, autocommit=True) as conn,
+        httpx.Client(base_url=f"http://127.0.0.1:{api_server.port}") as api,
+    ):
+        assert api.post(_COLLECTION, json=_response(b"initial")).status_code == 201
+        original = _diagnostics(api)["response-1"]
+        conn.execute("ALTER TABLE capture_work RENAME TO temporarily_unavailable")
+        try:
+            unavailable = api.post(f"{review}/{operation}", json={})
+            assert unavailable.status_code == 503
+            assert unavailable.json() == {"error": "capture_storage_unavailable"}
+            assert api.get(f"{review}/decision").status_code == 202
+            assert _diagnostics(api)["response-1"] == original
+            assert _append(api, review, b" same stream").status_code == 200
+        finally:
+            conn.execute("ALTER TABLE temporarily_unavailable RENAME TO capture_work")
+
+        assert api.post(f"{review}/{operation}", json={}).status_code == 200
+        assert api.get(f"{review}/decision").status_code == 200
+
+
+def test_response_controls_validate_envelopes_and_reject_request_reopens(api_server):
+    response = f"{_COLLECTION}/response-1"
+    unknown = f"{_COLLECTION}/unknown"
+    request = f"{_COLLECTION}/request-1"
+    with httpx.Client(base_url=f"http://127.0.0.1:{api_server.port}") as api:
+        assert api.post(_COLLECTION, json=_request()).status_code == 201
+        assert _append(api, request, b"unexpected").status_code == 409
+        assert api.post(f"{request}/ready", json={}).status_code == 409
+        assert _append(api, unknown, b"unknown").status_code == 404
+        assert api.post(f"{unknown}/ready", json={}).status_code == 404
+        assert api.post(_COLLECTION, json=_response(b"")).status_code == 201
+        for invalid in [{}, {"chunk_base64": None}, {"chunk_base64": "abc?"}, {"chunk_base64": "", "extra": 1}]:
+            assert api.patch(f"{response}/capture", json=invalid).status_code == 422
+        assert api.post(f"{response}/ready", json={"replacement_body_base64": ""}).status_code == 422
+        assert api.get(f"{response}/decision").status_code == 202
