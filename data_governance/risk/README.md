@@ -238,7 +238,11 @@ grouped by concern (defaults in parentheses):
 - `RISK_OPA_BASE_URL` (`http://opa:8181`)
 - `RISK_OPA_DECISION_PATH` (`/v1/data/data_governance/policy_decision`)
 - `RISK_OPA_TIMEOUT_SECONDS` (`5`)
-- `RISK_OPA_MAX_RETRIES` (`2`)
+- `RISK_OPA_MAX_RETRIES` (`2`) — the retries after the first attempt, made only
+  for a transient failure (a timeout, a connection error, a 5xx, 408 or 429), each
+  after a short wait (0.1 s, doubled, at most 1 s, or OPA's `Retry-After`). The
+  whole call is bounded by every attempt's timeout plus those waits (17 s for the
+  defaults: `create_opa_client`'s `deadline_seconds`), never less than sentry's 4 s.
 
 **Engine wiring** (`processors/leg_ready/__main__.py`)
 - `RISK_ENGINE_OBSERVER` (`on`; set `off`/`0`/`false` to disable)
