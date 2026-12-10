@@ -35,6 +35,7 @@ from typing import Any
 import httpx
 
 from sentry.data_rules import opa as _opa
+from sentry.data_rules.catalog import CatalogUnavailable
 from sentry.data_rules import written as _written
 from sentry.data_rules.written import (  # noqa: F401
     AGENT,
@@ -130,12 +131,21 @@ def _scope_of(rule_key: str) -> tuple[str, str] | None:
 def sentences(rule_keys: list[str]) -> list[str]:
     """The sentences of the written rules among *rule_keys*, in their order, each
     once; shipped rules have none. Reads only the scopes the keys name, and compiles
-    nothing."""
+    nothing.
+
+    sentry's store raises when it cannot read the rules_source's catalogue (it never takes
+    that for a row's refusal). The sentences only name the rules: the verdict they go with
+    is the record's, so such a read gives no sentences, logged, and the verdict is still
+    answered, as when a row could not be read before."""
     scopes = list(dict.fromkeys(s for s in map(_scope_of, rule_keys) if s is not None))
     if not scopes:
         return []
     rules_store = store()
-    writes = [w for w in (rules_store.stored(kind, agent) for kind, agent in scopes) if w is not None]
+    try:
+        writes = [w for w in (rules_store.stored(kind, agent) for kind, agent in scopes) if w is not None]
+    except (CatalogUnavailable, OSError) as exc:
+        log.warning("written rules: no sentences, the catalogue could not be read (%s)", type(exc).__name__)
+        return []
     text = {r["rule_id"]: r["source_text"] for w in writes for r in w.keyed_rules()}
     return list(dict.fromkeys(text[k] for k in rule_keys if k in text))
 
