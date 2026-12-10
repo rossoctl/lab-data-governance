@@ -1,0 +1,501 @@
+"""Exact lookup and native publication for captured tool-history occurrences."""
+
+from __future__ import annotations
+
+import json
+from collections import defaultdict
+from dataclasses import asdict, dataclass, replace
+from typing import TYPE_CHECKING
+from uuid import UUID
+
+from psycopg.types.json import Jsonb
+
+from data_governance import db
+from data_governance.processors.interactions.procedure import _canonical_bytes, _hash_payload
+
+from . import publication
+from .content_view import value_id
+from .native_identity import native_id
+
+if TYPE_CHECKING:
+    from .publication import Participant, Phase, Projection, Snapshot
+
+
+_EMPTY_REFERENCE_KEY = _hash_payload(_canonical_bytes([]))
+
+
+@dataclass(frozen=True)
+class ToolReport:
+    occurrence_id: str
+    lookup_key: str
+    reference_id: str
+    evidence: dict
+    content: bytes | None
+
+
+@dataclass(frozen=True)
+class ReportBatch:
+    capture_id: UUID
+    qualifiers: dict
+    reports: tuple[ToolReport, ...]
+
+
+def lookup_key(trace: str, call_id: str) -> str:
+    return native_id("tool-call-lookup", trace, call_id)
+
+
+def capture_reports(
+    source: str, instance: str, trace: str, reporter: Participant, view: dict, phase: Phase, leg: str | None,
+) -> ReportBatch:
+    items = [("context", item) for item in view["context"]] + [("items", item) for item in view["items"]]
+    explicit = sorted({
+        (item["reference"]["type"], item["reference"]["id"])
+        for _, item in items if item["kind"] == "reference"
+        and item["reference"]["type"] in {"item", "response"} and item["reference"]["id"]
+    })
+    history = defaultdict(set)
+    for _, item in items:
+        if (item["kind"] == "tool_call" and item["provenance"] == "history"
+                and item["provider_item_id"] and item["call_id"]):
+            history[item["call_id"]].add(item["provider_item_id"])
+    reports = []
+    reporter_claims = {
+        field: value for field, value in view.get("reported_identity", {}).items()
+        if field in {"session_id", "thread_id", "agent_name"}
+    }
+    reported_by = asdict(reporter) | {"reported_identity": reporter_claims}
+    direct_refs = {call_id: sorted(ids) for call_id, ids in history.items()}
+    explicit_key = _hash_payload(_canonical_bytes(explicit))
+    history_keys = {call_id: _hash_payload(_canonical_bytes(ids)) for call_id, ids in direct_refs.items()}
+    for section, item in items:
+        is_history = item["kind"] == "tool_call" and item["provenance"] == "history"
+        if not is_history and item["kind"] != "tool_output":
+            continue
+        slot = item["source"].get("output_index")
+        occurrence = f"sse:output-index:{slot}" if slot is not None else item["id"]
+        occurrence_id = native_id("tool-report-occurrence", source, phase.capture_id.hex, occurrence)
+        call_id = item["call_id"]
+        key = lookup_key(trace, call_id) if call_id else occurrence_id
+        direct = item["provider_item_id"] if is_history else None
+        qualifier_key = (_hash_payload(_canonical_bytes([direct])) if direct else history_keys.get(call_id, _EMPTY_REFERENCE_KEY))
+        reference_id = native_id("tool-report-reference", key, explicit_key, qualifier_key)
+        target = publication._proposal_target(source, instance, item["tool"], {}) if is_history else None
+        value = item["input" if is_history else "output"]
+        evidence = publication._item_evidence(view, item, leg) | {
+            "capture_phase": phase.phase, "order": item["order"],
+            "call_id": call_id, "provider_item_id": item["provider_item_id"],
+            "reporter": reported_by, "native_leg": "request" if is_history else "response",
+            "direct_item_reference": direct,
+            "reported_tool": item["tool"] if is_history else None,
+            "reported_target": asdict(target) if target else None,
+            "value_source": value.get("source"),
+            "value_availability": value.get("availability", "unavailable"),
+        }
+        content = {}
+        if evidence["value_availability"] == "supplied":
+            field = "input/literal" if is_history else "output"
+            if not is_history or value["literal"] is not None:
+                evidence["value_id"] = value_id(section, item["id"], field)
+            selected = {field: value[field] for field in ("format", "literal", "value")} if is_history else value["literal"]
+            if publication._jsonb_text(selected):
+                content["input" if is_history else "output"] = selected
+            else:
+                evidence["value_availability"] = "native_json_unrepresentable"
+        if error := item.get("tool_error"):
+            evidence["error_source"] = error["source"]
+            evidence["error_value_id"] = value_id(section, item["id"], "tool_error")
+            if publication._jsonb_text(error["value"]):
+                content["error"] = error["value"]
+            else:
+                evidence["error_availability"] = "native_json_unrepresentable"
+        evidence["variant_hashes"] = {kind: _hash_payload(_canonical_bytes(value)) for kind, value in content.items()}
+        reports.append(ToolReport(occurrence_id, key, reference_id, evidence, _canonical_bytes(content) if content else None))
+    return ReportBatch(phase.capture_id, {"explicit": explicit, "history": direct_refs}, tuple(reports))
+
+
+def origin_keys(tx: db.Transaction, owner: str) -> set[str]:
+    return {
+        key for (key,) in tx.fetch_all(
+            """
+            SELECT evidence ->> 'lookup_key' FROM capture_publications
+            WHERE owner_interaction_id = %s AND kind = 'tool' AND evidence ->> 'provenance' = 'proposed'
+              AND NOT (evidence ? 'withdrawn')
+            """,
+            (owner,),
+        ) if key
+    }
+
+
+def _replace_reports(tx: db.Transaction, prepared: Snapshot, projection: Projection) -> set[str]:
+    owner = prepared.interaction_id
+    old = tx.fetch_all(
+        """
+        SELECT occurrence_id, lookup_key, evidence -> 'source' ->> 'capture_id'
+        FROM capture_tool_reports WHERE owner_interaction_id = %s AND active
+        """,
+        (owner,),
+    )
+    reports = [report for batch in projection.tool_reports for report in batch.reports]
+    retained = {report.occurrence_id for report in reports}
+    removed_captures = {phase.capture_id.hex for phase in prepared.phases if not phase.raw_available}
+    expired = [occurrence for occurrence, _, capture in old if capture in removed_captures]
+    if expired:
+        tx.execute(
+            """
+            UPDATE capture_tool_reports
+            SET evidence = jsonb_set(evidence, '{raw_availability}', '"removed"'), content = NULL
+            WHERE occurrence_id = ANY(%s)
+            """,
+            (expired,),
+        )
+    retracted = [occurrence for occurrence, _, _ in old if occurrence not in retained and occurrence not in expired]
+    if retracted:
+        tx.execute(
+            """
+            UPDATE capture_tool_reports SET active = false, interaction_id = NULL, content = NULL
+            WHERE occurrence_id = ANY(%s)
+            """,
+            (retracted,),
+        )
+    batches = [batch for batch in projection.tool_reports if batch.reports]
+    retained_context = [batch.capture_id for batch in batches] + [UUID(capture) for capture in removed_captures]
+    tx.execute(
+        "DELETE FROM capture_tool_report_context WHERE owner_interaction_id = %s AND NOT (capture_id = ANY(%s::uuid[]))",
+        (owner, retained_context),
+    )
+    if reports:
+        publication._publish_participant(tx, prepared.exchange[0], projection.caller)
+        tx.execute_many(
+            """
+            INSERT INTO capture_tool_report_context (capture_id, owner_interaction_id, qualifiers)
+            VALUES (%s, %s, %s)
+            ON CONFLICT (capture_id) DO UPDATE SET qualifiers = EXCLUDED.qualifiers
+            """,
+            ((batch.capture_id, owner, Jsonb(batch.qualifiers)) for batch in batches),
+        )
+        tx.execute_many(
+            """
+            INSERT INTO capture_tool_reports (occurrence_id, owner_interaction_id, lookup_key, reference_id, evidence, content)
+            VALUES (%s, %s, %s, %s, %s, %s)
+            ON CONFLICT (occurrence_id) DO UPDATE SET lookup_key = EXCLUDED.lookup_key,
+                reference_id = EXCLUDED.reference_id, evidence = EXCLUDED.evidence, content = EXCLUDED.content,
+                active = true
+            """,
+            (
+                (report.occurrence_id, owner, report.lookup_key, report.reference_id, Jsonb(report.evidence), report.content)
+                for report in reports
+            ),
+        )
+    return {key for _, key, _ in old} | {report.lookup_key for report in reports}
+
+
+@dataclass(frozen=True)
+class Origin:
+    id: str
+    evidence: dict
+    available: bool = True
+
+    @property
+    def capture_id(self) -> UUID:
+        return UUID(self.evidence["proposal"]["source"]["capture_id"])
+
+    def matches(self, kind: str, value: str) -> bool:
+        field = "provider_item_id" if kind == "item" else "provider_response_id"
+        return self.evidence["proposal"].get(field) == value
+
+
+@dataclass(frozen=True)
+class Occurrence:
+    id: str
+    reference_id: str
+    owner: str
+    evidence: dict
+    content: bytes | None
+    instance: str
+    exchange: str
+    trace: str
+
+    @property
+    def capture_id(self) -> UUID:
+        return UUID(self.evidence["source"]["capture_id"])
+
+
+def _resolution(reference: str, reports: list[Occurrence], origins: list[Origin], context: dict) -> dict:
+    evidence = reports[0].evidence
+    explicit = context["explicit"]
+    direct = evidence["direct_item_reference"]
+    history = [direct] if direct else context["history"].get(evidence["call_id"], [])
+    qualifiers = [
+        ("item", history),
+        ("item", [value for kind, value in explicit if kind == "item"]),
+        ("response", [value for kind, value in explicit if kind == "response"]),
+    ]
+    qualifying = [
+        {origin.id for origin in origins if any(origin.matches(kind, value) for value in values)}
+        for kind, values in qualifiers if values
+    ]
+    corroborated = [candidates for candidates in qualifying if candidates]
+    if corroborated:
+        intersection = set.intersection(*corroborated)
+        allowed = intersection or set.union(*corroborated)
+        origins = [origin for origin in origins if origin.id in allowed]
+    candidates = [origin.id for origin in origins]
+    if all(report.evidence["raw_availability"] != "retained" for report in reports):
+        status, canonical = "unavailable", None
+    elif len(origins) == 1 and origins[0].available:
+        status, canonical = "resolved", origins[0].id
+    elif len(origins) == 1:
+        status, canonical = "unavailable", reference
+    else:
+        status, canonical = ("ambiguous" if candidates else "unresolved"), reference
+    return {"status": status, "canonical_interaction_id": canonical, "candidate_interaction_ids": candidates}
+
+
+def _variant_payload(reports: list[Occurrence], fields: dict[str, str]) -> tuple[str, bytes] | None:
+    variants = {field: {} for field in fields}
+    for report in reports:
+        if not report.content:
+            continue
+        for field, value in json.loads(report.content).items():
+            if field in variants:
+                variants[field].setdefault(_canonical_bytes(value), value)
+    value = {
+        fields[field]: [values[key] for key in sorted(values)]
+        for field, values in variants.items() if values
+    }
+    if not value:
+        return None
+    canonical = _canonical_bytes(value)
+    return _hash_payload(canonical), canonical
+
+
+def _publish_reported(tx: db.Transaction, source: str, reference: str, reports: list[Occurrence]) -> None:
+    # A grouped reference keeps its original instance's Unknown caller when a
+    # compatible reporter in another producer lifetime supplies more evidence.
+    instance, trace = tx.fetch_one(
+        "SELECT instance_id, trace_id FROM capture_publications WHERE interaction_id = %s",
+        (reference,),
+    )
+    caller = publication._participant(
+        "agent", "Unknown agent", {"assurance": "unknown", "reason": "unknown_original_caller"},
+        "unknown", source, instance, "agent",
+    )
+    known = {
+        candidate["id"]: candidate for report in reports
+        if (candidate := report.evidence["reported_target"]) and candidate["evidence"]["assurance"] == "reported"
+    }
+    target = publication.Participant(**next(iter(known.values()))) if len(known) == 1 else publication._proposal_target(
+        source, instance, {}, {},
+    )
+    publication.write_interaction(tx, source, reference, trace, caller, target, "Tool report")
+    if any(report.evidence["native_leg"] == "request" for report in reports):
+        publication.write_leg(tx, reference, "request", "tool_call_arguments", _variant_payload(reports, {"input": "inputs"}))
+    else:
+        _delete_leg(tx, reference, "request")
+    _publish_return(tx, reference, reports)
+    publication.refresh_analysis(tx, trace, reference)
+
+
+def _delete_leg(tx: db.Transaction, interaction_id: str, phase: str) -> bool:
+    return tx.fetch_one(
+        "DELETE FROM interaction_legs WHERE interaction_id = %s AND leg_type = %s RETURNING 1",
+        (interaction_id, phase),
+    ) is not None
+
+
+def _publish_return(tx: db.Transaction, interaction_id: str, reports: list[Occurrence]) -> bool:
+    payload = _variant_payload(reports, {"output": "outputs", "error": "errors"})
+    if payload is not None:
+        # A sourced tool error is a report. Conflicting output claims do not
+        # establish one observed runtime result for the leg.
+        publication.write_leg(tx, interaction_id, "response", "tool_call_result", payload)
+        return True
+    return _delete_leg(tx, interaction_id, "response")
+
+
+def _publish_request(tx: db.Transaction, origin: Origin, reports: list[Occurrence]) -> None:
+    # The proposal payload remains authoritative for its captured input.
+    # History reports contribute variants alongside it when present.
+    variants = _variant_payload(reports, {"input": "inputs"})
+    canonical = origin.evidence.get("proposal_payload_hash")
+    if variants is None:
+        tx.execute(
+            """
+            UPDATE interaction_legs SET payload_hash = %s
+            WHERE interaction_id = %s AND leg_type = 'request' AND payload_hash IS DISTINCT FROM %s
+            """,
+            (canonical, origin.id, canonical),
+        )
+        return
+    value = json.loads(variants[1])
+    if canonical:
+        proposal, = tx.fetch_one("SELECT content FROM interaction_payloads WHERE content_hash = %s", (canonical,))
+        value["proposed"] = proposal
+        value["inputs"] = [item for item in value["inputs"] if _canonical_bytes(item) != _canonical_bytes(proposal)]
+        if not value["inputs"]:
+            tx.execute(
+                "UPDATE interaction_legs SET payload_hash = %s WHERE interaction_id = %s AND leg_type = 'request'",
+                (canonical, origin.id),
+            )
+            return
+    payload = _canonical_bytes(value)
+    publication.write_leg(tx, origin.id, "request", "tool_call_arguments", (_hash_payload(payload), payload))
+
+
+def _record_resolution(tx: db.Transaction, reference: str) -> None:
+    tx.execute(
+        """
+        INSERT INTO capture_tool_resolution_history (reference_id, publication_revision, resolution)
+        SELECT p.interaction_id, p.revision, p.evidence -> 'resolution'
+        FROM capture_publications p WHERE p.interaction_id = %s
+          AND p.evidence -> 'resolution' IS DISTINCT FROM (
+            SELECT h.resolution FROM capture_tool_resolution_history h
+            WHERE h.reference_id = p.interaction_id ORDER BY h.publication_revision DESC LIMIT 1
+          )
+        ON CONFLICT DO NOTHING
+        """,
+        (reference,),
+    )
+
+
+def _resolve_key(tx: db.Transaction, source: str, key: str) -> None:
+    origins = [Origin(*row) for row in tx.fetch_all(
+        """
+        SELECT interaction_id, evidence FROM capture_publications
+        WHERE kind = 'tool' AND evidence ->> 'provenance' = 'proposed' AND evidence ->> 'lookup_key' = %s
+          AND NOT (evidence ? 'withdrawn')
+        ORDER BY interaction_id
+        """,
+        (key,),
+    )]
+    groups: dict[str, list[Occurrence]] = defaultdict(list)
+    for row in tx.fetch_all(
+        """
+        SELECT r.occurrence_id, r.reference_id, r.owner_interaction_id, r.evidence, r.content,
+               p.instance_id, p.exchange_id, p.trace_id
+        FROM capture_tool_reports r JOIN capture_publications p ON p.interaction_id = r.owner_interaction_id
+        WHERE r.lookup_key = %s AND r.active
+        ORDER BY p.interaction_id, r.occurrence_id
+        """,
+        (key,),
+    ):
+        occurrence = Occurrence(*row)
+        groups[occurrence.reference_id].append(occurrence)
+    # Raw lifecycle changes lock capture inputs independently of native
+    # publication. Fence the current availability of related inputs to commit.
+    captures = {origin.capture_id for origin in origins} | {
+        report.capture_id for reports in groups.values() for report in reports
+    }
+    available = dict(tx.fetch_all(
+        """
+        SELECT capture_id, raw_available FROM capture_inputs
+        WHERE capture_id = ANY(%s::uuid[]) ORDER BY capture_id FOR SHARE
+        """,
+        (sorted(captures),),
+    )) if captures else {}
+    origins = [
+        replace(origin, available=available.get(origin.capture_id, False)
+                and origin.evidence["proposal"]["raw_availability"] == "retained")
+        for origin in origins
+    ]
+    groups = {
+        reference: [
+            report if available.get(report.capture_id, False)
+            else replace(report, content=None, evidence=report.evidence | {"raw_availability": "removed"})
+            for report in reports
+        ]
+        for reference, reports in groups.items()
+    }
+    context_ids = {reports[0].capture_id for reports in groups.values()}
+    contexts = dict(tx.fetch_all(
+        "SELECT capture_id, qualifiers FROM capture_tool_report_context WHERE capture_id = ANY(%s::uuid[])",
+        (list(context_ids),),
+    )) if context_ids else {}
+    resolutions = {
+        reference: _resolution(reference, reports, origins, contexts[reports[0].capture_id])
+        for reference, reports in groups.items()
+    }
+    unqualified = native_id("tool-report-reference", key, _EMPTY_REFERENCE_KEY, _EMPTY_REFERENCE_KEY)
+    if base := resolutions.get(unqualified):
+        compatible = [
+            resolution for reference, resolution in resolutions.items()
+            if reference != unqualified
+            and base["status"] in {"unresolved", "ambiguous"}
+            and base["status"] == resolution["status"]
+            and base["candidate_interaction_ids"] == resolution["candidate_interaction_ids"]
+        ]
+        if len(compatible) == 1:
+            compatible[0]["canonical_interaction_id"] = unqualified
+    matched: dict[str, list[Occurrence]] = defaultdict(list)
+    for reference, reports in groups.items():
+        first = reports[0]
+        resolution = resolutions[reference]
+        canonical = resolution["canonical_interaction_id"]
+        evidence = {
+            "mapping_version": publication.MAPPING_VERSION, "lookup_key": key, "provenance": "reported",
+            "resolution": resolution, "execution": "unknown", "delivery": "unknown",
+            "tool_verdict": "unknown", "duration_seconds": None,
+        }
+        publication.write_publication(
+            tx, (source, first.instance, first.exchange), reference, first.trace, evidence,
+            kind="tool", owner_interaction_id=first.owner,
+        )
+        _record_resolution(tx, reference)
+        tx.execute(
+            """
+            INSERT INTO capture_tool_report_references (reference_id, occurrence_id)
+            SELECT reference_id, occurrence_id FROM capture_tool_reports WHERE reference_id = %s AND active
+            ON CONFLICT DO NOTHING
+            """,
+            (reference,),
+        )
+        tx.execute(
+            "UPDATE capture_tool_reports SET interaction_id = %s WHERE reference_id = %s AND active",
+            (canonical, reference),
+        )
+        if canonical != reference:
+            _retract_native(tx, reference)
+        if canonical:
+            matched[canonical].extend(reports)
+    for reference, resolution in resolutions.items():
+        if resolution["canonical_interaction_id"] == reference:
+            _publish_reported(tx, source, reference, matched[reference])
+    unavailable = Jsonb({"status": "unavailable", "canonical_interaction_id": None, "candidate_interaction_ids": []})
+    old = tx.fetch_all(
+        """
+        UPDATE capture_publications SET revision = revision + 1,
+            evidence = jsonb_set(evidence, '{resolution}', %s)
+        WHERE kind = 'tool' AND evidence ->> 'provenance' = 'reported' AND evidence ->> 'lookup_key' = %s
+          AND NOT (interaction_id = ANY(%s::text[])) AND evidence -> 'resolution' IS DISTINCT FROM %s
+        RETURNING interaction_id
+        """,
+        (unavailable, key, list(groups), unavailable),
+    )
+    for (reference,) in old:
+        _record_resolution(tx, reference)
+        _retract_native(tx, reference)
+    for origin in origins:
+        if origin.available:
+            reports = matched[origin.id]
+            _publish_request(tx, origin, reports)
+            _publish_return(tx, origin.id, reports)
+            # Evidence changes can affect analysis while the values remain equal.
+            trace, = tx.fetch_one(
+                "UPDATE capture_publications SET revision = revision + 1 WHERE interaction_id = %s RETURNING trace_id",
+                (origin.id,),
+            )
+            publication.refresh_analysis(tx, trace, origin.id)
+
+
+def _retract_native(tx: db.Transaction, reference: str) -> None:
+    tx.execute("DELETE FROM capture_entity_contributions WHERE interaction_id = %s", (reference,))
+    publication._delete_interaction(tx, reference)
+
+
+def publish(tx: db.Transaction, prepared: Snapshot, projection: Projection, previous_origins: set[str]) -> None:
+    # The caller holds native publication coordination and both old/new group
+    # locks. Correlation is resolved from committed contributions and this
+    # transaction's writes, without a separately prepared dependency snapshot.
+    pending = _replace_reports(tx, prepared, projection) | previous_origins | origin_keys(tx, prepared.interaction_id)
+    for key in sorted(pending):
+        _resolve_key(tx, prepared.exchange[0], key)

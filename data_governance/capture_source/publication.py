@@ -14,13 +14,13 @@ from data_governance import db
 from data_governance.processors.interactions.procedure import _canonical_bytes, _hash_payload
 from data_governance.processors.native_publication import lock_publication
 
-from . import agent_messages
+from . import agent_messages, tool_reports
 from .content_view import item_id
 from .location import location_for
 from .native_identity import lock_exchange, native_id, natural_key
 
 
-MAPPING_VERSION = "capture-native-2"
+MAPPING_VERSION = "capture-native-4"
 _EXCHANGE_FILTER = "(source_id, instance_id, exchange_id) = (%s, %s, %s)"
 _LEG_CONTENT_KIND = {"request": "llm_chat_prompt", "response": "llm_completion"}
 _BINARY_REFERENCE_FIELDS = {"input_audio", "file_data", "data"}
@@ -74,6 +74,7 @@ class Projection:
     payloads: dict[str, tuple[str, bytes]]
     declarations: tuple[ToolDeclaration, ...]
     proposals: tuple[ToolProposal, ...]
+    tool_reports: tuple[tool_reports.ReportBatch, ...]
     agent_messages: tuple[agent_messages.Occurrence, ...]
 
 
@@ -153,6 +154,8 @@ def _payload_item(item: dict) -> tuple[dict | None, int]:
         selected["input"] = {field: item["input"][field] for field in ("format", "literal", "value")}
     if item.get("kind") == "tool_output":
         selected["output"] = {field: item["output"][field] for field in ("format", "literal", "value")}
+        if error := item.get("tool_error"):
+            selected["tool_error"] = error["value"]
     if not _jsonb_text(selected):
         return None, 1
     if "content" not in item:
@@ -342,6 +345,7 @@ def _proposals(
             "order": item["order"],
             "call_id": item["call_id"],
             "provider_item_id": item["provider_item_id"],
+            "provider_response_id": view["provider"].get("response_id"),
             "reported_tool": item["tool"],
             "input_status": item_input["status"],
             "input_source": item_input.get("source"),
@@ -451,8 +455,15 @@ def prepare(prepared: Snapshot, capture_id: UUID, result: dict) -> Projection:
         if views[phase] and record.raw_available and record.work_ending
         for item in agent_messages.prepare(views[phase], record)
     )
-    evidence["has_tool_activity"] = bool(declarations or proposals or messages)
-    return Projection(trace_id, caller, target, evidence, payloads, declarations, proposals, messages)
+    reports = tuple(
+        tool_reports.capture_reports(
+            source, instance, trace_id, caller, views[phase], record,
+            location.leg(source, phase) if location else None,
+        )
+        for phase, record in phases.items() if record.raw_available and record.work_ending and views[phase]
+    )
+    evidence["has_tool_activity"] = bool(declarations or proposals or messages or any(batch.reports for batch in reports))
+    return Projection(trace_id, caller, target, evidence, payloads, declarations, proposals, reports, messages)
 
 
 def _publish_participant(tx: db.Transaction, source: str, participant: Participant) -> None:
@@ -579,22 +590,52 @@ def _delete_interaction(tx: db.Transaction, interaction_id: str) -> None:
 def _publish_proposals(tx: db.Transaction, prepared: Snapshot, projection: Projection) -> None:
     owner = prepared.interaction_id
     retained = [proposal.id for proposal in projection.proposals]
+    keep_history = any(phase.phase == "response" and not phase.raw_available for phase in prepared.phases)
     retracted = tx.fetch_all(
         """
-        DELETE FROM capture_publications
-        WHERE owner_interaction_id = %s AND kind = 'tool'
+        SELECT interaction_id, evidence -> 'proposal' ->> 'call_id' FROM capture_publications
+        WHERE owner_interaction_id = %s AND kind = 'tool' AND NOT (evidence ? 'withdrawn')
           AND evidence ->> 'provenance' = 'proposed' AND NOT (interaction_id = ANY(%s::text[]))
-        RETURNING interaction_id
         """,
         (owner, retained),
     )
-    for (interaction_id,) in retracted:
+    for interaction_id, call_id in retracted:
+        if keep_history:
+            tx.execute(
+                """
+                UPDATE capture_publications SET revision = revision + 1, trace_id = %s,
+                    evidence = jsonb_set(
+                        jsonb_set(evidence, '{proposal,raw_availability}', '"removed"') - 'lookup_key',
+                        '{lookup_key}', %s
+                    )
+                WHERE interaction_id = %s
+                  AND (evidence -> 'proposal' ->> 'raw_availability' <> 'removed' OR trace_id <> %s)
+                """,
+                (projection.trace_id, Jsonb(tool_reports.lookup_key(projection.trace_id, call_id) if call_id else None),
+                 interaction_id, projection.trace_id),
+            )
+        else:
+            tx.execute(
+                """
+                UPDATE capture_publications SET revision = revision + 1,
+                    evidence = evidence || '{"withdrawn":true}'
+                WHERE interaction_id = %s
+                """,
+                (interaction_id,),
+            )
+        tx.execute("DELETE FROM capture_entity_contributions WHERE interaction_id = %s", (interaction_id,))
         _delete_interaction(tx, interaction_id)
     for proposal in projection.proposals:
+        call_id = proposal.evidence["call_id"]
         write_publication(tx, prepared.exchange, proposal.id, projection.trace_id, {
             "mapping_version": MAPPING_VERSION,
             "provenance": "proposed",
-            "proposal": proposal.evidence,
+            "proposal": proposal.evidence | {
+                "reported_call_id": call_id, "original_caller_entity_id": projection.caller.id,
+                "reporter_entity_id": projection.caller.id,
+            },
+            "lookup_key": tool_reports.lookup_key(projection.trace_id, call_id) if call_id else None,
+            "proposal_payload_hash": proposal.payload[0] if proposal.payload else None,
             "execution": "unknown",
             "delivery": "unknown",
             "tool_verdict": "unknown",
@@ -632,5 +673,7 @@ def publish(tx: db.Transaction, prepared: Snapshot, projection: Projection) -> N
     else:
         tx.execute("DELETE FROM capture_entity_contributions WHERE interaction_id = %s", (interaction_id,))
         _delete_interaction(tx, interaction_id)
+    previous_origins = tool_reports.origin_keys(tx, interaction_id)
     _publish_proposals(tx, prepared, projection)
+    tool_reports.publish(tx, prepared, projection, previous_origins)
     agent_messages.publish(tx, prepared, projection)

@@ -424,7 +424,7 @@ class ReviewParser:
         if item_type in {"function_call_output", "custom_tool_call_output"}:
             item = self._item("tool_output", value, pointer, target)
             literal = value.get("output")
-            if "output" not in value:
+            if "output" not in value and value.get("error") is None:
                 self._diagnostic("missing_tool_output", "A reported tool output has no supplied value.", pointer + "/output")
             item.update({
                 "call_id": self._label(value.get("call_id"), pointer + "/call_id"), "tool": None,
@@ -434,8 +434,11 @@ class ReviewParser:
                            "availability": "supplied" if "output" in value else "unavailable"},
                 "match": {"status": "unresolved", "item_id": None},
             })
-            if self._body_sources and "output" in value:
-                item["output"]["source"] = self._source(pointer + "/output")
+            if "output" in value:
+                item["output"]["source"] = self._source(pointer + "/output") | {"carrier": "body"}
+            if value.get("error") is not None:
+                item["tool_error"] = {"value": value["error"],
+                                      "source": self._source(pointer + "/error") | {"carrier": "body"}}
             target.append(item)
             return
         if item_type not in {None, "message"} or (item_type is None and "content" not in value):

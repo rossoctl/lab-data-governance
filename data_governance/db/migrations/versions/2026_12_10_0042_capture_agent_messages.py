@@ -3,7 +3,7 @@
 from alembic import op
 
 revision = "0042_capture_agent_messages"
-down_revision = "0040_capture_tools"
+down_revision = "0041_capture_tool_reports"
 branch_labels = None
 depends_on = None
 
