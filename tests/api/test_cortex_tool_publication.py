@@ -169,11 +169,13 @@ def test_response_proposals_are_distinct_native_calls_with_sourced_inputs(api_se
         assert api.get(literal_leg["links"]["native_payload"]).json()["content"] == {
             "format": "literal", "literal": '{"literal":true}', "value": None,
         }
-        assert unusable_namespace["legs"]["request"]["payload_hash"] is None
+        assert unusable_namespace["legs"] == {}
         assert unusable_namespace["proposal"]["input_availability"] == "unavailable"
         rows = api.get("/api/interactions").json()["interactions"]
         reported, = [row for row in rows if row["summary"] == "Tool report"]
-        assert {row["id"] for row in rows} == {exchange["id"], reported["id"], *(call["id"] for call in proposals)}
+        assert {row["id"] for row in rows} == {
+            exchange["id"], reported["id"], *(call["id"] for call in proposals if call["legs"]),
+        }
 
 
 
@@ -238,5 +240,5 @@ def test_proposal_retains_full_source_value_when_jsonb_cannot_hold_it(api_server
         proposal, = exchange["tool_proposals"]
         call = _native_inspection(api.get(proposal["links"]["interaction"]).json())
         assert call["proposal"]["input_availability"] == "native_json_unrepresentable"
-        assert call["legs"]["request"]["payload_hash"] is None
-        assert api.get(call["legs"]["request"]["links"]["raw"]).content == body
+        assert call["legs"] == {}
+        assert api.get(diagnostic["links"]["raw"]).content == body

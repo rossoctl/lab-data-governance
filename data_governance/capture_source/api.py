@@ -21,7 +21,7 @@ from starlette.requests import ClientDisconnect, Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
-from data_governance import db
+from data_governance import json_numbers
 
 from data_governance.processors.classification import attempts
 
@@ -50,7 +50,7 @@ _APPEND_WIRE_LIMIT = protocol.base64_wire_bytes(protocol.RESPONSE_BYTES) + 32
 
 class _ReadJSON(JSONResponse):
     def render(self, content) -> bytes:
-        return json.dumps(content, ensure_ascii=True, allow_nan=False, separators=(",", ":")).encode("ascii")
+        return json_numbers.dumps(content).encode("ascii")
 
 
 def _capture_endpoint(handler: Callable[[Request], Awaitable[Response]]) -> Callable:
@@ -210,12 +210,18 @@ def _metadata_reply(request: Request, payload: dict, token: str) -> Response:
     expected = request.query_params.get("expected_change_token")
     if expected is not None and expected != token:
         return _metadata_error(scope, links, "read_changed", 409, token=token)
-    etag = f'"{hashlib.sha256(_ReadJSON(payload | {"change_token": token}).body).hexdigest()}"'
+    return _json_reply(request, payload | {"change_token": token}, limit=_METADATA_REPLY_LIMIT)
+
+
+def _json_reply(request: Request, payload: dict, *, limit: int | None) -> Response:
+    response = _ReadJSON(payload)
+    if limit is not None and len(response.body) > limit:
+        return _metadata_error(payload["scope"], payload["links"], "view_too_large", 422,
+                               token=payload["change_token"])
+    etag = f'"{hashlib.sha256(response.body).hexdigest()}"'
     if request.headers.get("if-none-match") == etag:
         return Response(status_code=304, headers={"ETag": etag})
-    response = _ReadJSON(payload | {"change_token": token}, headers={"ETag": etag})
-    if len(response.body) > _METADATA_REPLY_LIMIT:
-        return _metadata_error(scope, links, "view_too_large", 422, token=token)
+    response.headers["ETag"] = etag
     return response
 
 
@@ -227,14 +233,16 @@ def _cursor(scope_key: str, token: str, offset: int) -> str:
     return base64.urlsafe_b64encode(_ReadJSON([scope_key, token, offset]).body).decode().rstrip("=")
 
 
-def _paging(request: Request, scope_key: str, token: str, *, parameter: str = "", default: int = 100, maximum: int = 500) -> tuple[int, int]:
+def _page_request(
+    request: Request, scope_key: str, *, parameter: str = "", default: int = 100, maximum: int = 500,
+) -> tuple[int, int, str | None]:
     try:
         limit = int(request.query_params.get(f"{parameter}limit", str(default)))
         cursor = request.query_params.get(f"{parameter}cursor")
         if not 1 <= limit <= maximum:
             raise ValueError
         if cursor is None:
-            return limit, 0
+            return limit, 0, None
         if not re.fullmatch(r"[A-Za-z0-9_-]{1,256}", cursor):
             raise ValueError
         parent, state, offset = json.loads(base64.b64decode(cursor + "=" * (-len(cursor) % 4), altchars=b"-_"))
@@ -242,7 +250,14 @@ def _paging(request: Request, scope_key: str, token: str, *, parameter: str = ""
             raise ValueError
     except (ValueError, TypeError, binascii.Error, UnicodeError):
         raise CaptureError("invalid_page", 400) from None
-    if state != token:
+    return limit, offset, state
+
+
+def _paging(
+    request: Request, scope_key: str, token: str, *, parameter: str = "", default: int = 100, maximum: int = 500,
+) -> tuple[int, int]:
+    limit, offset, state = _page_request(request, scope_key, parameter=parameter, default=default, maximum=maximum)
+    if offset and state != token:
         raise CaptureError("read_changed", 409)
     return limit, offset
 
@@ -301,8 +316,7 @@ def _catalogue(request: Request, kind: str, *, detail=False) -> Response:
         return _metadata_error(scope, links, "not_found", 404)
     token = None
     try:
-        with db.transaction() as tx:
-            browse = navigation.Browse(tx, source, session, thread)
+        with navigation.read_catalogue(source, session, thread) as browse:
             state = browse.state()
             token = _token(scope_key, state)
             if source and not state[0]:
@@ -319,7 +333,7 @@ def _catalogue(request: Request, kind: str, *, detail=False) -> Response:
                         "version": identities[0][1] if len(identities) == 1 else None,
                         "claims": {"items": claims, "count": count, "page": _page(limit, len(claims), next_cursor)},
                     }
-                    item["counts"] |= native_detail.Browse(tx, source).counts()
+                    item["counts"] |= browse.native_counts()
                     item["capture_mode"] = "capture_only"
                     links |= _source_links(source)
                     if next_cursor:
@@ -442,8 +456,7 @@ def _diagnostic_catalogue(request: Request) -> Response:
     scope = {"source_id": source_id, "view": "diagnostics"}
     links = {"self": request.url.path, "source": _source_link(source_id)}
     scope_key = _token(scope, request.url.path)
-    with db.transaction() as tx:
-        browse = navigation.Browse(tx, source_id)
+    with navigation.read_catalogue(source_id) as browse:
         state = browse.state()
         token = _token(scope_key, state)
         if not state[0]:
@@ -452,7 +465,7 @@ def _diagnostic_catalogue(request: Request) -> Response:
             limit, offset = _paging(request, scope_key, token)
         except CaptureError as exc:
             return _metadata_error(scope, links, exc.code, exc.status, token=token)
-        captures = store.list_diagnostics(tx, source_id, limit + 1, offset)
+        captures = browse.diagnostics(limit + 1, offset)
     items = [_diagnostic_entry(capture, browse.observed_at, detail=False) for capture in captures[:limit]]
     cursor = _cursor(scope_key, token, offset + limit) if len(captures) > limit else None
     if cursor:
@@ -499,11 +512,10 @@ def _diagnostic_raw(request: Request) -> Response:
     links = {"self": request.url.path}
     try:
         source_id, diagnostic_id = _source_id(request), _diagnostic_id(request)
-        with db.transaction() as tx:
-            tx.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-            capture = store.load_input(tx, source_id, diagnostic_id)
+        with store.read_diagnostic(source_id, diagnostic_id) as read:
+            capture, = read.captures
             links["diagnostic"] = f"{_source_link(source_id)}/diagnostics/{diagnostic_id.hex}"
-            return _raw_reply(request, tx, capture, scope, links)
+            return _raw_reply(request, read, capture, scope, links)
     except CaptureError:
         return _metadata_error(scope, links, "not_found", 404)
 
@@ -527,7 +539,7 @@ def _byte_range(value: str, size: int) -> tuple[int, int] | None:
 
 
 def _raw_reply(
-    request: Request, tx: db.Transaction, capture: store.CaptureInput, scope: dict, links: dict,
+    request: Request, read: store.CaptureRead, capture: store.CaptureInput, scope: dict, links: dict,
 ) -> Response:
     if not capture.raw_available:
         return _metadata_error(scope, links, "content_removed", 410)
@@ -563,7 +575,7 @@ def _raw_reply(
     headers["Content-Length"] = str(stop - start)
     # The response owns its bytes before the socket sends anything. Both route
     # snapshots release their connection even if the download stalls.
-    body = b"" if request.method == "HEAD" else store.raw_bytes(tx, capture.capture_id, start, stop)
+    body = b"" if request.method == "HEAD" else read.body(capture, start, stop)
     return Response(body, status, media_type="application/octet-stream", headers=headers)
 
 
@@ -596,16 +608,15 @@ def _exchange_view(request: Request, *, raw=False) -> Response:
         source_id, location, phase = _leg_location(request)
     except CaptureError:
         return _metadata_error(scope, links, "not_found", 404)
-    with db.transaction() as tx:
-        tx.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-        captures = store.exchange_inputs(tx, source_id, location.exchange_key)
+    with store.read_exchange(source_id, location.exchange_key) as read:
+        captures = read.captures
         if not captures:
             return _metadata_error(scope, links, "not_found", 404)
         current = captures[0].location
         assert current is not None
         links = _exchange_links(source_id, current.session_key.hex, current.thread_key.hex, current.exchange_key.hex)
         current_scope = _nested_scope(source_id, current, phase, scope["view"])
-        observed_at = observations.now(tx)
+        observed_at = read.observed_at()
         by_phase = {record.phase: record for record in captures}
         response = by_phase.get("response")
         observed_response = response or by_phase["request"]
@@ -640,17 +651,17 @@ def _exchange_view(request: Request, *, raw=False) -> Response:
                         current_raw += "?" + urlencode({"prefix_token": prefix})
                     return _metadata_error(scope, links | {"current": current_raw}, "context_changed", 409)
                 if capture is not None:
-                    return _raw_reply(request, tx, capture, current_scope, links)
+                    return _raw_reply(request, read, capture, current_scope, links)
             if capture is None:
                 if current != location:
                     return _metadata_error(scope, links | {"current": links["self"]}, "context_changed", 409)
                 token = _token(current_scope, response_state, observed_response.capture_id.hex)
                 return _metadata_error(scope, links, f"{phase}_not_observed", 404, token=token)
-            data = _diagnostic_entry(capture, observed_at, detail=True, reported=store.reported_context(tx, capture))
+            data = _diagnostic_entry(capture, observed_at, detail=True, reported=read.reported_context(capture))
             diagnostic_links = data.pop("links")
             links["diagnostic"] = diagnostic_links["self"]
-            if "content" in diagnostic_links:
-                links["content"] = diagnostic_links["content"]
+            if capture.raw_available or "content" in diagnostic_links:
+                links["content"] = links["self"] + "/content"
             if capture.raw_available:
                 links["raw"] = f"{links['self']}/raw?prefix_token={capture.capture_id.hex}.{capture.body_bytes}"
                 links["raw_diagnostic"] = diagnostic_links["raw"]
@@ -673,15 +684,7 @@ async def _exchange_raw(request: Request) -> Response:
 
 
 def _content_json(request: Request, payload: dict, *, bounded: bool = True) -> Response:
-    response = _ReadJSON(payload)
-    if bounded and len(response.body) > content_view.READABLE_REPLY_BYTES:
-        return _metadata_error(payload["scope"], payload["links"], "view_too_large", 422,
-                               token=payload["change_token"])
-    etag = f'"{hashlib.sha256(response.body).hexdigest()}"'
-    if request.headers.get("if-none-match") == etag:
-        return Response(status_code=304, headers={"ETag": etag})
-    response.headers["ETag"] = etag
-    return response
+    return _json_reply(request, payload, limit=content_view.READABLE_REPLY_BYTES if bounded else None)
 
 
 def _content_page(
@@ -865,9 +868,7 @@ def _native_list(request: Request, plural: str) -> Response:
     window_scope = _token(scope, f"{root}/interactions", "first_observed_at_desc,id")
     is_interactions = plural == "interactions"
     scope_key = window_scope if is_interactions else _token(scope, path, "kind,display_name,id")
-    with db.transaction() as tx:
-        tx.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-        browse = native_detail.Browse(tx, source)
+    with native_detail.read_native(source) as browse:
         exists, state = browse.state()
         token = _token(scope, state)
         if not exists:
@@ -959,9 +960,7 @@ def _native_detail_read(request: Request, kind: str) -> Response:
     if not re.fullmatch(r"[0-9a-f]{32}", record_id):
         return _metadata_error(scope, links, "not_found", 404)
     key = _token(scope, path, "origin_leg,ordinal,interaction_id,evidence_id")
-    with db.transaction() as tx:
-        tx.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-        browse = native_detail.Browse(tx, source)
+    with native_detail.read_native(source) as browse:
         exists, state = browse.state()
         if not exists:
             return _metadata_error(scope, links, "not_found", 404)
@@ -1027,37 +1026,43 @@ async def _native_analysis(request: Request) -> Response:
         "source": _source_link(source_id),
         "interaction": native_detail.interaction_link(source_id, object_id),
     }
-    after_version = None
-    limit = 100
+    after_version, limit, expected = 0, 100, None
     if history:
+        scope_key = _token(scope, request.url.path, "version_asc")
         try:
-            limit = int(request.query_params.get("limit", "100"))
-            after_version = int(request.query_params.get("after_version", "0"))
-            if not 1 <= limit <= 500 or not 0 <= after_version <= 2**31 - 1:
-                raise ValueError
-        except ValueError:
-            return _metadata_error(scope, links, "invalid_page", 400)
+            if "after_version" in request.query_params:
+                raise CaptureError("invalid_page", 400)
+            limit, after_version, expected = _page_request(request, scope_key)
+        except CaptureError as exc:
+            return _metadata_error(scope, links, exc.code, exc.status)
+        links["current"] = links["self"]
+    elif "cursor" in request.query_params or "after_version" in request.query_params:
+        return _metadata_error(scope, links, "invalid_page", 400)
     data = (
         await asyncio.to_thread(
             native_analysis.interaction, source_id, object_id, kind,
-            history=history, after_version=after_version, limit=limit,
+            history=history, after_version=after_version if history else None, limit=limit,
         )
         if re.fullmatch(r"[0-9a-f]{32}", object_id) else None
     )
     if data is None:
         return _metadata_error(scope, links, "not_found", 404)
     if history:
-        next_key = data["next_key"]
-        cursor = str(next_key["version"]) if next_key else None
-        if cursor:
-            links["next"] = links["self"] + "?" + urlencode({"limit": limit, "after_version": cursor})
+        token = _token(scope_key, data["publication_revision"], data["last_version"])
+        if after_version and expected != token:
+            return _metadata_error(scope, links, "read_changed", 409, token=token)
+        cursor = None
+        if next_key := data["next_key"]:
+            cursor = _cursor(scope_key, token, next_key["version"])
+            links["next"] = links["self"] + "?" + urlencode({"limit": limit, "cursor": cursor})
         items = data["items"]
         payload = {"items": items, "page": _page(limit, len(items), cursor), "scope": scope, "links": links}
     else:
         if kind == "risk":
             links["history"] = links["self"] + "/history"
         payload = {"data": data, "scope": scope, "links": links}
-    return _metadata_reply(request, payload, _token(scope, data, links))
+        token = _token(scope, data, links)
+    return _metadata_reply(request, payload, token)
 
 
 def _reprocess_id(payload: dict) -> UUID:
@@ -1124,14 +1129,14 @@ async def _catalogue_events(request: Request) -> Response:
     tokens = {}
 
     def read(native: bool, analysis: bool) -> tuple[dict, str]:
-        with db.transaction() as tx:
-            count, metadata, transition = navigation.Browse(tx, source).live_state()
-            tokens["metadata"] = _token(count, metadata)
-            if source and native:
-                exists, state = native_detail.Browse(tx, source).state()
-                tokens["native"] = _token(exists, state)
-            if source and analysis:
-                tokens["analysis"] = _token(live.analysis_state(tx, source))
+        (count, metadata, transition), native_state, analysis_state = live.catalogue_state(
+            source, native=native, analysis=analysis,
+        )
+        tokens["metadata"] = _token(count, metadata)
+        if native_state is not None:
+            tokens["native"] = _token(*native_state)
+        if analysis_state is not None:
+            tokens["analysis"] = _token(analysis_state)
         priority = _token(count, transition, tokens.get("native"), tokens.get("analysis"))
         return _invalidation(scope, links, tokens), priority
 
@@ -1153,9 +1158,7 @@ async def _exchange_events(request: Request) -> Response:
     tokens = {}
 
     def read(_native: bool, analysis: bool) -> tuple[dict, str]:
-        with db.transaction() as tx:
-            tx.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-            current, state, transitions = live.exchange_state(tx, source, location, analysis=analysis)
+        current, state, transitions = live.exchange_state(source, location, analysis=analysis)
         target = current or location
         links = _exchange_links(source, target.session_key.hex, target.thread_key.hex, target.exchange_key.hex)
         if current and current != location:

@@ -14,7 +14,7 @@ from data_governance import db
 from data_governance.change_hub import ChangeHub
 from data_governance.risk.config import inherited_labels_mode
 
-from . import navigation, observations, store
+from . import native_detail, navigation, observations, store
 from .location import Location
 
 PROGRESS = "dg_source_progress"
@@ -128,7 +128,24 @@ def analysis_state(tx: db.Transaction, source: str, interaction: str | None = No
     return (*row, inherited_labels_mode())
 
 
+def catalogue_state(
+    source: str | None, *, native: bool, analysis: bool,
+) -> tuple[tuple[int, int, int], tuple[bool, str] | None, tuple | None]:
+    with store.read_snapshot() as tx:
+        metadata = navigation.Browse(tx, source).live_state()
+        native_state = native_detail.Browse(tx, source).state() if source and native else None
+        analysis_summary = analysis_state(tx, source) if source and analysis else None
+        return metadata, native_state, analysis_summary
+
+
 def exchange_state(
+    source: str, location: Location, *, analysis: bool,
+) -> tuple[Location | None, dict[str, object], list]:
+    with store.read_snapshot() as tx:
+        return _exchange_state(tx, source, location, analysis=analysis)
+
+
+def _exchange_state(
     tx: db.Transaction, source: str, location: Location, *, analysis: bool,
 ) -> tuple[Location | None, dict[str, object], list]:
     """Read only retained metadata and comparison tokens for this exchange."""

@@ -74,7 +74,7 @@ from starlette.responses import (
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
-from data_governance import db, retrieval
+from data_governance import db, json_numbers, retrieval
 from data_governance.capture_source import api as capture_api, live as capture_live
 from data_governance.risk.api import http as risk_http
 from data_governance.risk.api import (
@@ -724,7 +724,7 @@ async def _payload_handler(request: Request) -> Response:
         return JSONResponse({"error": str(exc)}, status_code=500)
     if view is None:
         return JSONResponse({"error": "not found"}, status_code=404)
-    return _json_ok(dataclasses.asdict(view))
+    return Response(json_numbers.dumps(dataclasses.asdict(view)), media_type="application/json")
 
 
 # ---------------------------------------------------------------------------

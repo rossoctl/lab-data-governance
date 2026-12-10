@@ -16,6 +16,8 @@ from data_governance.retrieval.payloads import get_payload
 from data_governance.retrieval.risk import get_interaction_risk, get_interaction_risk_history
 from data_governance.risk.config import inherited_labels_mode
 
+from . import store
+
 
 INTERACTION_KINDS = ("classification", "lineage", "labels", "risk")
 
@@ -162,8 +164,7 @@ def interaction(
 ) -> dict | None:
     if kind not in INTERACTION_KINDS or (history and kind != "risk"):
         return None
-    with db.transaction() as tx:
-        tx.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+    with store.read_snapshot() as tx:
         head = tx.fetch_one(
             f"""SELECT revision, evidence, trace_id,
                        CASE WHEN %s THEN {PUBLICATION_TOKEN_SQL} END
@@ -179,7 +180,13 @@ def interaction(
                 interaction_id, cursor={"version": after_version} if after_version is not None else None,
                 limit=limit, tx=tx,
             )
-            return base | {"items": [_risk_record(row) for row in page.items], "next_key": page.next_key}
+            last_version, = tx.fetch_one(
+                "SELECT max(version) FROM interaction_risk_records WHERE interaction_id = %s", (interaction_id,),
+            )
+            return base | {
+                "items": [_risk_record(row) for row in page.items], "next_key": page.next_key,
+                "last_version": last_version,
+            }
         if kind == "classification":
             return base | {"publication_token": publication_token} | _classifications(
                 tx, source_id, interaction_id, _phases(evidence),
@@ -198,8 +205,7 @@ def interaction(
 
 
 def entity(source_id: str, entity_id: str, analysis_scope: str, direction: str, data_source: str) -> dict | None:
-    with db.transaction() as tx:
-        tx.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+    with store.read_snapshot() as tx:
         member = tx.fetch_one(
             """
             SELECT 1 FROM capture_entity_contributions c

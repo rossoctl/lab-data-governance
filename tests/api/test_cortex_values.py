@@ -136,3 +136,39 @@ def test_removed_capture_keeps_an_explicit_removed_content_selection(api_server,
             assert removed.status_code == 410
             assert removed.json()["error"]["code"] == "content_removed"
             assert "retention fixture" not in removed.text
+
+
+def test_full_values_and_native_report_variants_keep_exact_json_numbers(api_server, configured_db):
+    from decimal import Decimal
+
+    from tests.api.test_cortex_tool_reports import _native_tools, _source_tool
+
+    body = b'''{"input":[
+        {"type":"function_call_output","call_id":"precise","output":0.123456789012345678901},
+        {"type":"function_call_output","call_id":"precise","output":0.123456789012345678902},
+        {"type":"function_call_output","call_id":"precise","output":1e-400}
+    ]}'''
+    envelope = _request(body)
+    envelope["headers"].update({"X-Codex-Session-Id": ["session"], "Thread-Id": ["thread"]})
+    expected = [Decimal("0.123456789012345678901"), Decimal("0.123456789012345678902"), Decimal("1e-400")]
+    with (
+        httpx.Client(base_url=f"http://127.0.0.1:{api_server.port}") as api,
+        _processor(configured_db) as process,
+    ):
+        assert api.post(_COLLECTION, json=envelope).status_code == 201
+        overview = api.get(_content_link(api, process)).json()
+        for item, number in zip(overview["data"]["items"], expected, strict=True):
+            value = next(entry for entry in item["values"] if entry["label"] == "Reported output")
+            selected = api.get(value["links"]["full_value"])
+            data = json.loads(selected.content, parse_float=Decimal)["data"]
+            assert isinstance(data["value"], Decimal) and data["value"] == number
+            assert json.loads(data["value_json"], parse_float=Decimal) == number
+            download = api.get(selected.json()["links"]["download"])
+            assert json.loads(download.content, parse_float=Decimal) == number
+        report, = _native_tools(api)
+        _, facts, _ = _source_tool(api, report["id"])
+        hashes = {item["variant_hashes"]["output"] for item in facts["evidence"]["items"]}
+        assert len(hashes) == 3
+        returned, = report["legs"]
+        payload = api.get(f"/api/payloads/{returned['payload_hash']}")
+        assert set(json.loads(payload.content, parse_float=Decimal)["content"]["outputs"]) == set(expected)

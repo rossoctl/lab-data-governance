@@ -3,17 +3,19 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from uuid import UUID, uuid4
 
 from psycopg.types.json import Jsonb
 
-from data_governance import db
+from data_governance import db, json_numbers
 
 from . import observations
 from .location import Location
-from .native_identity import lock_exchange
+from .native_identity import ExchangeIdentity, lock_exchange
 from .protocol import RESPONSE_BYTES, CaptureError, CreateEnvelope
 
 _ALLOW = {
@@ -136,6 +138,10 @@ class CaptureInput:
     content_fingerprint: str | None = None
     processing: dict | None = None
 
+    @property
+    def exchange_identity(self) -> ExchangeIdentity:
+        return ExchangeIdentity(source_id=self.source_id, instance_id=self.instance_id, exchange_id=self.exchange_id)
+
 
 def _queue_work(tx: db.Transaction, capture_id: UUID, input_revision: int, ending: str) -> None:
     tx.execute(
@@ -152,7 +158,9 @@ def create(source_id: str, instance_id: str, envelope: CreateEnvelope) -> bool:
     complete = metadata["phase"] == "request"
     capture_id = uuid4()
     with db.transaction() as tx:
-        lock_exchange(tx, source_id, instance_id, metadata["exchange_id"])
+        lock_exchange(tx, ExchangeIdentity(
+            source_id=source_id, instance_id=instance_id, exchange_id=metadata["exchange_id"],
+        ))
         accepted_at = observations.now(tx)
         history = [] if complete else _late_response(
             tx, source_id, instance_id, metadata["exchange_id"], accepted_at,
@@ -394,7 +402,7 @@ def load_input(tx: db.Transaction, source_id: str, capture_id: UUID) -> CaptureI
 def reprocess(source_id: str, capture_id: UUID, revision: int, failed_id: UUID) -> None:
     with db.transaction() as tx:
         capture = load_input(tx, source_id, capture_id)
-        lock_exchange(tx, source_id, capture.instance_id, capture.exchange_id)
+        lock_exchange(tx, capture.exchange_identity)
         row = tx.fetch_one(
             """
             SELECT raw_available, input_revision FROM capture_inputs
@@ -422,11 +430,44 @@ def reprocess(source_id: str, capture_id: UUID, revision: int, failed_id: UUID) 
         tx.execute("SELECT pg_notify('capture_work', '')")
 
 
-def diagnostic(source_id: str, capture_id: UUID) -> tuple[CaptureInput, dict, datetime]:
+@contextmanager
+def read_snapshot() -> Iterator[db.Transaction]:
     with db.transaction() as tx:
         tx.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-        capture = load_input(tx, source_id, capture_id)
-        return capture, reported_context(tx, capture), observations.now(tx)
+        yield tx
+
+
+@dataclass(frozen=True)
+class CaptureRead:
+    captures: tuple[CaptureInput, ...]
+    _tx: db.Transaction
+
+    def observed_at(self) -> datetime:
+        return observations.now(self._tx)
+
+    def reported_context(self, capture: CaptureInput) -> dict:
+        return reported_context(self._tx, capture)
+
+    def body(self, capture: CaptureInput, start: int, stop: int) -> bytes:
+        return raw_bytes(self._tx, capture.capture_id, start, stop)
+
+
+@contextmanager
+def read_diagnostic(source_id: str, capture_id: UUID) -> Iterator[CaptureRead]:
+    with read_snapshot() as tx:
+        yield CaptureRead((load_input(tx, source_id, capture_id),), tx)
+
+
+@contextmanager
+def read_exchange(source_id: str, exchange_id: UUID) -> Iterator[CaptureRead]:
+    with read_snapshot() as tx:
+        yield CaptureRead(tuple(exchange_inputs(tx, source_id, exchange_id)), tx)
+
+
+def diagnostic(source_id: str, capture_id: UUID) -> tuple[CaptureInput, dict, datetime]:
+    with read_diagnostic(source_id, capture_id) as read:
+        capture, = read.captures
+        return capture, read.reported_context(capture), read.observed_at()
 
 
 def reported_context(tx: db.Transaction, capture: CaptureInput) -> dict:
@@ -474,8 +515,7 @@ def exchange_inputs(
 
 
 def content(source_id: str, location: Location, phase: str) -> tuple[UUID, dict, Location]:
-    with db.transaction() as tx:
-        tx.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+    with read_snapshot() as tx:
         captures = exchange_inputs(tx, source_id, location.exchange_key)
         if not captures:
             raise CaptureError("capture_not_found", 404)
@@ -502,8 +542,13 @@ def content(source_id: str, location: Location, phase: str) -> tuple[UUID, dict,
     if row is None:
         if current != location:
             raise ContextChanged(current)
-        raise CaptureError("capture_not_found", 404)
-    return capture.capture_id, json.loads(row[0]), current
+        from .interpretation import interpret
+
+        content = interpret(capture, "pending", None, {}).data
+        eligible = bool(capture.completed_at or capture.cancelled_at)
+        content.update(status="pending" if eligible else "not_eligible", parsing_eligible=eligible)
+        return capture.capture_id, content, current
+    return capture.capture_id, json_numbers.loads(row[0]), current
 
 
 class ContextChanged(Exception):

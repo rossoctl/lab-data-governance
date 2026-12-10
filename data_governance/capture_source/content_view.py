@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import hashlib
-import json
 from dataclasses import dataclass
 from urllib.parse import urlencode
+
+from data_governance import json_numbers
 
 # Keep previews short enough to scan. The additional encoded reply bound
 # applies to metadata, source locations, and the previews together.
@@ -19,7 +20,7 @@ def _pinned(path: str, token: str) -> str:
 
 
 def _json_bytes(value: object) -> bytes:
-    return json.dumps(value, ensure_ascii=True, allow_nan=False, separators=(",", ":")).encode("ascii")
+    return json_numbers.dumps(value).encode("ascii")
 
 
 def item_id(stored_id: str) -> str:

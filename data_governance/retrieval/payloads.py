@@ -20,7 +20,7 @@ from contextlib import nullcontext
 from dataclasses import dataclass
 from typing import Any
 
-from data_governance import db
+from data_governance import db, json_numbers
 
 __all__ = ["ClassificationView", "PayloadView", "get_payload"]
 
@@ -85,7 +85,7 @@ def get_payload(content_hash: str, *, tx: db.Transaction | None = None) -> Paylo
     """
     with (db.transaction() if tx is None else nullcontext(tx)) as tx:
         row = tx.fetch_one(
-            "SELECT p.content_hash, p.content, p.byte_size, "
+            "SELECT p.content_hash, p.content::text, p.byte_size, "
             "       c.sensitivity_level, c.regulatory_tags, "
             "       c.contains_identity_bundle, c.is_personalized, "
             "       c.primary_domain, c.findings, c.model_version "
@@ -99,7 +99,7 @@ def get_payload(content_hash: str, *, tx: db.Transaction | None = None) -> Paylo
             return None
         return PayloadView(
             content_hash=row[0],
-            content=row[1],
+            content=json_numbers.loads(row[1]),
             byte_size=row[2],
             classification=_classification_view(row[3:]),
         )

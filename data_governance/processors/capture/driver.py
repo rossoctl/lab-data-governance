@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import logging
 from contextlib import ExitStack
 from threading import Event
@@ -11,7 +10,7 @@ from uuid import UUID, uuid4
 import psycopg
 from psycopg.types.json import Jsonb
 
-from data_governance import db
+from data_governance import db, json_numbers
 from data_governance.capture_source import publication, store
 from data_governance.capture_source.interpretation import (
     MAX_BODY_BYTES,
@@ -60,10 +59,9 @@ def _complete(
     lock: db.SessionLock, capture: store.CaptureInput, ending: str, owner: UUID, result: Interpreted,
     *, failure_code: str | None = None,
 ) -> None:
-    exchange = (capture.source_id, capture.instance_id, capture.exchange_id)
+    exchange = capture.exchange_identity
     while True:
-        with db.transaction() as tx:
-            tx.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        with store.read_snapshot() as tx:
             prepared = publication.snapshot(tx, exchange, with_content=True)
         phase = next((phase for phase in prepared.phases if phase.capture_id == capture.capture_id), None)
         if phase is None or not phase.raw_available or (phase.input_revision, phase.raw_available, phase.work_ending) != (
@@ -78,7 +76,7 @@ def _complete(
         if state == "unavailable":
             phase_states["analysis"] = "unavailable"
         completed = Interpreted(result.data | phase_states, result.location)
-        content = json.dumps(completed.data, ensure_ascii=True, allow_nan=False, separators=(",", ":")).encode("ascii")
+        content = json_numbers.dumps(completed.data).encode("ascii")
         with lock.transaction() as tx:
             if not publication.fence(tx, prepared, projection.trace_id):
                 continue
@@ -94,7 +92,9 @@ def _store_completion(
 ) -> bool:
     location = result.location
     reported_context = Jsonb({
-        key: result.data[key] for key in ("reported_identity", "reported_identity_state")
+        key: result.data[key]
+        for key in ("reported_identity", "reported_identity_state", "reported_identity_conflicts")
+        if key in result.data
     })
     if not _record_completion(tx, capture, ending, owner, failure_code):
         return False

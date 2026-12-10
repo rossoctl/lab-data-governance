@@ -17,7 +17,7 @@ from data_governance.processors.interactions.procedure import _canonical_bytes, 
 
 from . import publication
 from .content_view import item_id
-from .native_identity import native_id
+from .native_identity import ExchangeIdentity, native_id
 
 if TYPE_CHECKING:
     from .publication import Participant, Phase, Projection, Snapshot
@@ -63,7 +63,7 @@ def prepare(view: dict, record: Phase) -> tuple[Occurrence, ...]:
         # The source retains opaque values. Native text analysis receives their
         # positions and types so the classifier cannot interpret ciphertext as text.
         public_parts = [{key: value for key, value in part.items() if key != "value"} for part in selected]
-        public_parts = [part for part in public_parts if publication._jsonb_text(part)]
+        public_parts = [part for part in public_parts if publication._jsonb_representable(part)]
         content = _canonical_bytes({"content": public_parts}) if public_parts else None
         messages.append(Occurrence(
             native_id("agent-message-occurrence", source_id, record.capture_id.hex, slot),
@@ -78,7 +78,7 @@ class Report:
     trace_id: str
     previous_route: str | None
     owner: str
-    exchange: tuple[str, str, str]
+    exchange: ExchangeIdentity
     evidence: dict
     content: bytes | None
     exact_content_hash: str | None
@@ -100,7 +100,8 @@ class AgentIndex:
 
     def resolve(self, report: Report, role: str) -> tuple[Participant, str | None]:
         evidence = report.evidence
-        source, instance, _ = report.exchange
+        source = report.exchange.source_id
+        instance = report.exchange.instance_id
         label = evidence[role]
         explicit = evidence[f"{role}_thread_id"]
         if explicit and not explicit.strip():
@@ -174,9 +175,9 @@ def _correlation(report: Report, author: str | None, recipient: str | None) -> t
         if thread:
             endpoints.append(("thread", thread))
         elif label and label.strip():
-            endpoints.append(("unresolved", report.exchange[1], label, thread_claim))
+            endpoints.append(("unresolved", report.exchange.instance_id, label, thread_claim))
         elif thread_claim and thread_claim.strip():
-            endpoints.append(("unresolved-thread", report.exchange[1], thread_claim))
+            endpoints.append(("unresolved-thread", report.exchange.instance_id, thread_claim))
         else:
             return (report.occurrence_id,)
     return (report.trace_id, message_id, report.exact_content_hash, *endpoints)
@@ -187,7 +188,7 @@ def _write_route(
 ) -> None:
     report, author, recipient = batch[0]
     outer, inner = (native_id("agent-message-interaction", route, stage) for stage in ("outer", "inner"))
-    tool = publication._tool_participant(report.exchange[0], "", "agent_message")
+    tool = publication._tool_participant(report.exchange.source_id, "", "agent_message")
     content = next((item.content for item, _, _ in batch if item.content is not None), None)
     payload = (_hash_payload(content), content) if content else None
     fingerprint = sha256()
@@ -213,14 +214,14 @@ def _write_route(
         }
         if states.get(interaction) == (
             report.trace_id, report.owner, evidence, caller.id, target.id,
-            payload[0] if payload else None, caller.evidence, target.evidence,
+            payload[0] if payload else None, payload is not None, caller.evidence, target.evidence,
         ):
             continue
         publication.write_publication(
             tx, report.exchange, interaction, report.trace_id, evidence, kind="tool", owner_interaction_id=report.owner,
         )
         publication.write_interaction(
-            tx, report.exchange[0], interaction, report.trace_id, caller, target, "Agent message", parent=parent,
+            tx, report.exchange.source_id, interaction, report.trace_id, caller, target, "Agent message", parent=parent,
         )
         publication.write_leg(tx, interaction, "request", "agent_message", payload)
         publication.refresh_analysis(tx, report.trace_id, interaction)
@@ -231,12 +232,11 @@ def publish(tx: db.Transaction, prepared: Snapshot, projection: Projection) -> N
     traces = {projection.trace_id}
     if prepared.head:
         traces.add(prepared.head[0])
-    refresh(tx, prepared.exchange[0], traces, previous)
+    refresh(tx, prepared.exchange.source_id, traces, previous)
 
 
 def _replace_withdrawn_owner(tx: db.Transaction, route: str, survivor: Report) -> None:
     interactions = [native_id("agent-message-interaction", route, stage) for stage in ("outer", "inner")]
-    _, instance, exchange = survivor.exchange
     replaced = tx.fetch_all(
         """
         UPDATE capture_publications p
@@ -246,7 +246,7 @@ def _replace_withdrawn_owner(tx: db.Transaction, route: str, survivor: Report) -
           AND owner.interaction_id = p.owner_interaction_id AND owner.evidence ? 'retracted'
         RETURNING p.trace_id, p.interaction_id
         """,
-        (survivor.owner, instance, exchange, interactions),
+        (survivor.owner, survivor.exchange.instance_id, survivor.exchange.exchange_id, interactions),
     )
     for trace, interaction in replaced:
         publication.refresh_analysis(tx, trace, interaction)
@@ -271,7 +271,11 @@ def refresh(tx: db.Transaction, source: str, traces: set[str], previous: set[str
         (source, sorted(traces)),
     )) if rows else AgentIndex([])
     reports = [
-        Report(occurrence, trace, route, owner, (source, instance, exchange), evidence, content, digest)
+        Report(
+            occurrence, trace, route, owner,
+            ExchangeIdentity(source_id=source, instance_id=instance, exchange_id=exchange),
+            evidence, content, digest,
+        )
         for occurrence, trace, route, owner, source, instance, exchange, evidence, content, digest in rows
     ]
     # Keep published routes whose retained occurrences no longer have bodies.
@@ -298,13 +302,12 @@ def refresh(tx: db.Transaction, source: str, traces: set[str], previous: set[str
         for interaction, *state in tx.fetch_all(
             """
             SELECT p.interaction_id, p.trace_id, p.owner_interaction_id, p.evidence, i.caller_entity_id,
-                   i.callee_entity_id, l.payload_hash, caller.evidence, target.evidence
+                   i.callee_entity_id, l.payload_hash, l.leg_type IS NOT NULL, caller.evidence, target.evidence
             FROM capture_publications p JOIN interactions i ON i.id = p.interaction_id
-            JOIN interaction_legs l USING (interaction_id)
+            LEFT JOIN interaction_legs l ON l.interaction_id = p.interaction_id AND l.leg_type = 'request'
             JOIN capture_entity_contributions caller ON caller.interaction_id = p.interaction_id AND caller.role = 'caller'
             JOIN capture_entity_contributions target ON target.interaction_id = p.interaction_id AND target.role = 'target'
             WHERE p.source_id = %s AND p.trace_id = ANY(%s) AND p.evidence ? 'agent_message'
-              AND l.leg_type = 'request'
             """,
             (source, sorted(traces)),
         )

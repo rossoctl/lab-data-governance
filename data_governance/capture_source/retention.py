@@ -14,7 +14,8 @@ from data_governance.processors.risk.trace_trigger import driver as trace_risk
 from data_governance.risk.config import inherited_labels_mode
 
 from . import observations, store
-from .native_identity import lock_exchange, native_id
+from .interpretation import reported_identity_conflicts
+from .native_identity import ExchangeIdentity, lock_exchange
 from .protocol import MAX_DECISION_WAIT_SECONDS, CaptureError
 
 # Cortex can follow its decision wait with a two-second detached Cancel.
@@ -140,10 +141,13 @@ def _remove_body(tx: db.Transaction, owner: str, capture_id: UUID) -> None:
             if key in {"status", "timestamps", "sources"}
         }
         identity = compact.get("reported_identity", {})
+        claims = view.get("reported_metadata", [])
+        conflicts = view.get("reported_identity_conflicts") or reported_identity_conflicts(claims)
         compact["reported_metadata"] = [
             {key: claim[key] for key in ("field", "source", "literal")}
-            for claim in view.get("reported_metadata", [])
-            if claim["field"] in identity and claim.get("literal") == identity[claim["field"]]
+            for claim in claims
+            if claim["field"] in conflicts
+            or (claim["field"] in identity and claim.get("literal") == identity[claim["field"]])
         ]
         compact["retained_content_fingerprint"] = fingerprint
         retained_context = reported_context or {
@@ -153,6 +157,13 @@ def _remove_body(tx: db.Transaction, owner: str, capture_id: UUID) -> None:
                 "ambiguous_fields": [],
             }),
         }
+        if conflicts:
+            compact["reported_identity_conflicts"] = conflicts
+            compact["diagnostics"] = [
+                diagnostic for diagnostic in view.get("diagnostics", [])
+                if diagnostic["code"] == "conflicting_metadata_claim"
+            ]
+            retained_context["reported_identity_conflicts"] = conflicts
         tx.execute(
             """
             UPDATE capture_interpretations SET content = %s, reported_context = %s
@@ -201,8 +212,9 @@ def clean(source: str, capture_id: UUID, *, metadata: bool = False) -> dict:
         )
         if scope is None:
             raise CaptureError("capture_not_found", 404)
-        exchange = (source, *scope)
-        lock_exchange(tx, *exchange)
+        instance_id, exchange_id = scope
+        exchange = ExchangeIdentity(source_id=source, instance_id=instance_id, exchange_id=exchange_id)
+        lock_exchange(tx, exchange)
         rows = tx.fetch_all(
             """
             SELECT i.capture_id, i.raw_available, i.phase, i.created_at, i.updated_at,
@@ -212,7 +224,7 @@ def clean(source: str, capture_id: UUID, *, metadata: bool = False) -> dict:
             WHERE (i.source_id, i.instance_id, i.exchange_id) = (%s, %s, %s)
             ORDER BY i.phase FOR UPDATE OF i
             """,
-            exchange,
+            exchange.parts(),
         )
         captures = [_Phase(*row) for row in rows]
         selected = next(capture for capture in captures if capture.capture_id == capture_id)
@@ -226,7 +238,7 @@ def clean(source: str, capture_id: UUID, *, metadata: bool = False) -> dict:
         if (len(captures) == 1 and selected.phase == "request" and selected.cancelled_at is None
                 and observations.missing_deadline(selected.created_at) > observed_at):
             raise CaptureError("capture_active", 409)
-        owner = native_id("llm-interaction", *exchange)
+        owner = exchange.interaction_id
         if _analysis_pending(tx, owner):
             raise CaptureError("processing_pending", 409)
         if metadata:

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import asdict
 from uuid import UUID
 
@@ -141,6 +143,12 @@ _EVIDENCE = """
           AND p.evidence->'resolution'->>'status' IN ('ambiguous', 'unavailable') AND m.kind = 'proposed'
     )
 """
+
+
+@contextmanager
+def read_native(source_id: str) -> Iterator[Browse]:
+    with store.read_snapshot() as tx:
+        yield Browse(tx, source_id)
 
 
 class Browse:

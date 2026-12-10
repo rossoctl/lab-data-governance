@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from collections import defaultdict
 from dataclasses import asdict, dataclass, replace
 from typing import TYPE_CHECKING
@@ -11,11 +10,12 @@ from uuid import UUID
 from psycopg.types.json import Jsonb
 
 from data_governance import db
-from data_governance.processors.interactions.procedure import _canonical_bytes, _hash_payload
+from data_governance.json_numbers import canonical_bytes as _canonical_bytes, loads as load_json
+from data_governance.processors.interactions.procedure import _hash_payload
 
 from . import publication
 from .content_view import value_id
-from .native_identity import native_id
+from .native_identity import ExchangeIdentity, native_id
 
 if TYPE_CHECKING:
     from .publication import Participant, Phase, Projection, Snapshot
@@ -97,14 +97,14 @@ def capture_reports(
             if not is_history or value["literal"] is not None:
                 evidence["value_id"] = value_id(section, item["id"], field)
             selected = {field: value[field] for field in ("format", "literal", "value")} if is_history else value["literal"]
-            if publication._jsonb_text(selected):
+            if publication._jsonb_representable(selected):
                 content["input" if is_history else "output"] = selected
             else:
                 evidence["value_availability"] = "native_json_unrepresentable"
         if error := item.get("tool_error"):
             evidence["error_source"] = error["source"]
             evidence["error_value_id"] = value_id(section, item["id"], "tool_error")
-            if publication._jsonb_text(error["value"]):
+            if publication._jsonb_representable(error["value"]):
                 content["error"] = error["value"]
             else:
                 evidence["error_availability"] = "native_json_unrepresentable"
@@ -164,7 +164,7 @@ def _replace_reports(tx: db.Transaction, prepared: Snapshot, projection: Project
         (owner, retained_context),
     )
     if reports:
-        publication._publish_participant(tx, prepared.exchange[0], projection.caller)
+        publication._publish_participant(tx, prepared.exchange.source_id, projection.caller)
         tx.execute_many(
             """
             INSERT INTO capture_tool_report_context (capture_id, owner_interaction_id, qualifiers)
@@ -234,17 +234,21 @@ def _resolution(reference: str, reports: list[Occurrence], origins: list[Origin]
         {origin.id for origin in origins if any(origin.matches(kind, value) for value in values)}
         for kind, values in qualifiers if values
     ]
-    corroborated = [candidates for candidates in qualifying if candidates]
-    if corroborated:
-        intersection = set.intersection(*corroborated)
-        allowed = intersection or set.union(*corroborated)
-        origins = [origin for origin in origins if origin.id in allowed]
+    consistent = not qualifying
+    if qualifying:
+        intersection = set.intersection(*qualifying)
+        consistent = bool(intersection)
+        # When qualifiers disagree, retain the candidates supported by any
+        # qualifier. If all qualifiers miss, keep the call-ID candidates.
+        allowed = intersection or set.union(*qualifying)
+        if allowed:
+            origins = [origin for origin in origins if origin.id in allowed]
     candidates = [origin.id for origin in origins]
     if all(report.evidence["raw_availability"] != "retained" for report in reports):
         status, canonical = "unavailable", None
-    elif len(origins) == 1 and origins[0].available:
+    elif consistent and len(origins) == 1 and origins[0].available:
         status, canonical = "resolved", origins[0].id
-    elif len(origins) == 1:
+    elif consistent and len(origins) == 1:
         status, canonical = "unavailable", reference
     else:
         status, canonical = ("ambiguous" if candidates else "unresolved"), reference
@@ -256,7 +260,7 @@ def _variant_payload(reports: list[Occurrence], fields: dict[str, str]) -> tuple
     for report in reports:
         if not report.content:
             continue
-        for field, value in json.loads(report.content).items():
+        for field, value in load_json(report.content).items():
             if field in variants:
                 variants[field].setdefault(_canonical_bytes(value), value)
     value = {
@@ -291,16 +295,9 @@ def _publish_reported(tx: db.Transaction, source: str, reference: str, reports: 
     if any(report.evidence["native_leg"] == "request" for report in reports):
         publication.write_leg(tx, reference, "request", "tool_call_arguments", _variant_payload(reports, {"input": "inputs"}))
     else:
-        _delete_leg(tx, reference, "request")
+        publication.remove_leg(tx, reference, "request")
     _publish_return(tx, reference, reports)
     publication.refresh_analysis(tx, trace, reference)
-
-
-def _delete_leg(tx: db.Transaction, interaction_id: str, phase: str) -> bool:
-    return tx.fetch_one(
-        "DELETE FROM interaction_legs WHERE interaction_id = %s AND leg_type = %s RETURNING 1",
-        (interaction_id, phase),
-    ) is not None
 
 
 def _publish_return(tx: db.Transaction, interaction_id: str, reports: list[Occurrence]) -> bool:
@@ -310,7 +307,7 @@ def _publish_return(tx: db.Transaction, interaction_id: str, reports: list[Occur
         # establish one observed runtime result for the leg.
         publication.write_leg(tx, interaction_id, "response", "tool_call_result", payload)
         return True
-    return _delete_leg(tx, interaction_id, "response")
+    return publication.remove_leg(tx, interaction_id, "response")
 
 
 def _publish_request(tx: db.Transaction, origin: Origin, reports: list[Occurrence]) -> None:
@@ -319,6 +316,9 @@ def _publish_request(tx: db.Transaction, origin: Origin, reports: list[Occurrenc
     variants = _variant_payload(reports, {"input": "inputs"})
     canonical = origin.evidence.get("proposal_payload_hash")
     if variants is None:
+        if canonical is None:
+            publication.remove_leg(tx, origin.id, "request")
+            return
         tx.execute(
             """
             UPDATE interaction_legs SET payload_hash = %s
@@ -327,9 +327,10 @@ def _publish_request(tx: db.Transaction, origin: Origin, reports: list[Occurrenc
             (canonical, origin.id, canonical),
         )
         return
-    value = json.loads(variants[1])
+    value = load_json(variants[1])
     if canonical:
-        proposal, = tx.fetch_one("SELECT content FROM interaction_payloads WHERE content_hash = %s", (canonical,))
+        proposed, = tx.fetch_one("SELECT content::text FROM interaction_payloads WHERE content_hash = %s", (canonical,))
+        proposal = load_json(proposed)
         value["proposed"] = proposal
         value["inputs"] = [item for item in value["inputs"] if _canonical_bytes(item) != _canonical_bytes(proposal)]
         if not value["inputs"]:
@@ -473,7 +474,8 @@ def _resolve_key(tx: db.Transaction, source: str, key: str) -> list[str]:
             "tool_verdict": "unknown", "duration_seconds": None,
         }
         publication.write_publication(
-            tx, (source, first.instance, first.exchange), reference, first.trace, evidence,
+            tx, ExchangeIdentity(source_id=source, instance_id=first.instance, exchange_id=first.exchange),
+            reference, first.trace, evidence,
             kind="tool", owner_interaction_id=first.owner,
         )
         _record_resolution(tx, reference)
@@ -549,4 +551,4 @@ def publish(tx: db.Transaction, prepared: Snapshot, projection: Projection, prev
     # transaction's writes, without a separately prepared dependency snapshot.
     pending = _replace_reports(tx, prepared, projection) | previous_origins | origin_keys(tx, prepared.interaction_id)
     for key in sorted(pending):
-        _resolve_key(tx, prepared.exchange[0], key)
+        _resolve_key(tx, prepared.exchange.source_id, key)

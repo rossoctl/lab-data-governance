@@ -338,3 +338,25 @@ def test_late_request_context_withdraws_instance_match_and_preserves_alias(api_s
         assert [leg["leg_type"] for leg in matched["legs"]] == ["request", "response"]
         returned = api.get(f"/api/payloads/{matched['legs'][1]['payload_hash']}").json()["content"]
         assert returned == {"outputs": ["session"]}
+
+
+def test_conflicting_history_item_never_attaches_return_to_call_id_match(api_server, configured_db):
+    with (
+        httpx.Client(base_url=f"http://127.0.0.1:{api_server.port}") as api,
+        _processor(configured_db) as process,
+    ):
+        _capture(api, process, "proposal", [_call(item_id="item-a")], thread="caller", response=True)
+        origin, = _native_tools(api)
+        _capture(api, process, "history", [_call(item_id="item-b"), _output("only B")], thread="reporter")
+        proposal, report = sorted(_native_tools(api), key=lambda interaction: interaction["summary"])
+        assert proposal["id"] == origin["id"]
+        assert [leg["leg_type"] for leg in proposal["legs"]] == ["request"]
+        _, facts, _ = _source_tool(api, report["id"])
+        assert facts["resolution"] == {
+            "status": "ambiguous",
+            "canonical_interaction_id": report["id"],
+            "candidate_interaction_ids": [origin["id"]],
+            "candidate_count": 1,
+        }
+        returned = next(leg for leg in report["legs"] if leg["leg_type"] == "response")
+        assert api.get(f"/api/payloads/{returned['payload_hash']}").json()["content"] == {"outputs": ["only B"]}

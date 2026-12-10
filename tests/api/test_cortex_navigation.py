@@ -307,7 +307,8 @@ def test_response_observations_survive_late_capture_append_and_ready(
         assert stalled.json()["data"]["activity"] == "stalled"
         assert stalled.json()["data"]["transport_eof_observed"] is False
         assert stalled.json()["data"]["permission"] is None
-        assert "content" not in stalled.json()["links"]
+        pending = api.get(stalled.json()["links"]["content"])
+        assert pending.status_code == 200 and pending.json()["data"]["status"] == "not_eligible"
         stalled_at = current
         assert api.get(review + "/decision").status_code == 202
 
@@ -315,7 +316,10 @@ def test_response_observations_survive_late_capture_append_and_ready(
         assert _append(api, review, b"[]}").status_code == 200
         resumed = api.get(response).json()
         assert resumed["data"]["activity"] == "capturing"
-        assert "content" not in resumed["links"]
+        resumed_content = api.get(resumed["links"]["content"], headers={"If-None-Match": pending.headers["ETag"]})
+        assert resumed_content.status_code == 200
+        assert resumed_content.json()["data"]["status"] == "not_eligible"
+        assert resumed_content.json()["data"]["source"]["body_bytes"] > pending.json()["data"]["source"]["body_bytes"]
 
         current += timedelta(seconds=stall_window + 1)
         assert api.post(review + "/ready", json={}).status_code == 200

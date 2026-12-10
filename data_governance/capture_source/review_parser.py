@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import copy
 import json
-import math
 import re
 from collections import Counter
+from decimal import Decimal
+
+from data_governance.json_numbers import decimal_number
 
 
 _JSON_WHITESPACE = re.compile(r"[ \t\r\n]*")
@@ -42,14 +44,7 @@ def _reject_constant(value):
     raise ValueError("Non-JSON numeric constant")
 
 
-def _finite_float(value):
-    result = float(value)
-    if not math.isfinite(result):
-        raise ValueError("JSON number is outside the supported numeric range")
-    return result
-
-
-_JSON_DECODER = json.JSONDecoder(parse_constant=_reject_constant, parse_float=_finite_float)
+_JSON_DECODER = json.JSONDecoder(parse_constant=_reject_constant, parse_float=decimal_number)
 
 
 def _json(value):
@@ -62,7 +57,7 @@ def _complete_value(text, start, separators):
     if end < len(text):
         if text[end] not in separators:
             raise ValueError("Missing separator")
-    elif literal_end == end and type(value) in {int, float}:
+    elif literal_end == end and type(value) in {int, Decimal}:
         # A digit at the end of the capture can still belong to a longer number.
         raise ValueError("Unterminated number")
     return value, end
@@ -512,7 +507,7 @@ class ReviewParser:
             if key in value:
                 error[key] = value[key]
         if ("code" in value and value["code"] is not None
-                and (isinstance(value["code"], bool) or not isinstance(value["code"], (str, int, float)))):
+                and (isinstance(value["code"], bool) or not isinstance(value["code"], (str, int, Decimal)))):
             self._diagnostic(
                 "malformed_error_code", "Provider error code has an unexpected JSON type.", pointer + "/code",
             )

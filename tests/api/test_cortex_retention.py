@@ -99,7 +99,12 @@ def test_cleanup_keeps_replay_and_native_payload_through_late_response(api_serve
 
     monkeypatch.setenv("DG_CAPTURE_RESPONSE_WINDOW_SECONDS", "0")
     monkeypatch.setenv("RISK_INHERITED_LABELS", "on")
-    request = _request(b'{"model":"model-fixture","input":"old captured text"}')
+    request = _request(json.dumps({
+        "model": "model-fixture", "input": "old captured text",
+        "client_metadata": {
+            "x-codex-turn-metadata": json.dumps({"session_id": "canonical-retention"}),
+        },
+    }).encode())
     request["headers"] |= {"X-Codex-Session-Id": ["retention"], "Thread-Id": ["fixture"]}
     with (
         httpx.Client(base_url=f"http://127.0.0.1:{api_server.port}") as api,
@@ -148,7 +153,14 @@ def test_cleanup_keeps_replay_and_native_payload_through_late_response(api_serve
         assert api.post(_COLLECTION, json=_request(b"different")).status_code == 409
         assert api.post(_COLLECTION, json=request | {"id": "different"}).status_code == 409
         assert api.get(f"{review}/decision").json() == _ALLOW
-        assert api.get(capture["links"]["self"]).json()["data"]["cancelled_at"] == capture["cancelled_at"]
+        retained = api.get(capture["links"]["self"]).json()["data"]
+        assert retained["cancelled_at"] == capture["cancelled_at"]
+        assert retained["reported_identity"]["session_id"] == "canonical-retention"
+        assert retained["reported_identity_state"]["state"] == "known"
+        conflicts = retained["reported_identity_conflicts"]["session_id"]
+        assert {claim["literal"] for claim in conflicts} == {"canonical-retention", "retention"}
+        assert {claim["source"]["carrier"] for claim in conflicts} == {"body", "capture_envelope"}
+        assert {claim["source"]["capture_id"] for claim in conflicts} == {capture_id.hex}
 
         for url in (diagnostic_raw, scoped_raw, value_link):
             removed = api.get(url)

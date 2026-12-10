@@ -17,11 +17,11 @@ def retract(source: str, capture_id: UUID) -> dict:
     with db.transaction() as tx:
         lock_publication(tx, ())
         capture = store.load_input(tx, source, capture_id)
-        exchange = (source, capture.instance_id, capture.exchange_id)
+        exchange = capture.exchange_identity
         prepared = publication.snapshot(tx, exchange, with_content=False)
         trace = prepared.head[0] if prepared.head else native_id("instance", source, capture.instance_id)
         lock_traces(tx, (trace,))
-        lock_exchange(tx, *exchange)
+        lock_exchange(tx, exchange)
         owner = prepared.interaction_id
         withdrawn = []
         if not prepared.retracted:

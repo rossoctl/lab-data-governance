@@ -7,13 +7,15 @@ import os
 from collections import Counter
 from dataclasses import dataclass
 
+from data_governance.json_numbers import decimal_number
+
 from .location import Location, location_for
-from .review_parser import DEFAULT_LIMITS, ReviewParser, _finite_float, _reject_constant
+from .review_parser import DEFAULT_LIMITS, ReviewParser, _reject_constant
 from .store import CaptureInput
 
 MAX_BODY_BYTES = 262_144
 SCHEMA_VERSION = 1
-PARSER_VERSION = "responses-5"
+PARSER_VERSION = "responses-6"
 MAPPING_VERSION = "content-1"
 _METADATA_FIELDS = {
     "session_id", "thread_id", "parent_thread_id", "agent_name", "turn_id",
@@ -67,7 +69,7 @@ class _ReportedObject(dict):
 
 
 _REPORTED_JSON = json.JSONDecoder(
-    parse_constant=_reject_constant, parse_float=_finite_float, object_pairs_hook=_ReportedObject,
+    parse_constant=_reject_constant, parse_float=decimal_number, object_pairs_hook=_ReportedObject,
 )
 
 
@@ -176,6 +178,18 @@ def _claims(headers: dict, client_metadata: object, parser: ReviewParser) -> tup
     return claims, reported, {"state": state, "ambiguous_fields": ambiguous_fields}
 
 
+def reported_identity_conflicts(claims: list[dict]) -> dict[str, list[dict]]:
+    by_field: dict[str, list[dict]] = {}
+    for claim in claims:
+        field, literal = claim["field"], claim.get("literal")
+        if field in _METADATA_FIELDS and _usable_label(literal):
+            by_field.setdefault(field, []).append({"field": field, "literal": literal, "source": claim["source"]})
+    return {
+        field: candidates for field, candidates in by_field.items()
+        if len({claim["literal"] for claim in candidates}) > 1
+    }
+
+
 def interpret(
     capture: CaptureInput, ending: str, body: bytes | None, limits: dict[str, int],
     *, failure_code: str | None = None,
@@ -199,7 +213,7 @@ def interpret(
     elif not capture.raw_available:
         parser._view["status"] = "unavailable"
         parser._diagnostic("raw_removed", "Original capture bytes are unavailable.", "", partial=False)
-    elif capture.body_bytes > MAX_BODY_BYTES:
+    elif ending != "pending" and capture.body_bytes > MAX_BODY_BYTES:
         parser._limited("phase_byte_limit", "Capture exceeds 262,144 decoded body bytes.", "")
     elif body is not None:
         parser.feed(body)
@@ -207,6 +221,8 @@ def interpret(
 
     claims, reported, identity_state = _claims(metadata.get("headers", {}), parser.client_metadata, parser)
     view = parser.snapshot()
+    if conflicts := reported_identity_conflicts(claims):
+        view["reported_identity_conflicts"] = conflicts
     view["model_claims"] = []
     if view["model"]:
         view["model_claims"].append({

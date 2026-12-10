@@ -378,14 +378,18 @@ class ResponsesStream:
                 continue
             if key == "type" and member is None:
                 continue
-            if key in {"content", "summary"} and isinstance(member, list):
-                for index, part in enumerate(member):
-                    self._merge_part(item, key, index, part, f"{location}/{index}", done)
-                item.value.pop(key, None)
-                item.parts.setdefault(key, {})
-            elif key not in {"arguments", "input"} or done or not item.done_input:
-                if key in {"content", "summary"}:
+            if key in {"content", "summary"}:
+                if isinstance(member, list):
+                    for index, part in enumerate(member):
+                        self._merge_part(item, key, index, part, f"{location}/{index}", done)
+                    item.value.pop(key, None)
+                    item.parts.setdefault(key, {})
+                elif isinstance(member, str) and item.value.get("type") != "agent_message":
                     item.parts.pop(key, None)
+                    self._set_field(item, key, member, location)
+                else:
+                    self._malformed("Output item content or summary must be text or an array.", location)
+            elif key not in {"arguments", "input"} or done or not item.done_input:
                 self._set_field(item, key, member, location)
         if done or item.value.get("status") in ("completed", "complete", "incomplete", "failed"):
             item.finished = True
@@ -433,7 +437,10 @@ class ResponsesStream:
     def _merge_part(self, item, collection, index, part, pointer, done):
         old = item.parts.get(collection, {}).get(index)
         replace = True
-        if isinstance(part, dict) and isinstance(old, dict):
+        if isinstance(old, dict):
+            if not isinstance(part, dict) or ("type" in part and not isinstance(part["type"], str)):
+                self._malformed("Output item part must be an object with a valid type.", pointer)
+                return
             if old.get("type") and part.get("type") and old["type"] != part["type"]:
                 self._conflict(pointer + "/type")
                 return
@@ -445,6 +452,9 @@ class ResponsesStream:
                     literal = "encrypted_content"
                 case _:
                     literal = "text"
+            if isinstance(old.get(literal), str) and literal in part and not isinstance(part[literal], str):
+                self._malformed("Output item part text must be a string.", pointer + "/" + literal)
+                return
             replace = literal not in old or literal in part
             part = old | part
         self._set_part(item, collection, index, part, pointer, done, replace=replace)

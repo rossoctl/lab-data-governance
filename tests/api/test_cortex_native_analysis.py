@@ -60,6 +60,7 @@ def test_scoped_lineage_and_risk_are_superseded_until_correction_is_processed(ap
     from data_governance.processors.data_lineage import driver as data_lineage
     from data_governance.processors.label_lineage import driver as label_lineage
     from data_governance.processors.leg_ready import driver as readiness
+    from data_governance.risk.engine.compute import compute_interaction_risk
     from data_governance.risk.engine.observer import make_risk_observer
     from data_governance.risk.engine.opa import OpaDecision
     from tests.api.test_cortex_capture import _response
@@ -123,6 +124,14 @@ def test_scoped_lineage_and_risk_are_superseded_until_correction_is_processed(ap
         assert api.get(links["lineage"]).json()["data"]["status"] == "superseded"
         assert api.get(links["labels"]).json()["data"]["status"] == "superseded"
 
+        # Record the corrected exchange before classification so there is a
+        # continuation to pin while readiness commits a newer risk version.
+        compute_interaction_risk(detail["id"], opa_client=ExternalSharingPolicy())
+        history_url = links["risk"] + "/history"
+        pending = api.get(history_url, params={"limit": 1}).json()
+        stale_url = pending["links"]["next"]
+        assert api.get(stale_url).status_code == 200
+
         classification.drain(class_cursor, detector=NullDetector())
         data_lineage.drain(data_cursor)
         label_lineage.drain(label_cursor)
@@ -134,3 +143,24 @@ def test_scoped_lineage_and_risk_are_superseded_until_correction_is_processed(ap
         history = api.get(new["links"]["history"]).json()["items"]
         assert history[0] == current["result"]
         assert history[-1] == new["data"]["result"]
+
+        history_url = new["links"]["history"]
+        first = api.get(history_url, params={"limit": 1}).json()
+        next_url = first["links"]["next"]
+        second = api.get(next_url)
+        assert second.status_code == 200, second.text
+        assert second.json()["items"] == [history[1]]
+        assert second.json()["change_token"] == first["change_token"]
+        query = next_url.split("?", 1)[1]
+        wrong_interaction = history_url.replace(detail["id"], "0" * 32)
+        wrong_route = history_url.removesuffix("/history")
+        for new_scope in (wrong_interaction, wrong_route):
+            invalid = api.get(f"{new_scope}?{query}")
+            assert invalid.status_code == 400 and invalid.json()["error"]["code"] == "invalid_page"
+        foreign = history_url.replace("/cortex/", "/foreign/")
+        assert api.get(f"{foreign}?{query}").status_code == 404
+
+        assert len(history) == 3
+        stale = api.get(stale_url)
+        assert stale.status_code == 409 and stale.json()["error"]["code"] == "read_changed"
+        assert stale.json()["links"]["current"] == history_url

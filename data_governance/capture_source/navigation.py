@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime
 from uuid import UUID
 
 from data_governance import db
 
-from . import observations, store
+from . import native_detail, observations, store
 
 # Metadata queries share a snapshot and the same current association as content.
 # Avoid pulling the interpretation document into the catalogue aggregate.
@@ -98,18 +100,31 @@ def _summary(row: tuple) -> dict:
     }
 
 
+@contextmanager
+def read_catalogue(
+    source: str | None = None, session: UUID | None = None, thread: UUID | None = None,
+) -> Iterator[Browse]:
+    with store.read_snapshot() as tx:
+        yield Browse(tx, source, session, thread)
+
+
 class Browse:
-    """Scoped metadata snapshot. The caller closes the transaction after the read."""
+    """Browse Source metadata within a consistent read."""
 
     def __init__(self, tx: db.Transaction, source=None, session=None, thread=None) -> None:
         self.tx = tx
-        self.tx.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
         self.observed_at = observations.now(tx)
         response_window, stall_window = observations.windows()
         self.params = {
             "source": source, "session": session, "thread": thread, "observed_at": self.observed_at,
             "response_window": response_window, "stall_window": stall_window,
         }
+
+    def diagnostics(self, limit: int, offset: int) -> list[store.CaptureInput]:
+        return store.list_diagnostics(self.tx, self.params["source"], limit, offset)
+
+    def native_counts(self) -> dict:
+        return native_detail.Browse(self.tx, self.params["source"]).counts()
 
     def state(self) -> tuple[int, int]:
         # A commutative, fixed-memory aggregate over current metadata revisions.

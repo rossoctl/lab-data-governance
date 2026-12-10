@@ -89,13 +89,23 @@ def test_fragmented_sse_matches_equivalent_json_and_remains_open_until_ready(api
         assert api.post(_COLLECTION, json=_sse(chunks[0], phase_id)).status_code == 201
         for chunk in chunks[1:]:
             assert _append(api, review, chunk).status_code == 200
-        worker_check = _request(b'{"input":"check worker"}') | {"headers": _CONTEXT_HEADERS}
+        worker_check = _request(b'{"input":"check worker"}') | {
+            "headers": _CONTEXT_HEADERS, "exchange_id": phase_id,
+        }
         assert api.post(_COLLECTION, json=worker_check).status_code == 201
         _content_link(api, process)
         open_capture = _diagnostics(api)[phase_id]
         assert open_capture["interpretation"]["status"] == "pending"
         assert open_capture["transport_eof_observed"] is False
-        assert "content" not in open_capture["links"]
+        phase = api.get(open_capture["links"]["phase"]).json()
+        pending_url = phase["links"]["self"] + "/content"
+        assert phase["data"]["parsing_eligible"] is False
+        pending = api.get(pending_url)
+        assert pending.status_code == 200, pending.text
+        assert pending.json()["data"]["status"] == "not_eligible"
+        assert pending.json()["data"]["coverage"]["inventory"] == "unknown"
+        assert pending.json()["data"]["items"] == []
+        assert phase["links"]["content"] == pending_url
         assert api.get(open_capture["links"]["raw"]).content == sse
 
         assert api.post(f"{review}/ready", json={}).status_code == 200
@@ -285,3 +295,31 @@ def test_ready_and_cancel_apply_the_same_sse_whole_phase_cap(api_server, configu
                     assert view["projection"] == view["analysis"] == "unavailable"
                     assert view["coverage"]["inventory"] == "unknown"
                     assert view["diagnostics"][0]["code"] == "phase_byte_limit"
+
+
+def test_malformed_terminal_snapshot_preserves_completed_output(api_server, configured_db):
+    message = {"type": "message", "id": "item", "role": "assistant"}
+    neighbor = message | {"id": "neighbor"}
+    body = b"".join([
+        _event("response.output_item.done", output_index=0,
+               item=message | {"content": [{"type": "output_text", "text": "retained"}]}),
+        _event("response.output_item.done", output_index=1,
+               item=neighbor | {"content": [{"type": "output_text", "text": "neighbor retained"}]}),
+        _event("response.completed", response={"output": [
+            message | {"content": 42},
+            neighbor | {"content": [{"type": "output_text", "text": None}]},
+        ]}),
+    ])
+    phase_id = "response-malformed-snapshot"
+    with (
+        httpx.Client(base_url=f"http://127.0.0.1:{api_server.port}") as api,
+        _processor(configured_db) as process,
+    ):
+        assert api.post(_COLLECTION, json=_sse(body, phase_id)).status_code == 201
+        assert api.post(f"{_COLLECTION}/{phase_id}/ready", json={}).status_code == 200
+        view = api.get(_content_link(api, process, phase_id)).json()["data"]
+        assert [(part["text"], part["source"]["event_index"])
+                for item in view["items"] for part in item["content"]] == [
+            ("retained", 0), ("neighbor retained", 1),
+        ]
+        assert any(diagnostic["code"] == "malformed_sse_event" for diagnostic in view["diagnostics"])

@@ -295,3 +295,18 @@ def test_new_agent_message_cannot_match_by_a_removed_body(api_server, configured
             assert facts["links"]["exchange_interaction"] == sibling["links"]["self"]
             (occurrence,) = facts["evidence"]["items"]
             assert occurrence["raw_availability"] == "removed"
+
+
+def test_agent_message_with_unsupported_content_has_evidence_without_a_native_leg(api_server, configured_db):
+    with (
+        httpx.Client(base_url=f"http://127.0.0.1:{api_server.port}") as api,
+        _processor(configured_db) as process,
+    ):
+        mail = _MESSAGE | {"content": [{"type": "future-part", "value": 42}]}
+        report = _capture(api, process, "mail", {"input": [mail]}, thread="thread-w", name="writer")
+        outer, inner = _routes(api, report)
+        for route in (outer, inner):
+            assert route["data"]["legs"] == []
+            occurrence, = _facts(route)["evidence"]["items"]
+            item = api.get(occurrence["links"]["item"]).json()["data"]
+            assert item["kind"] == "agent_message"

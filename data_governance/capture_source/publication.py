@@ -2,22 +2,23 @@
 
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass, field
 from datetime import datetime
+from decimal import Decimal
 from urllib.parse import urlsplit
 from uuid import UUID
 
 from psycopg.types.json import Jsonb
 
 from data_governance import db
-from data_governance.processors.interactions.procedure import _canonical_bytes, _hash_payload
+from data_governance.json_numbers import canonical_bytes as _canonical_bytes, loads as load_json
+from data_governance.processors.interactions.procedure import _hash_payload
 from data_governance.processors.native_publication import lock_publication
 
 from . import agent_messages, tool_reports
 from .content_view import item_id
 from .location import location_for
-from .native_identity import lock_exchange, native_id, natural_key
+from .native_identity import ExchangeIdentity, lock_exchange, native_id, natural_key
 
 
 MAPPING_VERSION = "capture-native-4"
@@ -47,7 +48,7 @@ class Phase:
 
 @dataclass(frozen=True)
 class Snapshot:
-    exchange: tuple[str, str, str]
+    exchange: ExchangeIdentity
     phases: tuple[Phase, ...]
     head: tuple[str, int] | None
     retracted: bool
@@ -55,7 +56,7 @@ class Snapshot:
 
     @property
     def interaction_id(self) -> str:
-        return native_id("llm-interaction", *self.exchange)
+        return self.exchange.interaction_id
 
 
 @dataclass(frozen=True)
@@ -94,7 +95,7 @@ class ToolProposal:
     payload: tuple[str, bytes] | None
 
 
-def snapshot(tx: db.Transaction, exchange: tuple[str, str, str], *, with_content: bool) -> Snapshot:
+def snapshot(tx: db.Transaction, exchange: ExchangeIdentity, *, with_content: bool) -> Snapshot:
     rows = tx.fetch_all(
         f"""
         SELECT i.capture_id, i.phase, i.phase_id, i.input_revision, i.raw_available,
@@ -105,12 +106,12 @@ def snapshot(tx: db.Transaction, exchange: tuple[str, str, str], *, with_content
         LEFT JOIN capture_interpretations c USING (capture_id, input_revision)
         WHERE {_EXCHANGE_FILTER} ORDER BY i.phase
         """,
-        (with_content, with_content, *exchange),
+        (with_content, with_content, *exchange.parts()),
     )
     head = tx.fetch_one(
         f"""SELECT trace_id, revision, COALESCE(evidence ->> 'retracted' = 'withdrawn', false)
             FROM capture_publications WHERE kind = 'llm' AND {_EXCHANGE_FILTER}""",
-        exchange,
+        exchange.parts(),
     )
     phases = tuple(Phase(*row) for row in rows)
     declarations = ()
@@ -120,7 +121,7 @@ def snapshot(tx: db.Transaction, exchange: tuple[str, str, str], *, with_content
             SELECT evidence FROM capture_tool_declarations
             WHERE publication_id = %s AND entity_id IS NOT NULL ORDER BY ordinal
             """,
-            (native_id("llm-interaction", *exchange),),
+            (exchange.interaction_id,),
         ))
     return Snapshot(exchange, phases, head[:2] if head else None, bool(head and head[2]), declarations)
 
@@ -130,10 +131,10 @@ def fence(tx: db.Transaction, prepared: Snapshot, trace_id: str) -> bool:
     if prepared.head:
         contexts.append(prepared.head[0])
     lock_publication(tx, contexts)
-    lock_exchange(tx, *prepared.exchange)
+    lock_exchange(tx, prepared.exchange)
     tx.execute(
         f"SELECT 1 FROM capture_inputs WHERE {_EXCHANGE_FILTER} ORDER BY phase FOR UPDATE",
-        prepared.exchange,
+        prepared.exchange.parts(),
     )
     # Every writer of an interpretation locks its capture before the work row.
     # The exchange lock also fences a concurrent Create for a phase that was absent.
@@ -170,7 +171,7 @@ def _payload_item(item: dict) -> tuple[dict | None, int]:
         selected["output"] = {field: item["output"][field] for field in ("format", "literal", "value")}
         if error := item.get("tool_error"):
             selected["tool_error"] = error["value"]
-    if not _jsonb_text(selected):
+    if not _jsonb_representable(selected):
         return None, 1
     if "content" not in item:
         return selected, 0
@@ -188,20 +189,23 @@ def _payload_item(item: dict) -> tuple[dict | None, int]:
                     if key not in _BINARY_REFERENCE_FIELDS
                     and not (key.endswith("_url") and isinstance(val, str) and val[:5].lower() == "data:")
                 }
-        if _jsonb_text(value):
+        if _jsonb_representable(value):
             selected["content"].append(value)
         else:
             omissions += 1
     return (selected if selected["content"] else None), omissions
 
 
-def _jsonb_text(value: object) -> bool:
+def _jsonb_representable(value: object) -> bool:
+    if isinstance(value, Decimal):
+        # PostgreSQL jsonb uses numeric, which bounds integer and fractional digits.
+        return value.adjusted() < 131072 and value.as_tuple().exponent >= -16383
     if isinstance(value, str):
         return "\x00" not in value and all(not 0xD800 <= ord(char) <= 0xDFFF for char in value)
     if isinstance(value, dict):
-        return all(_jsonb_text(k) and _jsonb_text(v) for k, v in value.items())
+        return all(_jsonb_representable(k) and _jsonb_representable(v) for k, v in value.items())
     if isinstance(value, list):
-        return all(_jsonb_text(v) for v in value)
+        return all(_jsonb_representable(v) for v in value)
     return True
 
 
@@ -349,7 +353,7 @@ def _proposals(
         availability = item_input.get("availability", "supplied" if item_input["literal"] is not None else "unavailable")
         payload = None
         if availability == "supplied":
-            if _jsonb_text(selected):
+            if _jsonb_representable(selected):
                 canonical = _canonical_bytes(selected)
                 payload = (_hash_payload(canonical), canonical)
             else:
@@ -388,10 +392,11 @@ def _proposals(
 
 
 def prepare(prepared: Snapshot, capture_id: UUID, result: dict) -> Projection:
-    source, instance, _ = prepared.exchange
+    source = prepared.exchange.source_id
+    instance = prepared.exchange.instance_id
     phases = {phase.phase: phase for phase in prepared.phases}
     views = {
-        phase: result if record.capture_id == capture_id else json.loads(record.content) if record.content else None
+        phase: result if record.capture_id == capture_id else load_json(record.content) if record.content else None
         for phase, record in phases.items()
     }
     request_view = views.get("request") or {}
@@ -453,7 +458,7 @@ def prepare(prepared: Snapshot, capture_id: UUID, result: dict) -> Projection:
         if payload is not None:
             payloads[phase] = (_hash_payload(payload), payload)
         evidence["phases"][phase] = _phase_evidence(record, view, reason, omissions)
-    location = location_for(*prepared.exchange, session, thread)
+    location = location_for(*prepared.exchange.parts(), session, thread)
     declarations = ()
     if request_view and phases["request"].raw_available and phases["request"].work_ending:
         declarations = _declarations(source, caller, request_view, location.leg(source, "request") if location else None)
@@ -518,7 +523,7 @@ def _publish_declarations(
 
 
 def write_publication(
-    tx: db.Transaction, exchange: tuple[str, str, str], interaction_id: str, trace_id: str, evidence: dict,
+    tx: db.Transaction, exchange: ExchangeIdentity, interaction_id: str, trace_id: str, evidence: dict,
     *, kind: str = "llm", owner_interaction_id: str | None = None,
 ) -> None:
     tx.execute(
@@ -533,7 +538,7 @@ def write_publication(
             owner_interaction_id = EXCLUDED.owner_interaction_id, instance_id = EXCLUDED.instance_id,
             exchange_id = EXCLUDED.exchange_id
         """,
-        (interaction_id, *exchange, trace_id, Jsonb(evidence), kind, owner_interaction_id),
+        (interaction_id, *exchange.parts(), trace_id, Jsonb(evidence), kind, owner_interaction_id),
     )
 
 
@@ -565,20 +570,28 @@ def write_interaction(
     )
 
 
+def remove_leg(tx: db.Transaction, interaction_id: str, phase: str) -> bool:
+    return tx.fetch_one(
+        "DELETE FROM interaction_legs WHERE interaction_id = %s AND leg_type = %s RETURNING 1",
+        (interaction_id, phase),
+    ) is not None
+
+
 def write_leg(
     tx: db.Transaction, interaction_id: str, phase: str, content_kind: str,
     payload: tuple[str, bytes] | None, *, error: bool | None = None,
 ) -> None:
-    payload_hash = None
-    if payload is not None:
-        payload_hash, canonical = payload
-        tx.execute(
-            """
-            INSERT INTO interaction_payloads (content_hash, content, byte_size)
-            VALUES (%s, %s::jsonb, %s) ON CONFLICT (content_hash) DO NOTHING
-            """,
-            (payload_hash, canonical.decode("ascii"), len(canonical)),
-        )
+    if payload is None:
+        remove_leg(tx, interaction_id, phase)
+        return
+    payload_hash, canonical = payload
+    tx.execute(
+        """
+        INSERT INTO interaction_payloads (content_hash, content, byte_size)
+        VALUES (%s, %s::jsonb, %s) ON CONFLICT (content_hash) DO NOTHING
+        """,
+        (payload_hash, canonical.decode("ascii"), len(canonical)),
+    )
     tx.execute(
         """
         INSERT INTO interaction_legs (interaction_id, leg_type, payload_hash, content_kind, error)
@@ -659,7 +672,7 @@ def _publish_proposals(tx: db.Transaction, prepared: Snapshot, projection: Proje
             "duration_seconds": None,
         }, kind="tool", owner_interaction_id=owner)
         write_interaction(
-            tx, prepared.exchange[0], proposal.id, projection.trace_id,
+            tx, prepared.exchange.source_id, proposal.id, projection.trace_id,
             projection.caller, proposal.target, "Tool proposal",
         )
         write_leg(tx, proposal.id, "request", "tool_call_arguments", proposal.payload)
@@ -668,7 +681,7 @@ def _publish_proposals(tx: db.Transaction, prepared: Snapshot, projection: Proje
 
 def publish(tx: db.Transaction, prepared: Snapshot, projection: Projection) -> None:
     interaction_id = prepared.interaction_id
-    source = prepared.exchange[0]
+    source = prepared.exchange.source_id
     evidence = projection.evidence
     removed = [phase.phase for phase in prepared.phases if not phase.raw_available]
     retained_legs = []
@@ -702,10 +715,7 @@ def publish(tx: db.Transaction, prepared: Snapshot, projection: Projection) -> N
                 continue
             payload = projection.payloads.get(phase)
             if payload is None:
-                tx.execute(
-                    "DELETE FROM interaction_legs WHERE interaction_id = %s AND leg_type = %s",
-                    (interaction_id, phase),
-                )
+                remove_leg(tx, interaction_id, phase)
                 continue
             phase_evidence = projection.evidence["phases"][phase]
             provider_status = (phase_evidence["provider_status"] or {}).get("value")

@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+from dataclasses import dataclass
 from uuid import UUID, uuid5
 
 from data_governance import db
@@ -20,9 +21,23 @@ def native_id(*parts: str) -> str:
     return uuid5(_NAMESPACE, natural_key(*parts)).hex
 
 
-def lock_exchange(tx: db.Transaction, source: str, instance: str, exchange: str) -> None:
+@dataclass(frozen=True)
+class ExchangeIdentity:
+    source_id: str
+    instance_id: str
+    exchange_id: str
+
+    def parts(self) -> tuple[str, str, str]:
+        return self.source_id, self.instance_id, self.exchange_id
+
+    @property
+    def interaction_id(self) -> str:
+        return native_id("llm-interaction", *self.parts())
+
+
+def lock_exchange(tx: db.Transaction, identity: ExchangeIdentity) -> None:
     """Serialize first admission with the publication's check for an absent phase."""
     tx.execute(
         "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
-        (natural_key("exchange", source, instance, exchange),),
+        (natural_key("exchange", *identity.parts()),),
     )
