@@ -147,6 +147,7 @@ def test_agent_route_keeps_the_surviving_occurrence_and_rebuilds_the_same_legs(a
         assert shared["data"] == inner["data"]
         assert _facts(shared)["publication_revision"] > _facts(inner)["publication_revision"]
         assert _facts(shared)["evidence"]["count"] == 2
+        assert api.get(inner_url, params={"expected_change_token": inner["change_token"]}).status_code == 409
         payload, = shared["data"]["legs"]
         assert shared["data"]["parent_interaction_id"] == outer["data"]["id"]
 
@@ -318,11 +319,16 @@ def test_a_waiting_publication_respects_a_concurrent_operator_retraction(api_ser
 
     with ExitStack() as stack:
         api = stack.enter_context(httpx.Client(base_url=f"http://127.0.0.1:{api_server.port}", timeout=2))
+        query_separator = "&" if "?" in configured_db else "?"
+        worker_dsn = configured_db + query_separator + "application_name=capture-publisher"
+        worker = stack.enter_context(_processor(worker_dsn))
         request = _request(b'{"model":"test","input":"Capture against a concurrent retraction."}')
         request["headers"] |= {"X-Codex-Session-Id": ["maintenance"], "Thread-Id": ["fixture"]}
         assert api.post(_COLLECTION, json=request).status_code == 201
+        _content_link(api, worker)
         capture = _diagnostics(api)["request-1"]
-        query_separator = "&" if "?" in configured_db else "?"
+        interaction = _native(api, "request-1")
+        waiting_url = interaction["links"]["self"]
         with db.transaction() as hold:
             lock_publication(hold, ())
             operation = stack.enter_context(subprocess.Popen(
@@ -331,21 +337,24 @@ def test_a_waiting_publication_respects_a_concurrent_operator_retraction(api_ser
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
             ))
             wait_for_advisory_waiter("retraction")
-            worker_dsn = configured_db + query_separator + "application_name=capture-publisher"
-            worker = stack.enter_context(_processor(worker_dsn))
+            final = _response(b'{"object":"response","model":"actual","output":[{"type":"message","content":"late answer"}]}')
+            assert api.post(_COLLECTION, json=final).status_code == 201
+            assert api.post(f"{_COLLECTION}/response-1/ready", json={}).status_code == 200
             wait_for_advisory_waiter("capture-publisher")
-            waiting = api.get(_SOURCE + "/interactions").json()
-            assert waiting["items"] == []
-            assert "interaction" not in _diagnostics(api)["request-1"]["links"]
+            waiting = api.get(waiting_url).json()
+            leg, = waiting["data"]["legs"]
+            assert leg["leg_type"] == "request"
+            assert _diagnostics(api)["request-1"]["links"]["interaction"] == waiting_url
+            assert "interaction" not in _diagnostics(api)["response-1"]["links"]
 
         output, errors = operation.communicate(timeout=8)
         assert operation.returncode == 0, errors
-        _content_link(api, worker)
+        _content_link(api, worker, "response-1")
         interaction_id = json.loads(output)["interaction_id"]
-        withdrawn = api.get(_SOURCE + "/interactions/" + interaction_id).json()
+        assert interaction_id == interaction["data"]["id"]
+        withdrawn = api.get(waiting_url).json()
         assert withdrawn["data"] is None
         assert withdrawn["source_facts"][interaction_id]["withdrawn"] is True
         assert "interaction" not in _diagnostics(api)["request-1"]["links"]
-        assert api.get(_SOURCE + "/interactions", params={
-            "expected_change_token": waiting["change_token"],
-        }).status_code == 409
+        assert "interaction" not in _diagnostics(api)["response-1"]["links"]
+        assert api.get(waiting_url, params={"expected_change_token": waiting["change_token"]}).status_code == 409
