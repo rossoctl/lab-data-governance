@@ -17,7 +17,8 @@ _INPUTS = f"""
            capture.phase, capture.created_at, capture.updated_at, capture.input_revision,
            capture.cancelled_at, capture.completed_at, capture.raw_available,
            capture.body_bytes, interpretation.status, interpretation.projection,
-           interpretation.analysis,
+           interpretation.analysis, native.id AS native_interaction_id,
+           publication.revision AS publication_revision, native_leg.leg_type IS NOT NULL AS native_leg,
            context.capture_id AS context_id, context.session_key, context.thread_key, context.exchange_key,
            paired.capture_id AS paired_id,
            CASE
@@ -163,7 +164,9 @@ class Browse:
             SELECT session_key, thread_key, exchange_key, instance_id, exchange_id,
                    min(created_at) FILTER (WHERE phase = 'request') AS request_time,
                    {_TIME}, {_COUNTS},
-                   bool_or(phase = 'request'), bool_or(phase = 'response'), max(observation)
+                   bool_or(phase = 'request'), bool_or(phase = 'response'), max(observation),
+                   bool_or(phase = 'request' AND native_leg), bool_or(phase = 'response' AND native_leg),
+                   max(native_interaction_id)
             FROM inputs WHERE exchange_key IS NOT NULL
             GROUP BY session_key, thread_key, exchange_key, instance_id, exchange_id
             ORDER BY request_time DESC NULLS LAST, exchange_key
@@ -176,9 +179,13 @@ class Browse:
                 "id": exchange.hex, "reported_id": reported, "producer_instance_id": instance,
                 "session_id": session.hex, "thread_id": thread.hex,
                 "request_captured_at": request_time.isoformat() if request_time else None,
-                "phases": phases(request, response), "response_state": observation or "waiting",
+                "phases": phases(request, response, native_request, native_response),
+                "response_state": observation or "waiting", "native_interaction_id": interaction_id,
             } | _summary(tuple(summary))
-            for session, thread, exchange, instance, reported, request_time, *summary, request, response, observation in rows
+            for (
+                session, thread, exchange, instance, reported, request_time, *summary,
+                request, response, observation, native_request, native_response, interaction_id,
+            ) in rows
         ]
 
     def harness(self, limit: int, offset: int) -> tuple[int, list, list[dict]]:
@@ -207,10 +214,10 @@ class Browse:
         ]
 
 
-def phases(request: bool, response: bool) -> dict:
+def phases(request: bool, response: bool, native_request: bool, native_response: bool) -> dict:
     return {
-        "request": {"saved": request, "native_leg": False},
-        "response": {"saved": response, "native_leg": False},
+        "request": {"saved": request, "native_leg": native_request},
+        "response": {"saved": response, "native_leg": native_response},
     }
 
 

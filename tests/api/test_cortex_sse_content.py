@@ -117,6 +117,19 @@ def test_fragmented_sse_matches_equivalent_json_and_remains_open_until_ready(api
         assert text["source"]["input_revision"] == stream["source"]["input_revision"]
         assert [source["event_index"] for source in text["source"]["contributors"]] == [3]
 
+        diagnostics = _diagnostics(api)
+        native_stream = api.get(diagnostics[phase_id]["links"]["interaction"]).json()["data"]
+        native_body = api.get(diagnostics["response-1"]["links"]["interaction"]).json()["data"]
+        stream_leg = native_stream["legs"]["response"]
+        body_leg = native_body["legs"]["response"]
+        payload = api.get(stream_leg["links"]["payload"]).json()["content"]
+        assert payload == api.get(body_leg["links"]["payload"]).json()["content"]
+        assert stream_leg["payload_hash"] == body_leg["payload_hash"]
+        assert stream_leg["evidence"]["capture_id"] != body_leg["evidence"]["capture_id"]
+        assert native_stream["model_claims"]["response"][0]["source"]["event_index"] == 0
+        assert payload["items"][0]["content"][0]["text"] == "authoritative 🌍"
+        assert payload["items"][2]["output"]["value"] == [1, None, False]
+
 
 def test_cancelled_sse_preserves_neighbors_and_rejects_conflicting_bindings(api_server, configured_db):
     call = {"type": "function_call", "id": "call-item", "call_id": "call", "name": "lookup", "arguments": ""}

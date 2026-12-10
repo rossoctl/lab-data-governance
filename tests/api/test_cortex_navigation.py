@@ -58,7 +58,10 @@ def test_sessions_and_threads_are_stable_across_producer_instances(api_server, c
         assert exchange["data"]["phases"]["response"] == {"saved": False, "native_leg": False}
         leg = api.get(exchange["links"]["request"]).json()
         assert leg["data"]["saved"] is True
-        assert leg["data"]["native_leg"] is False
+        assert leg["data"]["native_leg"] is True
+        assert exchange["data"]["phases"]["request"] == {"saved": True, "native_leg": True}
+        assert session_exchanges["items"][0]["phases"]["request"]["native_leg"] is True
+        assert api.get(leg["links"]["interaction"]).status_code == 200
         assert "Authorization" not in leg["data"]["metadata"]["headers"]
         assert api.get(leg["links"]["content"]).json()["data"]["items"][0]["content"][0]["text"] == "private fixture message"
         assert api.get(leg["links"]["raw"]).content == body

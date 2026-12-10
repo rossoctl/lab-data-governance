@@ -22,7 +22,7 @@ from starlette.routing import Route
 
 from data_governance import db
 
-from . import navigation, protocol, store
+from . import native_detail, navigation, protocol, store
 from .location import Location
 from .protocol import CaptureError
 
@@ -333,6 +333,8 @@ def _catalogue(request: Request, kind: str, *, detail=False) -> Response:
             item["links"] = _thread_links(source, session.hex, item["id"])
         else:
             item["links"] = _exchange_links(source, item["session_id"], item["thread_id"], item["id"])
+            if interaction_id := item.pop("native_interaction_id"):
+                item["links"]["interaction"] = native_detail.interaction_link(source, interaction_id)
     shown = min(limit, len(items))
     while True:
         continuation = _cursor(scope_key, token, offset + shown) if shown < len(items) else None
@@ -405,6 +407,9 @@ def _diagnostic_entry(capture: store.CaptureInput, *, detail: bool, reported: di
             links["content"] = links["phase"] + "/content"
     if capture.raw_available:
         links["raw"] = f"{url}/raw?prefix_token={prefix_token}"
+    if capture.native_interaction_id:
+        links["interaction"] = native_detail.interaction_link(capture.source_id, capture.native_interaction_id)
+    data["native_leg"] = capture.native_leg
     return data | {"links": links}
 
 
@@ -529,9 +534,15 @@ def _exchange_view(request: Request, *, raw=False) -> Response:
         as_of, = tx.fetch_one("SELECT now()")
         by_phase = {record.phase: record for record in captures}
         response_state = navigation.response_state(captures, as_of)
+        interaction_id = next((capture.native_interaction_id for capture in captures if capture.native_interaction_id), None)
+        if interaction_id:
+            links["interaction"] = native_detail.interaction_link(source_id, interaction_id)
         if phase is None:
             record = by_phase.get("request") or by_phase["response"]
-            phases = navigation.phases("request" in by_phase, "response" in by_phase)
+            phases = {
+                phase: {"saved": phase in by_phase, "native_leg": phase in by_phase and by_phase[phase].native_leg}
+                for phase in ("request", "response")
+            }
             data = {
                 "id": location.exchange_key.hex, "producer_instance_id": record.instance_id,
                 "reported_id": record.exchange_id, "phases": phases, "response_state": response_state,
@@ -553,7 +564,7 @@ def _exchange_view(request: Request, *, raw=False) -> Response:
                 links["content"] = diagnostic_links["content"]
             if capture.raw_available:
                 links["raw"] = f"{links['self']}/raw?prefix_token={capture.capture_id.hex}.{capture.body_bytes}"
-            data |= {"saved": True, "native_leg": False, "capture_mode": "capture_only"}
+            data |= {"saved": True, "capture_mode": "capture_only"}
             if phase == "response":
                 data["activity"] = response_state
             if raw:
@@ -608,6 +619,20 @@ async def _content(request: Request) -> Response:
     return _read_reply(request, payload)
 
 
+def _native_detail_endpoint(kind: str, load: Callable[[str, str], dict | None]):
+    @_capture_endpoint
+    async def endpoint(request: Request) -> Response:
+        source_id = _source_id(request)
+        object_id = request.path_params[f"{kind}_id"]
+        scope = dict(request.path_params) | {"view": kind}
+        links = {"self": request.url.path, "source": _source_link(source_id)}
+        data = await asyncio.to_thread(load, source_id, object_id) if re.fullmatch(r"[0-9a-f]{32}", object_id) else None
+        if data is None:
+            return _metadata_error(scope, links, "not_found", 404)
+        return _metadata_reply(request, {"data": data, "scope": scope, "links": links}, _token(scope, data, links))
+
+    return endpoint
+
 
 def routes() -> list[Route]:
     return [
@@ -618,6 +643,8 @@ def routes() -> list[Route]:
         Route(_PRODUCER + "/{phase_id}/cancel", _cancel, methods=["POST"]),
         Route("/api/sources", _catalogue_endpoint("sources"), methods=["GET"]),
         Route(_SOURCE, _catalogue_endpoint("sources", detail=True), methods=["GET"]),
+        Route(_SOURCE + "/interactions/{interaction_id}", _native_detail_endpoint("interaction", native_detail.interaction), methods=["GET"]),
+        Route(_SOURCE + "/entities/{entity_id}", _native_detail_endpoint("entity", native_detail.entity), methods=["GET"]),
         Route(_SESSIONS, _catalogue_endpoint("sessions"), methods=["GET"]),
         Route(_SESSION, _catalogue_endpoint("sessions", detail=True), methods=["GET"]),
         Route(_THREADS, _catalogue_endpoint("threads"), methods=["GET"]),

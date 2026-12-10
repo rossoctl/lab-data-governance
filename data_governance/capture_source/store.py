@@ -12,6 +12,7 @@ from psycopg.types.json import Jsonb
 from data_governance import db
 
 from .location import Location
+from .native_identity import lock_exchange
 from .protocol import RESPONSE_BYTES, CaptureError, CreateEnvelope
 
 _ALLOW = {
@@ -42,6 +43,13 @@ _INPUT_WITH_PAIR = """
     LEFT JOIN capture_interpretations AS paired_request
         ON capture.phase = 'response' AND paired_request.capture_id = paired.capture_id
         AND paired_request.input_revision = paired.input_revision
+    LEFT JOIN capture_publications AS publication
+        ON publication.source_id = capture.source_id AND publication.instance_id = capture.instance_id
+        AND publication.exchange_id = capture.exchange_id
+        AND publication.evidence -> 'phases' -> capture.phase ->> 'capture_id' = replace(capture.capture_id::text, '-', '')
+    LEFT JOIN interactions AS native ON native.id = publication.interaction_id
+    LEFT JOIN interaction_legs AS native_leg
+        ON native_leg.interaction_id = native.id AND native_leg.leg_type = capture.phase::leg_type
     CROSS JOIN LATERAL (
         SELECT COALESCE(paired_request.capture_id, interpretation.capture_id) AS capture_id,
                CASE WHEN paired_request.capture_id IS NULL THEN interpretation.session_key
@@ -54,7 +62,7 @@ _INPUT_WITH_PAIR = """
 """
 _INTERPRETATION_COLUMNS = """
     context.session_key, context.thread_key, context.exchange_key,
-    interpretation.status, interpretation.projection, interpretation.analysis
+    interpretation.status, interpretation.projection, interpretation.analysis, native.id, native_leg.leg_type IS NOT NULL
 """
 
 
@@ -78,6 +86,8 @@ class CaptureInput:
     metadata: dict | None = None
     location: Location | None = None
     interpretation: dict | None = None
+    native_interaction_id: str | None = None
+    native_leg: bool = False
 
 
 def _queue_work(tx: db.Transaction, capture_id: UUID, input_revision: int, ending: str) -> None:
@@ -95,6 +105,7 @@ def create(source_id: str, instance_id: str, envelope: CreateEnvelope) -> bool:
     complete = metadata["phase"] == "request"
     capture_id = uuid4()
     with db.transaction() as tx:
+        lock_exchange(tx, source_id, instance_id, metadata["exchange_id"])
         row = tx.fetch_one(
             """
             INSERT INTO capture_inputs (
@@ -249,11 +260,12 @@ def cancel(source_id: str, instance_id: str, phase_id: str, fingerprint: str) ->
 
 
 def _capture_record(row: tuple) -> CaptureInput:
-    *capture_columns, session, thread, exchange, status, projection, analysis = row
+    *capture_columns, session, thread, exchange, status, projection, analysis, interaction_id, native_leg = row
     return CaptureInput(
         *capture_columns,
         location=Location(session, thread, exchange) if session else None,
         interpretation={"status": status, "projection": projection, "analysis": analysis} if status else None,
+        native_interaction_id=interaction_id, native_leg=native_leg,
     )
 
 
@@ -344,8 +356,7 @@ def content(source_id: str, location: Location, phase: str) -> tuple[UUID, dict,
         row = tx.fetch_one(
             """
             SELECT c.content FROM capture_interpretations AS c
-            JOIN capture_work AS w USING (capture_id, input_revision, ending)
-            WHERE c.capture_id = %s AND c.input_revision = %s AND w.completed_at IS NOT NULL
+            WHERE c.capture_id = %s AND c.input_revision = %s
             """,
             (capture.capture_id, capture.input_revision),
         )

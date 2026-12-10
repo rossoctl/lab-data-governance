@@ -11,7 +11,7 @@ from uuid import UUID, uuid4
 import psycopg
 
 from data_governance import db
-from data_governance.capture_source import store
+from data_governance.capture_source import publication, store
 from data_governance.capture_source.interpretation import (
     MAX_BODY_BYTES,
     Interpreted,
@@ -56,54 +56,75 @@ def _claim(owner: UUID) -> tuple[store.CaptureInput, str, bytes | None] | None:
 
 
 def _complete(
-    capture: store.CaptureInput, ending: str, owner: UUID, result: Interpreted, *, failure_code: str | None = None,
+    lock: db.SessionLock, capture: store.CaptureInput, ending: str, owner: UUID, result: Interpreted,
+    *, failure_code: str | None = None,
 ) -> None:
-    content = json.dumps(result.data, ensure_ascii=True, allow_nan=False, separators=(",", ":")).encode("ascii")
+    exchange = (capture.source_id, capture.instance_id, capture.exchange_id)
+    while True:
+        with db.transaction() as tx:
+            tx.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            prepared = publication.snapshot(tx, exchange, with_content=True)
+        phase = next((phase for phase in prepared.phases if phase.capture_id == capture.capture_id), None)
+        if phase is None or (phase.input_revision, phase.raw_available, phase.work_ending) != (
+            capture.input_revision, capture.raw_available, ending,
+        ):
+            return
+        projection = publication.prepare(prepared, capture.capture_id, result.data)
+        state = projection.evidence["phases"][capture.phase]["projection"]
+        phase_states = {"projection": state}
+        if state == "unavailable":
+            phase_states["analysis"] = "unavailable"
+        completed = Interpreted(result.data | phase_states, result.location)
+        content = json.dumps(completed.data, ensure_ascii=True, allow_nan=False, separators=(",", ":")).encode("ascii")
+        with db.transaction() as tx:
+            if not publication.fence(tx, prepared, projection.trace_id):
+                continue
+            lock.check()
+            if _store_completion(tx, capture, ending, owner, completed, content, failure_code):
+                publication.publish(tx, prepared, projection)
+            return
+
+
+def _store_completion(
+    tx: db.Transaction, capture: store.CaptureInput, ending: str, owner: UUID,
+    result: Interpreted, content: bytes, failure_code: str | None,
+) -> bool:
     location = result.location
-    with db.transaction() as tx:
-        current = tx.fetch_one(
-            """
-            SELECT input_revision, raw_available FROM capture_inputs
-            WHERE capture_id = %s FOR UPDATE
-            """,
-            (capture.capture_id,),
+    attempt = tx.fetch_one(
+        """
+        UPDATE capture_work
+        SET completed_at = clock_timestamp(), attempt_owner = NULL, failure_code = %s
+        WHERE capture_id = %s AND input_revision = %s AND ending = %s
+          AND attempt_owner = %s AND completed_at IS NULL
+        RETURNING 1
+        """,
+        (failure_code, capture.capture_id, capture.input_revision, ending, owner),
+    )
+    if attempt is None:
+        return False
+    tx.execute(
+        """
+        INSERT INTO capture_interpretations (
+            capture_id, input_revision, ending, schema_version, parser_version, mapping_version,
+            status, projection, analysis, session_key, thread_key, exchange_key, content
         )
-        if current != (capture.input_revision, capture.raw_available):
-            return
-        attempt = tx.fetch_one(
-            """
-            UPDATE capture_work
-            SET completed_at = clock_timestamp(), attempt_owner = NULL, failure_code = %s
-            WHERE capture_id = %s AND input_revision = %s AND ending = %s
-              AND attempt_owner = %s AND completed_at IS NULL
-            RETURNING 1
-            """,
-            (failure_code, capture.capture_id, capture.input_revision, ending, owner),
-        )
-        if attempt is None:
-            return
-        tx.execute(
-            """
-            INSERT INTO capture_interpretations (
-                capture_id, input_revision, ending, schema_version, parser_version, mapping_version,
-                status, projection, analysis, session_key, thread_key, exchange_key, content
-            )
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-            ON CONFLICT (capture_id) DO UPDATE SET
-                input_revision = EXCLUDED.input_revision, ending = EXCLUDED.ending,
-                schema_version = EXCLUDED.schema_version, parser_version = EXCLUDED.parser_version,
-                mapping_version = EXCLUDED.mapping_version, status = EXCLUDED.status,
-                projection = EXCLUDED.projection, analysis = EXCLUDED.analysis, session_key = EXCLUDED.session_key,
-                thread_key = EXCLUDED.thread_key, exchange_key = EXCLUDED.exchange_key, content = EXCLUDED.content
-            """,
-            (
-                capture.capture_id, capture.input_revision, ending, result.data["schema_version"],
-                result.data["parser_version"], result.data["mapping_version"],
-                result.data["status"], result.data["projection"], result.data["analysis"],
-                location.session_key if location else None, location.thread_key if location else None,
-                location.exchange_key if location else None, content,
-            ),
-        )
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+        ON CONFLICT (capture_id) DO UPDATE SET
+            input_revision = EXCLUDED.input_revision, ending = EXCLUDED.ending,
+            schema_version = EXCLUDED.schema_version, parser_version = EXCLUDED.parser_version,
+            mapping_version = EXCLUDED.mapping_version, status = EXCLUDED.status,
+            projection = EXCLUDED.projection, analysis = EXCLUDED.analysis, session_key = EXCLUDED.session_key,
+            thread_key = EXCLUDED.thread_key, exchange_key = EXCLUDED.exchange_key, content = EXCLUDED.content
+        """,
+        (
+            capture.capture_id, capture.input_revision, ending, result.data["schema_version"],
+            result.data["parser_version"], result.data["mapping_version"],
+            result.data["status"], result.data["projection"], result.data["analysis"],
+            location.session_key if location else None, location.thread_key if location else None,
+            location.exchange_key if location else None, content,
+        ),
+    )
+    return True
 
 
 def _record_interrupted_attempts(lock: db.SessionLock, limits: dict[str, int]) -> None:
@@ -122,7 +143,7 @@ def _record_interrupted_attempts(lock: db.SessionLock, limits: dict[str, int]) -
             capture = store.load_input(tx, source_id, capture_id)
         result = interpret(capture, ending, None, limits, failure_code="worker_lost")
         lock.check()
-        _complete(capture, ending, owner, result, failure_code="worker_lost")
+        _complete(lock, capture, ending, owner, result, failure_code="worker_lost")
 
 
 def _drain(lock: db.SessionLock, stop: Event, limits: dict[str, int]) -> None:
@@ -141,7 +162,7 @@ def _drain(lock: db.SessionLock, stop: Event, limits: dict[str, int]) -> None:
             error = "interpretation_failed"
             result = interpret(capture, ending, None, limits, failure_code=error)
         lock.check()
-        _complete(capture, ending, owner, result, failure_code=error)
+        _complete(lock, capture, ending, owner, result, failure_code=error)
 
 
 def run(dsn: str, stop: Event, limits: dict[str, int], *, poll_seconds: float = 2.0) -> None:
