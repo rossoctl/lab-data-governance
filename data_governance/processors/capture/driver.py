@@ -23,8 +23,8 @@ _LOG = logging.getLogger(__name__)
 _CHANNEL = "capture_work"
 
 
-def _claim(owner: UUID) -> tuple[store.CaptureInput, str, bytes | None] | None:
-    with db.transaction() as tx:
+def _claim(lock: db.SessionLock, owner: UUID) -> tuple[store.CaptureInput, str, bytes | None] | None:
+    with lock.transaction() as tx:
         item = tx.fetch_one(
             """
             SELECT i.source_id, i.capture_id, w.ending
@@ -69,6 +69,8 @@ def _complete(
         if phase is None or (phase.input_revision, phase.raw_available, phase.work_ending) != (
             capture.input_revision, capture.raw_available, ending,
         ):
+            with lock.transaction() as tx:
+                _record_completion(tx, capture, ending, owner, "input_superseded")
             return
         projection = publication.prepare(prepared, capture.capture_id, result.data)
         state = projection.evidence["phases"][capture.phase]["projection"]
@@ -77,10 +79,9 @@ def _complete(
             phase_states["analysis"] = "unavailable"
         completed = Interpreted(result.data | phase_states, result.location)
         content = json.dumps(completed.data, ensure_ascii=True, allow_nan=False, separators=(",", ":")).encode("ascii")
-        with db.transaction() as tx:
+        with lock.transaction() as tx:
             if not publication.fence(tx, prepared, projection.trace_id):
                 continue
-            lock.check()
             stored = _store_completion(tx, capture, ending, owner, completed, content, failure_code)
             if stored and not prepared.retracted:
                 publication.publish(tx, prepared, projection)
@@ -95,17 +96,7 @@ def _store_completion(
     reported_context = Jsonb({
         key: result.data[key] for key in ("reported_identity", "reported_identity_state")
     })
-    attempt = tx.fetch_one(
-        """
-        UPDATE capture_work
-        SET completed_at = clock_timestamp(), attempt_owner = NULL, failure_code = %s
-        WHERE capture_id = %s AND input_revision = %s AND ending = %s
-          AND attempt_owner = %s AND completed_at IS NULL
-        RETURNING 1
-        """,
-        (failure_code, capture.capture_id, capture.input_revision, ending, owner),
-    )
-    if attempt is None:
+    if not _record_completion(tx, capture, ending, owner, failure_code):
         return False
     tx.execute(
         """
@@ -133,6 +124,32 @@ def _store_completion(
     return True
 
 
+def _record_completion(
+    tx: db.Transaction, capture: store.CaptureInput, ending: str, owner: UUID, failure_code: str | None,
+) -> bool:
+    attempt = tx.fetch_one(
+        """
+        UPDATE capture_work
+        SET completed_at = clock_timestamp(), attempt_owner = NULL, failure_code = %s
+        WHERE capture_id = %s AND input_revision = %s AND ending = %s
+          AND attempt_owner = %s AND completed_at IS NULL
+        RETURNING started_at, completed_at
+        """,
+        (failure_code, capture.capture_id, capture.input_revision, ending, owner),
+    )
+    if attempt is None:
+        return False
+    tx.execute(
+        """
+        INSERT INTO capture_work_attempts
+            (attempt_id, capture_id, input_revision, ending, started_at, completed_at, failure_code)
+        VALUES (%s, %s, %s, %s, %s, %s, %s)
+        """,
+        (owner, capture.capture_id, capture.input_revision, ending, *attempt, failure_code),
+    )
+    return True
+
+
 def _record_interrupted_attempts(lock: db.SessionLock, limits: dict[str, int]) -> None:
     # Acquiring the singleton session lock establishes loss of the previous
     # owner's session. Queued rows have no attempt owner and remain eligible.
@@ -156,7 +173,7 @@ def _drain(lock: db.SessionLock, stop: Event, limits: dict[str, int]) -> None:
     while not stop.is_set():
         lock.check()
         owner = uuid4()
-        work = _claim(owner)
+        work = _claim(lock, owner)
         if work is None:
             return
         capture, ending, body = work

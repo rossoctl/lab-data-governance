@@ -1,9 +1,9 @@
-import { useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
 
 export type Links = Record<string, string>;
 export type Page = { next_cursor: string | null };
 export type ReadError = { status: number; code?: string; message: string; links?: Links };
-export type Envelope<T> = { data?: T; items?: T[]; links: Links; page?: Page };
+export type Envelope<T> = { data?: T; items?: T[]; links: Links; page?: Page; etag?: string };
 
 export function sourceUiPath(link: string, search = ''): string {
   const path = link.replace(/^\/api\//, '/');
@@ -30,14 +30,28 @@ export async function sourceResponse(reply: Response): Promise<Response> {
   return reply;
 }
 
-export function useSourceRead<T>(url?: string) {
+export async function revalidateSource<T extends { etag?: string }>(
+  url: string, signal: AbortSignal, previous?: T,
+): Promise<T> {
+  const headers = previous?.etag ? { 'If-None-Match': previous.etag } : undefined;
+  const reply = await fetch(url, { signal, headers, cache: 'no-store' });
+  if (reply.status === 304 && previous) return previous;
+  const data = await (await sourceResponse(reply)).json();
+  return { ...data, etag: reply.headers.get('ETag') ?? undefined };
+}
+
+export function useSourceRead<T>(url?: string, { stayVisible = false, onDemand = false } = {}) {
+  const queryKey = ['source-read', url];
+  const client = useQueryClient();
   return useQuery<Envelope<T>, ReadError>({
-    queryKey: ['source-read', url],
+    queryKey,
     enabled: Boolean(url),
     retry: false,
-    queryFn: async ({ signal }) => {
-      const reply = await sourceResponse(await fetch(url!, { signal }));
-      return reply.json();
-    },
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+    staleTime: onDemand ? Infinity : 0,
+    placeholderData: stayVisible ? keepPreviousData : undefined,
+    meta: onDemand ? undefined : { sourceLiveUrl: url },
+    queryFn: ({ signal }) => revalidateSource(url!, signal, client.getQueryData(queryKey)),
   });
 }

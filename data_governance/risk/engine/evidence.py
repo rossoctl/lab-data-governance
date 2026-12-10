@@ -20,6 +20,7 @@ import dataclasses
 
 from data_governance import db
 from data_governance.capture_source.analysis_evidence import read_input
+from data_governance.processors.classification.attempts import failure_for
 from data_governance.processors.classification.verdict import Verdict
 from data_governance.risk import config
 from data_governance.risk.engine import labels, utils
@@ -190,7 +191,7 @@ def _gather_classifications(
             continue
         verdict = _fetch_classification(tx, leg.payload_hash)
         classifications[leg.leg_type] = (
-            verdict if verdict is not None else utils.PENDING
+            verdict if verdict is not None else failure_for(tx, leg.payload_hash) or utils.PENDING
         )
     return classifications
 

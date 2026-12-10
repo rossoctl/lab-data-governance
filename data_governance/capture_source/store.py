@@ -40,6 +40,13 @@ _INPUT_WITH_PAIR = """
     LEFT JOIN capture_inputs AS paired
         ON paired.source_id = capture.source_id AND paired.instance_id = capture.instance_id
         AND paired.exchange_id = capture.exchange_id AND paired.phase <> capture.phase
+    LEFT JOIN capture_work work
+        ON work.capture_id = capture.capture_id AND work.input_revision = capture.input_revision
+    LEFT JOIN LATERAL (
+        SELECT attempt_id, failure_code FROM capture_work_attempts a
+        WHERE a.capture_id = capture.capture_id AND a.input_revision = capture.input_revision AND a.failure_code IS NOT NULL
+        ORDER BY a.completed_at DESC, a.attempt_id LIMIT 1
+    ) AS last_failure ON TRUE
     LEFT JOIN capture_interpretations AS interpretation
         ON interpretation.capture_id = capture.capture_id AND interpretation.input_revision = capture.input_revision
     LEFT JOIN capture_interpretations AS paired_request
@@ -55,6 +62,8 @@ _INPUT_WITH_PAIR = """
         ON native_leg.interaction_id = native.id AND native_leg.leg_type = capture.phase::leg_type
     LEFT JOIN payload_classifications AS native_classification
         ON native_classification.content_hash = native_leg.payload_hash
+    LEFT JOIN payload_classification_failures AS native_failure
+        ON native_failure.content_hash = native_leg.payload_hash
     CROSS JOIN LATERAL (
         SELECT COALESCE(paired_request.capture_id, interpretation.capture_id) AS capture_id,
                CASE WHEN paired_request.capture_id IS NULL THEN interpretation.session_key
@@ -74,16 +83,30 @@ _SOURCE_INTERACTION_ID = """
 _ANALYSIS_STATUS = """
     CASE WHEN publication.evidence ? 'retracted' THEN 'unavailable'
          WHEN native_classification.content_hash IS NOT NULL THEN 'current'
+         WHEN native_failure.content_hash IS NOT NULL THEN 'failed'
          WHEN native_leg.payload_hash IS NOT NULL THEN 'pending'
+         WHEN NOT capture.raw_available THEN 'unavailable'
          ELSE interpretation.analysis END
 """
 _PROJECTION_STATUS = """
     CASE WHEN publication.evidence ? 'retracted' THEN 'unavailable' ELSE interpretation.projection END
 """
+_PROCESSING_COLUMNS = """
+    CASE WHEN NOT capture.raw_available THEN 'unavailable'
+         WHEN work.completed_at IS NOT NULL AND work.failure_code IS NOT NULL THEN 'failed'
+         WHEN work.completed_at IS NOT NULL THEN 'complete'
+         WHEN work.attempt_owner IS NOT NULL THEN 'running'
+         WHEN work.capture_id IS NOT NULL THEN 'queued'
+         ELSE 'ineligible' END AS processing_state,
+    last_failure.attempt_id, last_failure.failure_code
+"""
 _INTERPRETATION_COLUMNS = f"""
     context.session_key, context.thread_key, context.exchange_key,
-    interpretation.status, {_PROJECTION_STATUS}, {_ANALYSIS_STATUS},
-    {_SOURCE_INTERACTION_ID}, native_leg.leg_type IS NOT NULL
+    CASE WHEN interpretation.status = 'failed' AND work.completed_at IS NULL AND work.capture_id IS NOT NULL
+         THEN NULL ELSE interpretation.status END,
+    {_PROJECTION_STATUS}, {_ANALYSIS_STATUS},
+    {_SOURCE_INTERACTION_ID}, native_leg.leg_type IS NOT NULL,
+    encode(interpretation.fingerprint, 'hex'), {_PROCESSING_COLUMNS}
 """
 
 
@@ -110,6 +133,8 @@ class CaptureInput:
     interpretation: dict | None = None
     native_interaction_id: str | None = None
     native_leg: bool = False
+    content_fingerprint: str | None = None
+    processing: dict | None = None
 
 
 def _queue_work(tx: db.Transaction, capture_id: UUID, input_revision: int, ending: str) -> None:
@@ -325,12 +350,17 @@ def cancel(source_id: str, instance_id: str, phase_id: str, fingerprint: str) ->
 
 
 def _capture_record(row: tuple) -> CaptureInput:
-    *capture_columns, session, thread, exchange, status, projection, analysis, interaction_id, native_leg = row
+    (*capture_columns, session, thread, exchange, status, projection, analysis,
+     interaction_id, native_leg, content_fingerprint, processing_state, attempt_id, failure_code) = row
+    processing = {"state": processing_state}
+    if attempt_id:
+        processing["last_failure"] = {"attempt_id": attempt_id.hex, "reason": failure_code}
     return CaptureInput(
         *capture_columns,
         location=Location(session, thread, exchange) if session else None,
         interpretation={"status": status, "projection": projection, "analysis": analysis} if status else None,
-        native_interaction_id=interaction_id, native_leg=native_leg,
+        native_interaction_id=interaction_id, native_leg=native_leg, content_fingerprint=content_fingerprint,
+        processing=processing,
     )
 
 
@@ -359,6 +389,37 @@ def load_input(tx: db.Transaction, source_id: str, capture_id: UUID) -> CaptureI
     if row is None:
         raise CaptureError("capture_not_found", 404)
     return _capture_record(row)
+
+
+def reprocess(source_id: str, capture_id: UUID, revision: int, failed_id: UUID) -> None:
+    with db.transaction() as tx:
+        capture = load_input(tx, source_id, capture_id)
+        lock_exchange(tx, source_id, capture.instance_id, capture.exchange_id)
+        row = tx.fetch_one(
+            """
+            SELECT raw_available, input_revision FROM capture_inputs
+            WHERE source_id = %s AND capture_id = %s FOR UPDATE
+            """,
+            (source_id, capture_id),
+        )
+        if row is None:
+            raise CaptureError("capture_not_found", 404)
+        if not row[0]:
+            raise CaptureError("content_removed", 410)
+        capture = load_input(tx, source_id, capture_id)
+        processing = capture.processing
+        if (capture.input_revision != revision or processing["state"] != "failed"
+                or processing.get("last_failure", {}).get("attempt_id") != failed_id.hex):
+            raise CaptureError("reprocess_input_changed", 409)
+        tx.execute(
+            """
+            UPDATE capture_work
+            SET started_at = NULL, completed_at = NULL, failure_code = NULL, queued_at = clock_timestamp()
+            WHERE capture_id = %s
+            """,
+            (capture_id,),
+        )
+        tx.execute("SELECT pg_notify('capture_work', '')")
 
 
 def diagnostic(source_id: str, capture_id: UUID) -> tuple[CaptureInput, dict, datetime]:
@@ -396,10 +457,13 @@ def reported_context(tx: db.Transaction, capture: CaptureInput) -> dict:
     return {"reported_identity": identity, "reported_identity_state": state}
 
 
-def exchange_inputs(tx: db.Transaction, source_id: str, exchange_key: UUID) -> list[CaptureInput]:
+def exchange_inputs(
+    tx: db.Transaction, source_id: str, exchange_key: UUID, *, include_metadata: bool = True,
+) -> list[CaptureInput]:
+    metadata = "capture.metadata" if include_metadata else "NULL"
     rows = tx.fetch_all(
         f"""
-        SELECT {_INPUT_COLUMNS}, capture.metadata, {_INTERPRETATION_COLUMNS}
+        SELECT {_INPUT_COLUMNS}, {metadata}, {_INTERPRETATION_COLUMNS}
         {_INPUT_WITH_PAIR}
         WHERE capture.source_id = %s AND context.exchange_key = %s
         ORDER BY capture.phase

@@ -7,6 +7,7 @@ from urllib.parse import urlencode
 
 from data_governance import db
 from data_governance.capture_source.analysis_evidence import read_input
+from data_governance.processors.classification.attempts import PUBLICATION_TOKEN_SQL, failure_for, read_attempt
 from data_governance.processors.leg_ready.driver import one_leg
 from data_governance.retrieval.labels import get_leg_labels
 from data_governance.retrieval.lineage import get_data_lineage
@@ -42,7 +43,7 @@ def _phases(evidence: dict) -> dict:
 
 
 
-def _classifications(tx: db.Transaction, interaction_id: str, phases: dict) -> dict:
+def _classifications(tx: db.Transaction, source_id: str, interaction_id: str, phases: dict) -> dict:
     result = {}
     for phase in ("request", "response"):
         # A tool leg can aggregate evidence from more than one captured phase.
@@ -64,8 +65,9 @@ def _classifications(tx: db.Transaction, interaction_id: str, phases: dict) -> d
             continue
         payload = get_payload(leg.payload_hash, tx=tx) if leg.payload_hash else None
         verdict = payload.classification if payload else None
+        failure = failure_for(tx, leg.payload_hash) if payload and verdict is None else None
         result[phase] = {
-            "status": "current" if verdict else "pending" if payload else "unavailable",
+            "status": "current" if verdict else "failed" if failure else "pending" if payload else "unavailable",
             "payload_hash": leg.payload_hash,
             "classification": asdict(verdict) if verdict else None,
             "coverage": interpretation.get("coverage"),
@@ -75,6 +77,18 @@ def _classifications(tx: db.Transaction, interaction_id: str, phases: dict) -> d
             "readiness": {"classified": leg.classified, "ready": leg.ready},
             "links": {"payload": f"/api/payloads/{leg.payload_hash}"} if payload else {},
         }
+        if payload:
+            attempt = read_attempt(tx, leg.payload_hash, interaction_id, phase)
+            if verdict and attempt["processing"] == "queued":
+                attempt["processing"] = "complete"
+            result[phase].update(attempt)
+            if attempt["processing"] == "superseded":
+                result[phase]["status"] = "superseded"
+        if failure:
+            result[phase]["failure"] = asdict(failure)
+            result[phase]["links"]["reprocess"] = (
+                interaction_links(source_id, interaction_id)["classification"] + f"/{phase}/reprocess"
+            )
     return {"legs": result}
 
 
@@ -151,13 +165,14 @@ def interaction(
     with db.transaction() as tx:
         tx.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
         head = tx.fetch_one(
-            """SELECT revision, evidence, trace_id FROM capture_publications
-               WHERE source_id = %s AND interaction_id = %s""",
-            (source_id, interaction_id),
+            f"""SELECT revision, evidence, trace_id,
+                       CASE WHEN %s THEN {PUBLICATION_TOKEN_SQL} END
+                FROM capture_publications p WHERE source_id = %s AND interaction_id = %s""",
+            (kind == "classification", source_id, interaction_id),
         )
         if head is None:
             return None
-        revision, evidence, trace_id = head
+        revision, evidence, trace_id, publication_token = head
         base = {"interaction_id": interaction_id, "publication_revision": revision}
         if history:
             page = get_interaction_risk_history(
@@ -166,7 +181,9 @@ def interaction(
             )
             return base | {"items": [_risk_record(row) for row in page.items], "next_key": page.next_key}
         if kind == "classification":
-            return base | _classifications(tx, interaction_id, _phases(evidence))
+            return base | {"publication_token": publication_token} | _classifications(
+                tx, source_id, interaction_id, _phases(evidence),
+            )
         if kind in {"lineage", "labels"}:
             return base | _lineage(tx, trace_id, interaction_id, kind)
 

@@ -23,7 +23,9 @@ from starlette.routing import Route
 
 from data_governance import db
 
-from . import content_view, native_analysis, native_detail, navigation, observations, protocol, store
+from data_governance.processors.classification import attempts
+
+from . import content_view, live, native_analysis, native_detail, navigation, observations, protocol, store
 from .location import Location
 from .protocol import CaptureError
 
@@ -391,7 +393,10 @@ def _diagnostic_entry(
         "source_id": capture.source_id,
         "state": state,
         "reason": reason,
-        "interpretation": capture.interpretation or {"status": "pending"},
+        "interpretation": capture.interpretation or {
+            "status": "pending" if capture.raw_available else "unavailable",
+        },
+        "processing": capture.processing,
         "affected_leg": capture.phase,
         "producer_instance_id": capture.instance_id,
         "reported_exchange_id": capture.exchange_id,
@@ -424,6 +429,8 @@ def _diagnostic_entry(
             links["content"] = links["phase"] + "/content"
     if capture.raw_available:
         links["raw"] = f"{url}/raw?prefix_token={prefix_token}"
+    if capture.processing["state"] == "failed":
+        links["reprocess"] = f"{url}/reprocess"
     if capture.native_interaction_id:
         links["interaction"] = native_detail.interaction_link(capture.source_id, capture.native_interaction_id)
     data["native_leg"] = capture.native_leg
@@ -474,6 +481,17 @@ async def _diagnostic(request: Request) -> Response:
     links = data.pop("links")
     scope = {"source_id": source_id, "diagnostic_id": diagnostic_id.hex, "view": "diagnostics"}
     return _history_reply(request, scope, links, data, navigation.capture_history(capture, observed_at))
+
+
+@_capture_endpoint
+async def _capture_reprocess(request: Request) -> Response:
+    source, capture_id = _source_id(request), _diagnostic_id(request)
+    payload = await _read_envelope(request, 1024)
+    revision = payload.get("input_revision")
+    if set(payload) != {"attempt_id", "input_revision"} or type(revision) is not int or revision <= 0:
+        raise CaptureError("invalid_reprocess_input")
+    await asyncio.to_thread(store.reprocess, source, capture_id, revision, _reprocess_id(payload))
+    return _ReadJSON({"status": "queued"}, status_code=202)
 
 
 def _diagnostic_raw(request: Request) -> Response:
@@ -1042,6 +1060,37 @@ async def _native_analysis(request: Request) -> Response:
     return _metadata_reply(request, payload, _token(scope, data, links))
 
 
+def _reprocess_id(payload: dict) -> UUID:
+    value = payload.get("attempt_id")
+    if not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{32}", value):
+        raise CaptureError("invalid_attempt_id")
+    return UUID(hex=value)
+
+
+@_capture_endpoint
+async def _native_reprocess(request: Request) -> Response:
+    source = _source_id(request)
+    interaction_id, phase = (request.path_params[key] for key in ("interaction_id", "phase"))
+    if not re.fullmatch(r"[0-9a-f]{32}", interaction_id) or phase not in {"request", "response"}:
+        raise CaptureError("not_found", 404)
+    payload = await _read_envelope(request, 1024)
+    revision, token = payload.get("publication_revision"), payload.get("publication_token")
+    if (
+        set(payload) != {"attempt_id", "publication_revision", "publication_token"}
+        or type(revision) is not int or revision <= 0
+        or not isinstance(token, str) or not re.fullmatch(r"[0-9a-f]{64}", token)
+    ):
+        raise CaptureError("invalid_reprocess_input")
+    attempt = await asyncio.to_thread(
+        attempts.reprocess, source, interaction_id, phase, revision, token, _reprocess_id(payload),
+    )
+    if attempt is None:
+        raise CaptureError("not_found", 404)
+    if not attempt:
+        raise CaptureError("reprocess_input_changed", 409)
+    return _ReadJSON({"status": "queued", "attempt_id": attempt.hex}, status_code=202)
+
+
 @_capture_endpoint
 async def _native_entity_analysis(request: Request) -> Response:
     source_id = _source_id(request)
@@ -1065,6 +1114,68 @@ async def _native_entity_analysis(request: Request) -> Response:
     return _metadata_reply(request, {"data": data, "scope": scope, "links": links}, _token(scope, data, links))
 
 
+@_capture_endpoint
+async def _catalogue_events(request: Request) -> Response:
+    source = _source_id(request) if "source_id" in request.path_params else None
+    scope = {"view": "source", "source_id": source} if source else {"view": "sources"}
+    links = _source_links(source) if source else {"self": "/api/sources"}
+    if source:
+        links["analysis"] = links["interactions"]
+    tokens = {}
+
+    def read(native: bool, analysis: bool) -> tuple[dict, str]:
+        with db.transaction() as tx:
+            count, metadata, transition = navigation.Browse(tx, source).live_state()
+            tokens["metadata"] = _token(count, metadata)
+            if source and native:
+                exists, state = native_detail.Browse(tx, source).state()
+                tokens["native"] = _token(exists, state)
+            if source and analysis:
+                tokens["analysis"] = _token(live.analysis_state(tx, source))
+        priority = _token(count, transition, tokens.get("native"), tokens.get("analysis"))
+        return _invalidation(scope, links, tokens), priority
+
+    return live.response(request.app.state.change_hub, read)
+
+
+def _invalidation(scope: dict, links: dict, tokens: dict) -> dict:
+    tokens = dict(sorted(tokens.items()))
+    return {
+        "scope": scope, "change_token": _token(scope, links, tokens),
+        "tokens": tokens, "links": links,
+    }
+
+
+@_capture_endpoint
+async def _exchange_events(request: Request) -> Response:
+    source = _source_id(request)
+    _, location, _ = _leg_location(request)
+    tokens = {}
+
+    def read(_native: bool, analysis: bool) -> tuple[dict, str]:
+        with db.transaction() as tx:
+            tx.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            current, state, transitions = live.exchange_state(tx, source, location, analysis=analysis)
+        target = current or location
+        links = _exchange_links(source, target.session_key.hex, target.thread_key.hex, target.exchange_key.hex)
+        if current and current != location:
+            links["current"] = links["self"]
+        scope = _nested_scope(source, location, None, "exchange")
+        current_tokens = {key: _token(source, location.exchange_key.hex, value) for key, value in state.items()}
+        for phase in ("request", "response"):
+            analysis_key = f"{phase}_analysis"
+            if not analysis and phase in state and analysis_key in tokens:
+                current_tokens[analysis_key] = tokens[analysis_key]
+            if f"{phase}_content" in current_tokens:
+                links[f"{phase}_content"] = links[phase] + "/content"
+        tokens.clear()
+        tokens.update(current_tokens)
+        priority_tokens = sorted((key, value) for key, value in tokens.items() if key.endswith(("_analysis", "_content")))
+        priority = _token(links, transitions, priority_tokens)
+        return _invalidation(scope, links, tokens), priority
+
+    return live.response(request.app.state.change_hub, read)
+
 
 def routes() -> list[Route]:
     return [
@@ -1073,10 +1184,13 @@ def routes() -> list[Route]:
         Route(_PRODUCER + "/{phase_id}/ready", _ready, methods=["POST"]),
         Route(_PRODUCER + "/{phase_id}/decision", _decision, methods=["GET"]),
         Route(_PRODUCER + "/{phase_id}/cancel", _cancel, methods=["POST"]),
+        Route("/api/sources/events", _catalogue_events, methods=["GET"]),
         Route("/api/sources", _catalogue_endpoint("sources"), methods=["GET"]),
+        Route(_SOURCE + "/events", _catalogue_events, methods=["GET"]),
         Route(_SOURCE, _catalogue_endpoint("sources", detail=True), methods=["GET"]),
         Route(_SOURCE + "/interactions", _native_list_endpoint("interactions"), methods=["GET"]),
         Route(_SOURCE + "/entities", _native_list_endpoint("entities"), methods=["GET"]),
+        Route(_SOURCE + "/interactions/{interaction_id}/analysis/classification/{phase}/reprocess", _native_reprocess, methods=["POST"]),
         Route(_SOURCE + "/interactions/{interaction_id}/analysis/{analysis_kind}/history", _native_analysis, methods=["GET"]),
         Route(_SOURCE + "/interactions/{interaction_id}/analysis/{analysis_kind}", _native_analysis, methods=["GET"]),
         Route(_SOURCE + "/interactions/{interaction_id}", _native_detail_endpoint("interaction"), methods=["GET"]),
@@ -1088,6 +1202,7 @@ def routes() -> list[Route]:
         Route(_THREAD, _catalogue_endpoint("threads", detail=True), methods=["GET"]),
         Route(_SESSION + "/exchanges", _catalogue_endpoint("exchanges"), methods=["GET"]),
         Route(_THREAD + "/exchanges", _catalogue_endpoint("exchanges"), methods=["GET"]),
+        Route(_EXCHANGE + "/events", _exchange_events, methods=["GET"]),
         Route(_EXCHANGE, _exchange_metadata, methods=["GET"]),
         Route(_LEG, _exchange_metadata, methods=["GET"]),
         Route(_LEG + "/content", _content_endpoint("overview"), methods=["GET"]),
@@ -1097,6 +1212,7 @@ def routes() -> list[Route]:
         Route(_LEG + "/values/{value_id}/download", _content_endpoint("download"), methods=["GET"]),
         Route(_LEG + "/raw", _exchange_raw, methods=["GET"]),
         Route(_SOURCE + "/diagnostics", _diagnostics, methods=["GET"]),
+        Route(_SOURCE + "/diagnostics/{diagnostic_id}/reprocess", _capture_reprocess, methods=["POST"]),
         Route(_SOURCE + "/diagnostics/{diagnostic_id}", _diagnostic, methods=["GET"]),
         Route(_SOURCE + "/diagnostics/{diagnostic_id}/raw", _raw, methods=["GET"]),
     ]

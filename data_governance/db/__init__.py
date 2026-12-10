@@ -415,6 +415,13 @@ class SessionLock:
             raise LockLost(f"session lock connection lost: {exc}") from exc
 
 
+    @contextmanager
+    def transaction(self) -> Iterator[Transaction]:
+        """Commit an ownership-sensitive operation on the lock's own session."""
+        with self._conn.transaction():
+            yield Transaction(self._conn)
+
+
 _LOCK_SESSION_OPTIONS = (
     "-c tcp_keepalives_idle=15 -c tcp_keepalives_interval=5 "
     "-c tcp_keepalives_count=3 -c tcp_user_timeout=30000"

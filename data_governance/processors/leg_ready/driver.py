@@ -188,10 +188,11 @@ def process_leg(tx: db.Transaction, leg: Leg, write: LegWrite | None = None) -> 
 # this stream's rule), so both read the same columns into the same Leg.
 _LEGS_SQL = """
 SELECT l.interaction_id, l.leg_type::text, l.payload_hash, l.seq,
-       (l.payload_hash IS NULL OR pc.content_hash IS NOT NULL) AS ready,
+       (l.payload_hash IS NULL OR pc.content_hash IS NOT NULL OR f.content_hash IS NOT NULL) AS ready,
        (l.payload_hash IS NULL OR pc.content_hash IS NOT NULL) AS classified
   FROM interaction_legs l
   LEFT JOIN payload_classifications pc ON pc.content_hash = l.payload_hash
+  LEFT JOIN payload_classification_failures f ON f.content_hash = l.payload_hash
 """
 
 # With RISK_INHERITED_LABELS on: classified AND derived by label lineage at the
@@ -199,13 +200,14 @@ SELECT l.interaction_id, l.leg_type::text, l.payload_hash, l.seq,
 _LEGS_WITH_LABELS_SQL = """
 SELECT l.interaction_id, l.leg_type::text, l.payload_hash, l.seq,
        ((l.payload_hash IS NULL
-        OR (pc.content_hash IS NOT NULL AND m.payload_hash = l.payload_hash
+        OR ((pc.content_hash IS NOT NULL OR f.content_hash IS NOT NULL) AND m.payload_hash = l.payload_hash
             AND m.trace_id = i.trace_id))
         AND NOT EXISTS (SELECT 1 FROM label_lineage_dirty_traces d WHERE d.trace_id = i.trace_id)) AS ready,
        (l.payload_hash IS NULL OR pc.content_hash IS NOT NULL) AS classified
   FROM interaction_legs l
   LEFT JOIN interactions i ON i.id = l.interaction_id
   LEFT JOIN payload_classifications pc ON pc.content_hash = l.payload_hash
+  LEFT JOIN payload_classification_failures f ON f.content_hash = l.payload_hash
   LEFT JOIN leg_inherited_labels m
          ON m.interaction_id = l.interaction_id AND m.leg_type = l.leg_type
 """
@@ -486,11 +488,12 @@ SELECT r.interaction_id, r.generation, l.leg_type::text, l.payload_hash, l.seq, 
    AND NOT EXISTS (
         SELECT 1 FROM interaction_legs x
           LEFT JOIN payload_classifications pc ON pc.content_hash = x.payload_hash
+          LEFT JOIN payload_classification_failures f ON f.content_hash = x.payload_hash
           LEFT JOIN leg_inherited_labels m
                  ON m.interaction_id = x.interaction_id AND m.leg_type = x.leg_type
          WHERE x.interaction_id = r.interaction_id
            AND x.payload_hash IS NOT NULL
-           AND (pc.content_hash IS NULL OR (%(labels_on)s AND (
+           AND ((pc.content_hash IS NULL AND f.content_hash IS NULL) OR (%(labels_on)s AND (
                 m.payload_hash IS DISTINCT FROM x.payload_hash OR m.trace_id IS DISTINCT FROM i.trace_id))))
  ORDER BY r.generation
  LIMIT %(limit)s

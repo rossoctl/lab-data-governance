@@ -100,6 +100,26 @@ analysis, native payload hashes, Raw fidelity, classification coverage and
 readiness, lineage, policy, and independent Cortex permissions. The classifier
 must run with its baked model enabled. See [the synthetic analysis run](verification-411.md).
 
+## Reprocessing failed work
+
+Source diagnostics report whether a parse is queued, running, failed, complete or
+unavailable. For a failed parse, POST to its `links.reprocess` with the
+`processing.last_failure.attempt_id` as `attempt_id` and the displayed
+`input_revision`.
+
+For a failed native classification, POST to the leg's `links.reprocess` with
+`failure.attempt_id` as `attempt_id` and the analysis read's
+`publication_revision` and `publication_token`. Both operations return HTTP 202
+when queued and HTTP
+409 when another attempt or a different input is current. A retry retains the
+previous failure. Cortex permission remains the one recorded during capture.
+
+Policy rules can match `classification_failure_reason` with
+`model_load_failed`, `inference_failed` or `worker_lost`. Unhandled
+classification failures use
+`runtime_enforcement_mode.classification_failure_enforcement_type`, which
+defaults to `block`.
+
 ## Smoke and restart
 
 ```sh

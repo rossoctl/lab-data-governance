@@ -125,10 +125,11 @@ def configured() -> Config:
 
 _FETCH_SQL = """
 SELECT i.trace_id, l.seq, l.leg_type::text,
-       (i.trace_id IS NOT NULL AND (l.payload_hash IS NULL OR pc.content_hash IS NOT NULL)) AS ready
+       (i.trace_id IS NOT NULL AND (l.payload_hash IS NULL OR pc.content_hash IS NOT NULL OR f.content_hash IS NOT NULL)) AS ready
   FROM interaction_legs l
   LEFT JOIN interactions i ON i.id = l.interaction_id
   LEFT JOIN payload_classifications pc ON pc.content_hash = l.payload_hash
+  LEFT JOIN payload_classification_failures f ON f.content_hash = l.payload_hash
  WHERE l.seq > %s
  ORDER BY l.seq ASC
  LIMIT %s
