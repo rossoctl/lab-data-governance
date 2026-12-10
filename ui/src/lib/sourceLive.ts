@@ -1,5 +1,5 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
-import { type Query, useQueryClient } from '@tanstack/react-query';
+import { type Query, type QueryFilters, useQueryClient } from '@tanstack/react-query';
 
 type Notice = { change_token: string; tokens?: Record<string, string>; links: Record<string, string> };
 type Mode = 'Live' | 'Reconnecting' | 'Polling';
@@ -65,13 +65,19 @@ export function useSourceLive(source: string, exchange?: string) {
       refreshing = true;
       while (!stopped && pending.length) {
         const checks = pending.splice(0);
-        await client.refetchQueries({
+        const filters: QueryFilters = {
           type: 'active',
           predicate: query => {
             const path = livePath(query);
             return Boolean(path && checks.some(check => check(path)));
           },
-        }, { cancelRefetch: false });
+        };
+        // An in-flight read may have taken its snapshot before this notice.
+        const snapshots = cache.findAll(filters)
+          .filter(query => query.state.fetchStatus === 'fetching')
+          .map(query => query.promise);
+        await Promise.allSettled(snapshots);
+        if (!stopped) await client.refetchQueries(filters, { cancelRefetch: false });
       }
       refreshing = false;
     };
@@ -163,7 +169,7 @@ export function useSourceLive(source: string, exchange?: string) {
       document.removeEventListener('visibilitychange', onReturn);
       subscriptions.forEach(stream => stream.close?.());
     };
-  }, [client, source, exchange]);
+  }, [cache, client, source, exchange]);
 
   const [last, fetching, stale, unavailable] = status.split('/').map(Number);
   return { mode, last, fetching, stale, unavailable };
