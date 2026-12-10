@@ -11,10 +11,10 @@ from __future__ import annotations
 import psycopg
 
 
-def test_head_is_0035(migrated_dsn: str) -> None:
+def test_head_is_0037(migrated_dsn: str) -> None:
     """The native publication and Cortex capture migrations share one head."""
     with psycopg.connect(migrated_dsn) as conn:
         (version,) = conn.execute(
             "SELECT version_num FROM alembic_version"
         ).fetchone()
-    assert version == "0035_cortex_capture_inputs"
+    assert version == "0037_capture_interpretation"
