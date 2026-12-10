@@ -1,0 +1,69 @@
+import { expect, test } from '@playwright/test';
+
+test('inspect and download exact extracted text while retaining a stale selection', async ({ page, request }) => {
+  test.skip(process.env.DG_CAPTURE_E2E !== '1', 'Requires a local DG API and running capture processor.');
+
+  const instance = `value-browser-${Date.now()}`;
+  const collection = `/api/v1/sources/cortex/instances/${instance}/reviews`;
+  const instructions = `Inspect the synthetic fixture. ${'0123456789'.repeat(1200)} END`;
+  const body = {
+    instructions,
+    input: [
+      { type: 'function_call_output', call_id: 'literal-output', output: '{"supplied":true}' },
+      { type: 'function_call_output', call_id: 'large-integer', output: { count: '__exact__' } },
+    ],
+    client_metadata: {
+      'x-codex-turn-metadata': JSON.stringify({ session_id: instance, thread_id: 'browser-thread' }),
+    },
+  };
+  const created = await request.post(collection, { data: {
+    id: 'typed-request', exchange_id: 'typed-exchange', phase: 'request',
+    state: 'pending', method: 'POST', url: 'https://provider.invalid/v1/responses',
+    headers: {}, body_base64: Buffer.from(JSON.stringify(body).replace('"__exact__"', '9007199254740993')).toString('base64'),
+  } });
+  expect(created.status()).toBe(201);
+  let exchange: string | undefined;
+  await expect.poll(async () => {
+    const result = await request.get('/api/sources/cortex/diagnostics');
+    const data = await result.json();
+    exchange = data.items.find((item: { producer_instance_id: string }) =>
+      item.producer_instance_id === instance && 'content' in (item as { links: object }).links,
+    )?.links.exchange;
+    return Boolean(exchange);
+  }).toBe(true);
+
+  const transfers: string[] = [];
+  page.on('request', outgoing => {
+    if (new URL(outgoing.url()).pathname.includes('/values/')) transfers.push(outgoing.url());
+  });
+  await page.goto(exchange!.replace(/^\/api\//, '/ui/'));
+  await expect(page.getByText(/Preview shortened/)).toBeVisible();
+  await expect(page.getByText(instructions, { exact: true })).toHaveCount(0);
+  expect(transfers).toHaveLength(0);
+
+  await page.getByRole('button', { name: 'Open full Text' }).click();
+  const selection = page.getByRole('region', { name: 'Selected content' });
+  await expect(selection.getByText(instructions, { exact: true })).toBeVisible();
+  expect(transfers).toHaveLength(1);
+  const [download] = await Promise.all([
+    page.waitForEvent('download'),
+    selection.getByRole('button', { name: 'Download extracted text' }).click(),
+  ]);
+  const stream = await download.createReadStream();
+  const chunks: Buffer[] = [];
+  for await (const chunk of stream!) chunks.push(chunk);
+  expect(Buffer.concat(chunks).toString()).toBe(instructions);
+
+  await page.getByRole('button', { name: 'Open full Reported output' }).nth(1).click();
+  await expect(selection.getByText(/9007199254740993/)).toBeVisible();
+
+  await page.route('**/values/*?expected_change_token=*', route => {
+    const url = new URL(route.request().url());
+    url.searchParams.set('expected_change_token', 'previous-content-token');
+    return route.continue({ url: url.toString() });
+  });
+  await page.getByRole('button', { name: 'Open full Reported output' }).first().click();
+  await expect(selection.getByRole('heading', { name: 'Reported output' })).toBeVisible();
+  await expect(selection.getByText('The scoped read has changed.')).toBeVisible();
+  await expect(selection.getByRole('button', { name: 'Refresh current content' })).toBeVisible();
+});

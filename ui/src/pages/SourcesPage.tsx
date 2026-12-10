@@ -1,5 +1,4 @@
 import { useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
 import { Link, useLocation, useSearchParams } from 'react-router-dom';
 import {
   Alert,
@@ -20,10 +19,11 @@ import {
 } from '@patternfly/react-core';
 import { Table, Tbody, Td, Th, Thead, Tr } from '@patternfly/react-table';
 
-type Links = Record<string, string>;
+import { SourceContent, type ContentSelection } from './SourceContent';
+import { useSourceRead as useRead, type Links, type Page, type ReadError } from '../lib/sourceRead';
+
 type Phase = 'request' | 'response';
 type HarnessClaim = { name: string; version?: string; literal: string; source: { name: string } };
-type Page = { next_cursor: string | null };
 type Metadata = {
   id: string;
   reported_id?: string;
@@ -51,34 +51,6 @@ type Metadata = {
   };
   links?: Links;
 };
-type Part = { kind: string; text?: string; native_type?: string };
-type Content = {
-  status: string;
-  items: { id: string; kind: string; speaker?: { role?: string }; content?: Part[] }[];
-};
-type Envelope<T> = { data?: T; items?: T[]; links: Links; page?: Page };
-type ReadError = { status: number; message: string; links?: Links };
-
-function useRead<T>(url?: string) {
-  return useQuery<Envelope<T>, ReadError>({
-    queryKey: ['source-read', url],
-    enabled: Boolean(url),
-    retry: false,
-    queryFn: async ({ signal }) => {
-      const reply = await fetch(url!, { signal });
-      const payload = await reply.json();
-      if (!reply.ok) {
-        throw {
-          status: reply.status,
-          message: payload.error?.message ?? 'This Source view could not be loaded.',
-          links: payload.links,
-        };
-      }
-      return payload;
-    },
-  });
-}
-
 function uiPath(link: string, search = ''): string {
   const path = link.replace(/^\/api\//, '/');
   const leg = /\/(request|response)(?:\/content)?$/.exec(path);
@@ -177,29 +149,11 @@ function Harness({ initial, firstNext }: { initial: NonNullable<Metadata['harnes
   );
 }
 
-function ContentPreview({ url }: { url: string }) {
-  const query = useRead<Content>(url);
-  if (query.isPending) return <Spinner aria-label="Loading content" />;
-  if (query.isError) return <Problem error={query.error} />;
-  const content = query.data.data;
-  if (!content?.items.length) return <p>Readable items unavailable.</p>;
-  return (
-    <Stack hasGutter>
-      {content.items.map(item => (
-        <StackItem key={item.id}>
-          <Title headingLevel="h4" size="md">{item.speaker?.role ? showState(item.speaker.role) : showState(item.kind)}</Title>
-          {item.content?.map((part, index) => (
-            <div key={index} style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
-              {part.text ?? showState(part.native_type ?? part.kind)}
-            </div>
-          ))}
-        </StackItem>
-      ))}
-    </Stack>
-  );
-}
-
-function PhaseView({ url }: { url: string }) {
+function PhaseView({ url, contentSelection, selectContent }: {
+  url: string;
+  contentSelection?: ContentSelection;
+  selectContent: (selection?: ContentSelection) => void;
+}) {
   const query = useRead<Metadata>(url);
   if (query.isPending) return <Spinner aria-label="Loading saved phase" />;
   if (query.isError) return <Problem error={query.error} />;
@@ -246,7 +200,7 @@ function PhaseView({ url }: { url: string }) {
       {links.raw && <StackItem><a href={links.raw} download>Download Raw</a></StackItem>}
       <StackItem>
         <Title headingLevel="h3" size="lg">Content</Title>
-        {links.content ? <ContentPreview url={links.content} /> : <p>Readable content unavailable.</p>}
+        {links.content ? <SourceContent url={links.content} selection={contentSelection} select={selectContent} /> : <p>Readable content unavailable.</p>}
       </StackItem>
     </Stack>
   );
@@ -256,6 +210,7 @@ function Exchange({ url }: { url: string }) {
   const query = useRead<Metadata>(url);
   const { search } = useLocation();
   const [parameters, setParameters] = useSearchParams();
+  const [contentSelection, setContentSelection] = useState<Partial<Record<Phase, ContentSelection>>>({});
   const selection = parameters.get('phase');
   const phases = query.data?.data?.phases;
   const defaultPhase = phases?.response.saved && !phases.request.saved ? 'response' : 'request';
@@ -281,7 +236,8 @@ function Exchange({ url }: { url: string }) {
           <Tab eventKey="response" title={<TabTitleText>Response</TabTitleText>} />
         </Tabs>
         {data.phases?.[phase].saved
-          ? <PhaseView key={links[phase]} url={links[phase]} />
+          ? <PhaseView key={links[phase]} url={links[phase]} contentSelection={contentSelection[phase]}
+            selectContent={item => setContentSelection(previous => ({ ...previous, [phase]: item }))} />
           : <p>{phase === 'response' ? `Response ${showState(data.response_state ?? 'waiting').toLowerCase()}.` : 'Request not observed.'}</p>}
       </StackItem>
     </Stack>
@@ -341,7 +297,7 @@ export function SourcesPage() {
       </Stack>
     );
   } else if (parts[parts.length - 2] === 'exchanges') {
-    view = <Exchange key={url} url={url} />;
+    view = <Exchange key={`${parts[1]}/${last}`} url={url} />;
   } else {
     const section = parts[parts.length - 2];
     const kind = section === 'sessions' ? 'session' : section === 'threads' ? 'thread' : section === 'diagnostics' ? 'diagnostic' : 'source';

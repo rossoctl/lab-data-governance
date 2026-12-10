@@ -356,11 +356,16 @@ def test_unrepresentable_jsonb_part_keeps_neighbor_and_raw(api_server, configure
         _processor(configured_db) as process,
     ):
         assert api.post(_COLLECTION, json=request).status_code == 201
-        content_url = _content_link(api, process)
-        content = api.get(content_url).json()["data"]
-        assert content["items"][0]["content"][1]["text"] == "literal \x00 byte"
-
+        _content_link(api, process)
         leg = _native(api, "request-1")["data"]["legs"]["request"]
+        diagnostic = api.get(leg["links"]["diagnostic"]).json()
+        overview = api.get(diagnostic["links"]["content"]).json()
+        item, = overview["data"]["items"]
+        detail = api.get(item["links"]["self"]).json()["data"]
+        assert detail["id"] == item["id"]
+        stored_value = api.get(detail["values"][1]["links"]["full_value"]).json()["data"]["value"]
+        assert stored_value == "literal \x00 byte"
+
         assert leg["evidence"]["native_json_omissions"] == 1
         payload = api.get(leg["links"]["payload"]).json()["content"]
         assert [part["text"] for part in payload["items"][0]["content"]] == ["retained"]

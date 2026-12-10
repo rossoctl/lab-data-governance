@@ -256,7 +256,10 @@ def test_response_interpretation_cap_counts_initial_and_all_accepted_chunks(api_
             if size <= 262_144:
                 assert view["status"] == "complete"
                 message, = view["items"]
-                assert message["content"][0]["text"].encode() == whole[len(prefix):-len(suffix)]
+                preview, = message["values"]
+                assert preview["display_shortened"]
+                full = api.get(preview["links"]["full_value"]).json()["data"]
+                assert full["value"].encode() == whole[len(prefix):-len(suffix)]
             else:
                 assert view["status"] == "limited"
                 assert view["source"]["examined_bytes"] == 0

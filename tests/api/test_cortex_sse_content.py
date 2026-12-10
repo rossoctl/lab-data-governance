@@ -26,7 +26,7 @@ def _typed(value):
     if isinstance(value, dict):
         return {
             key: _typed(item) for key, item in value.items()
-            if key not in {"source", "sources"} and (key != "id" or "order" not in value)
+            if key not in {"source", "sources", "links", "values"} and (key != "id" or "order" not in value)
         }
     return value
 
@@ -219,9 +219,16 @@ def test_sse_trace_and_event_limits_preserve_full_values_and_count_omissions(api
         assert part["source"]["trace_limited"] is True
         assert part["source"]["contributors_omitted"] >= 2
         assert [source["event_index"] for source in part["source"]["contributors"]] == [2]
+        value, = view["items"][0]["values"]
+        full = api.get(value["links"]["full_value"]).json()["data"]
+        assert full["value"] == "authoritative"
+        assert full["trace_limited"] is True
+        assert full["contributors_omitted"] == part["source"]["contributors_omitted"]
+        assert [source["event_index"] for source in full["source_locations"]] == [4, 2]
         assert view["coverage"]["inventory"] == "unknown"
         assert view["coverage"]["trace_limited"] is True
         assert view["coverage"]["events_omitted"] == 2
+        assert view["coverage"]["extraction_omitted"] is True
         assert any(d["code"] == "sse_event_limit" and d["source"]["event_index"] == 7
                    for d in view["diagnostics"])
         assert api.get(reply["links"]["raw"]).content == body
@@ -260,7 +267,10 @@ def test_ready_and_cancel_apply_the_same_sse_whole_phase_cap(api_server, configu
                 if size == 262_144:
                     assert view["status"] == ("complete" if operation == "ready" else "partial")
                     assert view["source"]["examined_bytes"] == size
-                    assert view["items"][0]["content"][0]["text"].encode() == whole[len(prefix):-len(suffix)]
+                    value, = view["items"][0]["values"]
+                    assert value["display_shortened"]
+                    full = api.get(value["links"]["full_value"]).json()["data"]
+                    assert full["value"].encode() == whole[len(prefix):-len(suffix)]
                 else:
                     assert view["status"] == "limited"
                     assert view["source"]["examined_bytes"] == 0

@@ -22,7 +22,7 @@ from starlette.routing import Route
 
 from data_governance import db
 
-from . import native_detail, navigation, protocol, store
+from . import content_view, native_detail, navigation, protocol, store
 from .location import Location
 from .protocol import CaptureError
 
@@ -202,8 +202,8 @@ def _metadata_error(scope: dict, links: dict, code: str, status: int, *, token=N
         "context_changed": "The exchange has a different current context.",
         "read_changed": "The scoped read has changed.",
         "invalid_page": "The requested page parameters are invalid.",
-        "view_too_large": "The metadata exceeds the reply limit.",
-        "content_removed": "The requested original capture is unavailable.",
+        "view_too_large": "The view exceeds the reply limit.",
+        "content_removed": "The selected capture content was removed.",
     }
     return _ReadJSON({
         "error": {"code": code, "message": messages[code]},
@@ -403,7 +403,7 @@ def _diagnostic_entry(capture: store.CaptureInput, *, detail: bool, reported: di
     if capture.location:
         links["exchange"] = capture.location.exchange(capture.source_id)
         links["phase"] = capture.location.leg(capture.source_id, capture.phase)
-        if capture.interpretation and capture.raw_available:
+        if capture.interpretation:
             links["content"] = links["phase"] + "/content"
     if capture.raw_available:
         links["raw"] = f"{url}/raw?prefix_token={prefix_token}"
@@ -593,31 +593,162 @@ async def _exchange_raw(request: Request) -> Response:
     return await asyncio.to_thread(_exchange_view, request, raw=True)
 
 
-@_capture_endpoint
-async def _content(request: Request) -> Response:
-    source_id, location, phase = _leg_location(request)
+def _content_json(request: Request, payload: dict, *, bounded: bool = True) -> Response:
+    response = _ReadJSON(payload)
+    if bounded and len(response.body) > content_view.READABLE_REPLY_BYTES:
+        return _metadata_error(payload["scope"], payload["links"], "view_too_large", 422,
+                               token=payload["change_token"])
+    etag = f'"{hashlib.sha256(response.body).hexdigest()}"'
+    if request.headers.get("if-none-match") == etag:
+        return Response(status_code=304, headers={"ETag": etag})
+    response.headers["ETag"] = etag
+    return response
+
+
+def _content_page(
+    request: Request, view: content_view.ContentView, envelope: dict, *, overview: bool,
+) -> Response:
+    links, scope, token = envelope["links"], envelope["scope"], envelope["change_token"]
+    # The content token and route identify the ordering and parent.
+    cursor_key = _token(links["self"])
+    try:
+        limit, offset = _paging(request, cursor_key, token)
+    except CaptureError as exc:
+        return _metadata_error(scope, links, exc.code, exc.status, token=token)
+
+    entries = view.entries if overview else [(section, row) for section, row in view.entries if section != "tools"]
+
+    def assemble(size: int) -> dict:
+        records = entries[offset:offset + size]
+        cursor = _cursor(cursor_key, token, offset + size) if offset + size < len(entries) and size else None
+        page_links = links
+        if cursor:
+            search = urlencode({"expected_change_token": token, "limit": limit, "cursor": cursor})
+            page_links = links | {"next": f"{links['self']}?{search}"}
+        if overview:
+            sectioned = {key: [] for key in ("context", "items", "tools")}
+            for section, record in records:
+                sectioned[section].append(record)
+            payload = {"data": view.summary | sectioned}
+        else:
+            payload = {"items": [record for _, record in records]}
+        return envelope | payload | {"links": page_links, "page": _page(limit, len(records), cursor)}
+
+    count = min(limit, max(0, len(entries) - offset))
+    payload = assemble(count)
+    if count > 1 and len(_ReadJSON(payload).body) > content_view.READABLE_REPLY_BYTES:
+        low, high = 1, count - 1
+        while low < high:
+            size = (low + high + 1) // 2
+            if len(_ReadJSON(assemble(size)).body) <= content_view.READABLE_REPLY_BYTES:
+                low = size
+            else:
+                high = size - 1
+        payload = assemble(low)
+    if count and len(_ReadJSON(payload).body) > content_view.READABLE_REPLY_BYTES:
+        row = entries[offset][1]
+        retained = {"item": row["links"]["self"]}
+        if row["values"]:
+            retained |= row["values"][0]["links"]
+        return _metadata_error(scope, links | retained, "view_too_large", 422, token=token)
+    return _content_json(request, payload)
+
+
+def _content_read(request: Request, view_kind: str) -> Response:
+    scope = dict(request.path_params) | {"view": "content"}
+    try:
+        source_id, location, phase = _leg_location(request)
+    except CaptureError:
+        return _metadata_error(scope, {"self": request.url.path}, "not_found", 404)
     assert phase is not None
     scope = _nested_scope(source_id, location, phase, "content")
+    requested_leg = location.leg(source_id, phase)
+    if view_kind in {"value", "download"}:
+        identifier = request.path_params["value_id"]
+        if not re.fullmatch(r"[0-9a-f]{64}", identifier):
+            return _metadata_error(scope, {"restart": f"{requested_leg}/content"}, "not_found", 404)
+        suffix = "/values/" + identifier
+        if view_kind == "download":
+            suffix += "/download"
+    else:
+        suffix = "/content"
+        if view_kind in {"item", "items"}:
+            suffix += "/items"
+        if view_kind == "item":
+            identifier = request.path_params["item_id"]
+            if not re.fullmatch(r"[0-9a-f]{64}", identifier):
+                return _metadata_error(scope, {"restart": f"{requested_leg}/content"}, "not_found", 404)
+            suffix += "/" + identifier
+    links = {"self": request.url.path, "restart": f"{requested_leg}/content"}
     try:
-        capture_id, content, current = await asyncio.to_thread(store.content, source_id, location, phase)
+        capture_id, content, current = store.content(source_id, location, phase)
     except store.ContextChanged as exc:
-        return _metadata_error(scope, {"current": exc.location.leg(source_id, phase) + "/content"},
-                               "context_changed", 409)
-    leg = current.leg(source_id, phase)
-    diagnostic = f"{_source_link(source_id)}/diagnostics/{capture_id.hex}"
-    payload = {
-        "data": content,
-        "scope": _nested_scope(source_id, current, phase, "content"),
-        "links": {
-            "self": f"{leg}/content", "diagnostic": diagnostic,
-            "raw": f"{diagnostic}/raw?prefix_token={capture_id.hex}.{content['source']['body_bytes']}",
-        },
-    }
-    if current != location:
-        return _metadata_error(scope, {"current": payload["links"]["self"]},
-                               "context_changed", 409, token=_read_token(payload))
-    return _read_reply(request, payload)
+        leg = exc.location.leg(source_id, phase)
+        current_target = leg + suffix
+        if request.url.query:
+            current_target += "?" + request.url.query
+        return _metadata_error(scope, links | {"current": current_target}, "context_changed", 409)
+    except CaptureError as exc:
+        code = "content_removed" if exc.code == "content_removed" else "not_found"
+        return _metadata_error(scope, links, code, exc.status)
 
+    leg = current.leg(source_id, phase)
+    token = _read_token(content)
+    if current != location:
+        current_target = leg + suffix
+        if request.url.query:
+            current_target += "?" + request.url.query
+        return _metadata_error(scope, links | {"current": current_target},
+                               "context_changed", 409, token=token)
+
+    endpoint = leg + suffix
+    overview = f"{leg}/content"
+    diagnostic = f"{_source_link(source_id)}/diagnostics/{capture_id.hex}"
+    pinned = f"{endpoint}?{urlencode({'expected_change_token': token})}"
+    selected = pinned if view_kind in {"item", "value", "download"} else endpoint
+    links = {
+        "self": selected, "restart": overview, "current": selected, "diagnostic": diagnostic,
+        "raw": f"{diagnostic}/raw?prefix_token={capture_id.hex}.{content['source']['body_bytes']}",
+        "items": f"{overview}/items?{urlencode({'expected_change_token': token})}",
+    }
+    expected = request.query_params.get("expected_change_token")
+    if expected is not None and expected != token:
+        return _metadata_error(scope, links, "read_changed", 409, token=token)
+
+    view = content_view.ContentView(content, leg, token)
+    envelope = {"scope": scope, "change_token": token, "links": links}
+    if view_kind in {"overview", "items"}:
+        return _content_page(request, view, envelope, overview=view_kind == "overview")
+
+    if view_kind == "item":
+        item = view.items.get(request.path_params["item_id"])
+        if item is None:
+            return _metadata_error(scope, links, "not_found", 404, token=token)
+        value_links = item["values"][0]["links"] if item["values"] else {}
+        return _content_json(request, envelope | {"data": item, "links": links | value_links})
+
+    value = view.values.get(request.path_params["value_id"])
+    if value is None:
+        return _metadata_error(scope, links, "not_found", 404, token=token)
+    if view_kind == "download":
+        body, media_type, extension = value.download()
+        etag = f'"{token}"'
+        if request.headers.get("if-none-match") == etag:
+            return Response(status_code=304, headers={"ETag": etag})
+        return Response(body, media_type=media_type, headers={
+            "Content-Disposition": f'attachment; filename="extracted-{value.id}.{extension}"', "ETag": etag,
+        })
+    return _content_json(request, envelope | {
+        "data": value.full(),
+        "links": links | value.links(leg, token),
+    }, bounded=False)
+
+
+def _content_endpoint(view_kind: str):
+    @_capture_endpoint
+    async def content(request: Request) -> Response:
+        return await asyncio.to_thread(_content_read, request, view_kind)
+    return content
 
 def _native_detail_endpoint(kind: str, load: Callable[[str, str], dict | None]):
     @_capture_endpoint
@@ -653,7 +784,11 @@ def routes() -> list[Route]:
         Route(_THREAD + "/exchanges", _catalogue_endpoint("exchanges"), methods=["GET"]),
         Route(_EXCHANGE, _exchange_metadata, methods=["GET"]),
         Route(_LEG, _exchange_metadata, methods=["GET"]),
-        Route(_LEG + "/content", _content, methods=["GET"]),
+        Route(_LEG + "/content", _content_endpoint("overview"), methods=["GET"]),
+        Route(_LEG + "/content/items", _content_endpoint("items"), methods=["GET"]),
+        Route(_LEG + "/content/items/{item_id}", _content_endpoint("item"), methods=["GET"]),
+        Route(_LEG + "/values/{value_id}", _content_endpoint("value"), methods=["GET"]),
+        Route(_LEG + "/values/{value_id}/download", _content_endpoint("download"), methods=["GET"]),
         Route(_LEG + "/raw", _exchange_raw, methods=["GET"]),
         Route(_SOURCE + "/diagnostics", _diagnostics, methods=["GET"]),
         Route(_SOURCE + "/diagnostics/{diagnostic_id}", _diagnostic, methods=["GET"]),
