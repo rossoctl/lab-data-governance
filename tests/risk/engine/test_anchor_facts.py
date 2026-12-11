@@ -186,6 +186,8 @@ def test_outbound_external_destination_maps_fully() -> None:
         "data_destination_categories": ["external"],
         "data_destination_url": "https://partner.example.com:443/ingest",
         "data_destination_trust_level": "UNTRUSTED_EXTERNAL",
+        "data_destination_trust_level_category": "UNTRUSTED",
+        "data_destination_types": ["unknown"],
     }
     assert payload["event_type"] == "external_sharing"
     assert "accessing_user" not in payload
@@ -376,3 +378,38 @@ def test_gather_non_sidecar_anchor_yields_none(configured_db: str) -> None:
         )
         conn.commit()
     assert gather_evidence("ix-plain").anchor is None
+
+
+def test_gather_names_the_processing_agents_by_their_own_names(configured_db: str) -> None:
+    """A rule's processing_agents names an agent by the name its pod reports
+    (lineage.self.id), never by dg's entity row id; the callee here is a tool
+    host, which is no processing agent."""
+    with psycopg.connect(configured_db) as conn:
+        for eid, kind, key, name in (("ent-a", "agent", "agent:dam/agent-0a1b", "agent-0a1b"),
+                                     ("ent-b", "tool", "tool:api.githubcopilot.com", "api.githubcopilot.com")):
+            conn.execute(
+                "INSERT INTO entities (id, kind, natural_key, display_name, detected_from, original_seq) "
+                "VALUES (%s, %s, %s, %s, 'test', 1)",
+                (eid, kind, key, name),
+            )
+        _insert_interaction(conn, interaction_id="ix-named")
+        conn.commit()
+
+    evidence = gather_evidence("ix-named")
+    assert evidence.processing_agent_names == ("agent-0a1b",)
+    payload = utils.build_opa_input(
+        legs=[utils.LegEvidence(leg_type="request", payload_hash=None)],
+        span_ids=[],
+        classifications={},
+        caller_entity_id=evidence.caller_entity_id,
+        callee_entity_id=evidence.callee_entity_id,
+        processing_agent_names=evidence.processing_agent_names,
+    )
+    assert payload["flows"]["request"]["processing_agents"] == [{"agent_name": "agent-0a1b"}]
+
+
+def test_gather_without_entity_rows_names_no_agent(configured_db: str) -> None:
+    with psycopg.connect(configured_db) as conn:
+        _insert_interaction(conn, interaction_id="ix-unnamed")
+        conn.commit()
+    assert gather_evidence("ix-unnamed").processing_agent_names == ()

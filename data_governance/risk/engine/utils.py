@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import dataclasses
 import fnmatch
+import functools
 import hashlib
 import ipaddress
 import json
@@ -29,6 +30,7 @@ from typing import Any, Final
 from urllib.parse import urlsplit
 
 from data_governance.processors.classification.verdict import Verdict
+from data_governance.risk import destinations
 from data_governance.risk.config import INTERNAL_URL_WHITELIST_PATTERNS
 from data_governance.risk.engine import labels
 from data_governance.risk.rules.catalog import ENFORCEMENT_ORDER, RISK_LEVEL_ORDER
@@ -83,6 +85,8 @@ class AnchorFacts:
     url_scheme: str | None = None  # url.scheme (emitted only when observed)
     url_path: str | None = None  # url.path
     principal_sub: str | None = None  # lineage.principal.sub
+    # lineage.principal.roles: the validated caller's realm roles, sorted
+    principal_roles: tuple[str, ...] | None = None
 
 
 def _facts_dict(anchor: AnchorFacts) -> dict[str, str]:
@@ -379,8 +383,17 @@ def _verdict_to_data_item(verdict: Verdict) -> dict[str, Any]:
 _SERVICE_NAME = re.compile(r"[a-z]([-a-z0-9]{0,61}[a-z0-9])?")
 
 
+@functools.lru_cache(maxsize=8)
+def _operator_catalogue(patterns: tuple[str, ...]) -> destinations.Catalogue:
+    """The operator's catalogue with *patterns* as its whitelist entries."""
+    return destinations.default_catalogue(whitelist=list(patterns))
+
+
 def _category(host: str, internal_patterns: list[str]) -> str:
-    """Categorise a destination host as ``internal`` or ``external``.
+    """Categorise a destination host as ``internal`` or ``external`` by the
+    whitelist alone — the rule before the destination catalogue (#394), kept
+    for :func:`matches_internal_whitelist`'s callers; the flow's destination
+    comes from :meth:`destinations.Catalogue.resolve`.
 
     A host that is a single Service-name label (``records-tool``, ``opa``,
     ``ollama``) is treated as a cluster-DNS short name, internal even with an
@@ -411,16 +424,24 @@ class _Endpoint:
     name: str
     category: str
     url: str | None = None
+    # From the destination catalogue; None for the sidecar's own workload,
+    # which no host names (its trust level is UNKNOWN, as before).
+    resolved: destinations.Resolved | None = None
+
+
+def _endpoint(name: str, host: str, catalogue: destinations.Catalogue, url: str | None) -> _Endpoint:
+    resolved = catalogue.resolve(host)
+    return _Endpoint(name, resolved.category, url, resolved)
 
 
 def _endpoints(
-    anchor: AnchorFacts, internal_patterns: list[str]
+    anchor: AnchorFacts, catalogue: destinations.Catalogue
 ) -> tuple[_Endpoint | None, _Endpoint | None]:
     """The exchange's ``(caller, callee)``, from the anchor facts. An end the
     facts do not name is ``None`` and is omitted downstream (honest absence).
 
     Outbound, the caller is the sidecar's own workload and the callee is the
-    peer host it called, categorised by :func:`_category`. Inbound, the
+    peer host it called, resolved through the destination catalogue. Inbound, the
     callee is the sidecar's own workload and the caller is not named: inbound
     ``peer.host`` is the address the workload was REACHED on, not where the
     call came from.
@@ -439,7 +460,7 @@ def _endpoints(
     if anchor.direction == "outbound":
         caller = _Endpoint(anchor.self_id, "internal") if anchor.self_id else None
         callee = (
-            _Endpoint(anchor.peer_host, _category(anchor.peer_host, internal_patterns), url)
+            _endpoint(anchor.peer_host, anchor.peer_host, catalogue, url)
             if anchor.peer_host
             else None
         )
@@ -448,12 +469,9 @@ def _endpoints(
     name = anchor.self_id or anchor.peer_host
     if name is None:
         return None, None
-    category = (
-        "internal"
-        if anchor.direction == "inbound"
-        else _category(anchor.peer_host or name, internal_patterns)
-    )
-    return None, _Endpoint(name, category, url)
+    if anchor.direction == "inbound":
+        return None, _Endpoint(name, "internal", url)
+    return None, _endpoint(name, anchor.peer_host or name, catalogue, url)
 
 
 def _data_source(endpoint: _Endpoint) -> dict[str, Any]:
@@ -467,19 +485,23 @@ def _data_source(endpoint: _Endpoint) -> dict[str, Any]:
 
 
 def _data_destination(endpoint: _Endpoint) -> dict[str, Any]:
-    """A flow's ``data_destinations`` entry. The trust level is derived from
-    the category via :func:`_trust_level_for_category` (``external`` ->
-    ``UNTRUSTED_EXTERNAL``, anything else — including ``internal``, which the
-    MVP whitelist never distinguishes further — -> ``UNKNOWN``, which the
-    policy's ``trust_level_category`` mapping groups with the untrusted
-    levels rather than guessing a ``TRUSTED_*`` value)."""
-    destination: dict[str, Any] = {
-        "data_destination_name": endpoint.name,
-        "data_destination_categories": [endpoint.category],
-    }
+    """A flow's ``data_destinations`` entry: its types, category and trust
+    level from the destination catalogue (docs/policy-text-rules.md), never
+    a category derived from a type. The sidecar's own workload, which no
+    host names, keeps the old derivation (:func:`_trust_level_for_category`:
+    ``internal`` -> ``UNKNOWN``) and names no type."""
+    destination: dict[str, Any] = {"data_destination_name": endpoint.name}
     if endpoint.url is not None:
         destination["data_destination_url"] = endpoint.url
-    destination["data_destination_trust_level"] = _trust_level_for_category(endpoint.category)
+    if endpoint.resolved is not None:
+        destination.update(endpoint.resolved.destination_fields())
+        return destination
+    level = _trust_level_for_category(endpoint.category)
+    destination.update({
+        "data_destination_categories": [endpoint.category],
+        "data_destination_trust_level": level,
+        "data_destination_trust_level_category": destinations.trust_level_category(level),
+    })
     return destination
 
 
@@ -488,7 +510,7 @@ def _event_type(source: _Endpoint | None, destination: _Endpoint | None) -> str 
     ``None`` (omitted) when the destination is not known."""
     if destination is None:
         return None
-    if destination.category == "external":
+    if destination.category in ("external", "public"):
         return "external_sharing"
     if source is not None and source.category == "external":
         return "data_import"
@@ -505,6 +527,8 @@ def build_opa_input(
     anchor: AnchorFacts | None = None,
     internal_patterns: list[str] | None = None,
     inherited: labels.Inherited | None = None,
+    catalogue: destinations.Catalogue | None = None,
+    processing_agent_names: tuple[str, ...] | None = None,
 ) -> dict[str, Any]:
     """Build the OPA runtime evaluation input for one interaction, conforming
     to ``opa_input.schema.json`` (which shares ``policy.schema.json``'s
@@ -525,23 +549,32 @@ def build_opa_input(
     *anchor* carries the interaction's request-span wire facts (issue #163);
     :func:`_endpoints` reads the exchange's caller and callee from it.
     ``event_type`` comes from :func:`_event_type`, and ``accessing_user`` is
-    the validated inbound principal (``user_roles`` is ``[]`` because the
-    schema requires the key and no roles fact exists — an empty list reads as
-    "no roles known", which is the honest value). ``accessing_user`` and
+    the validated inbound principal, with its realm roles
+    (``lineage.principal.roles``; ``[]`` when the span names none, which
+    reads as "no roles known"). ``accessing_user`` and
     ``processing_agents`` describe the interaction, so every flow carries
     them.
 
-    Category comes from #178's wildcard hostname whitelist
-    (:func:`matches_internal_whitelist` over *internal_patterns*, defaulting
-    to the configured ``RISK_INTERNAL_URL_WHITELIST_PATTERNS``); Rego never
-    sees a URL, only the computed category. **MVP-only**, per #178: a single
-    wildcard-hostname whitelist collapses every endpoint to one of two
-    categories, and this will be treated more holistically (richer
-    categories, trust levels, per-destination config) in a future version.
+    ``processing_agents`` names each agent by its name, the ``lineage.self.id``
+    its pod reports, which is what a rule's ``processing_agents`` and
+    ``unless.processing_agents`` name (docs/policy-text-rules.md):
+    *processing_agent_names*, the agents among the caller and the callee,
+    when the caller gives them (:mod:`.evidence` does), else the two entity
+    ids as given.
 
-    Every field this module has no source data for (``data_lineage``,
-    ``scope``, the five intent strings — and each of the above when its
-    facts are absent) is omitted entirely — the schema requires nothing, and
+    A destination's types, category and trust level come from the
+    destination catalogue (:mod:`data_governance.risk.destinations`,
+    docs/policy-text-rules.md): *catalogue* when given, else the operator's
+    entries with *internal_patterns* (default
+    ``RISK_INTERNAL_URL_WHITELIST_PATTERNS``) as internal entries. Rego never
+    sees a URL's meaning, only the resolved fields. No flow states
+    ``data_lineage``: dg knows of no transformation of a payload it saw on the
+    wire, and the compiled policy reads a flow that states none as ``RAW``.
+
+    Every other field this module has no source data for (``data_lineage``,
+    ``scope``, the five intent strings — and each of the
+    above when its facts are absent) is omitted entirely — the schema
+    requires nothing, and
     an omitted field reads honestly as "unknown" where a defaulted-null or
     empty value would read as a confident (but wrong) declaration to a policy
     author. ``span_ids`` has no corresponding field in the schema; it
@@ -558,24 +591,30 @@ def build_opa_input(
     (:func:`labels.crossed_summary`) says how surely: the levels, whether ambiguous.
     A rule on the labels fires on a crossed label as on any other.
     """
-    if internal_patterns is None:
-        internal_patterns = INTERNAL_URL_WHITELIST_PATTERNS
+    if catalogue is None:
+        if internal_patterns is None:
+            internal_patterns = INTERNAL_URL_WHITELIST_PATTERNS
+        catalogue = _operator_catalogue(tuple(internal_patterns))
     caller, callee = (
-        _endpoints(anchor, internal_patterns) if anchor is not None else (None, None)
+        _endpoints(anchor, catalogue) if anchor is not None else (None, None)
     )
 
     interaction: dict[str, Any] = {}
     processing_agents = [
-        {"agent_name": entity_id}
-        for entity_id in (caller_entity_id, callee_entity_id)
-        if entity_id is not None
+        {"agent_name": name}
+        for name in (
+            processing_agent_names
+            if processing_agent_names is not None
+            else (caller_entity_id, callee_entity_id)
+        )
+        if name is not None
     ]
     if processing_agents:
         interaction["processing_agents"] = processing_agents
     if anchor is not None and anchor.principal_sub is not None:
         interaction["accessing_user"] = {
             "username": anchor.principal_sub,
-            "user_roles": [],
+            "user_roles": list(anchor.principal_roles or ()),
         }
 
     present = {*legs_evidenced(legs), *classifications}
@@ -640,6 +679,8 @@ def fingerprint(
     *,
     caller_entity_id: str | None = None,
     callee_entity_id: str | None = None,
+    catalogue: destinations.Catalogue | None = None,
+    processing_agent_names: tuple[str, ...] | None = None,
 ) -> str:
     """A SHA-256 digest of the canonical evidence that feeds one
     interaction risk computation: payload identity, classification metadata,
@@ -670,6 +711,8 @@ def fingerprint(
         callee_entity_id=callee_entity_id,
         anchor=anchor,
         inherited=inherited,
+        catalogue=catalogue,
+        processing_agent_names=processing_agent_names,
     )
     if caller_entity_id is not None or callee_entity_id is not None:
         normalized["processing_agents"] = {

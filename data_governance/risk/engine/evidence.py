@@ -49,6 +49,10 @@ class Evidence:
     # The label-lineage edges into each leg (RISK_INHERITED_LABELS=on); None
     # when off, so nothing downstream changes shape.
     inherited: labels.Inherited | None = None
+    # The names of the agents among the caller and the callee, caller first:
+    # each agent entity's own name (its pod's lineage.self.id), which a rule's
+    # processing_agents names. None: not read, and the entity ids stand in.
+    processing_agent_names: tuple[str, ...] | None = None
 
 
 _INTERACTION_SQL = (
@@ -69,6 +73,12 @@ _ANCHOR_SQL = (
     "JOIN spans s ON s.trace_id = isp.trace_id AND s.span_id = isp.span_id "
     "WHERE isp.interaction_id = %s AND isp.role = 'anchor' "
     "ORDER BY s.seq ASC LIMIT 1"
+)
+
+# The caller's and the callee's kind and name (display_name is the entity's
+# own identifier: a pod's lineage.self.id).
+_ENTITY_NAMES_SQL = (
+    "SELECT id, kind, display_name FROM entities WHERE id = ANY(%s)"
 )
 
 _LEGS_SQL = (
@@ -120,6 +130,18 @@ def _str_or_none(value: object) -> str | None:
     return None
 
 
+def _roles_or_none(value: object) -> tuple[str, ...] | None:
+    """``lineage.principal.roles`` — the validated caller's realm roles, an
+    array attribute or a comma-separated string — as a sorted tuple of
+    distinct non-empty names, else ``None``."""
+    if isinstance(value, str):
+        value = value.split(",")
+    if not isinstance(value, list):
+        return None
+    roles = sorted({r.strip() for r in value if isinstance(r, str) and r.strip()})
+    return tuple(roles) or None
+
+
 def _fetch_anchor(tx: db.Transaction, interaction_id: str) -> utils.AnchorFacts | None:
     """The wire facts of the interaction's anchor (request) span, or ``None``
     when the interaction has no anchor span or the anchor carries none of the
@@ -136,6 +158,7 @@ def _fetch_anchor(tx: db.Transaction, interaction_id: str) -> utils.AnchorFacts 
         url_scheme=_str_or_none(attributes.get("url.scheme")),
         url_path=_str_or_none(attributes.get("url.path")),
         principal_sub=_str_or_none(attributes.get("lineage.principal.sub")),
+        principal_roles=_roles_or_none(attributes.get("lineage.principal.roles")),
     )
     if facts == utils.AnchorFacts():
         return None
@@ -193,6 +216,24 @@ def _gather_classifications(
     return classifications
 
 
+def _fetch_agent_names(
+    tx: db.Transaction, caller_entity_id: str | None, callee_entity_id: str | None
+) -> tuple[str, ...]:
+    """The names of the agents among the interaction's caller and callee,
+    caller first: an entity of kind ``agent``, named by its own identifier.
+    A tool host, a user or an LLM endpoint is no processing agent."""
+    ids = [i for i in (caller_entity_id, callee_entity_id) if i is not None]
+    if not ids:
+        return ()
+    found = {row[0]: (row[1], row[2]) for row in tx.fetch_all(_ENTITY_NAMES_SQL, (ids,))}
+    names = []
+    for entity_id in ids:
+        kind, name = found.get(entity_id, (None, None))
+        if kind == "agent" and name and name not in names:
+            names.append(name)
+    return tuple(names)
+
+
 def gather_evidence(interaction_id: str) -> Evidence:
     """Read everything the engine needs for *interaction_id*.
 
@@ -222,4 +263,5 @@ def gather_evidence(interaction_id: str) -> Evidence:
                 _fetch_inherited(tx, interaction_id, legs, mode, config.cross_conversation())
                 if mode != "off" else None
             ),
+            processing_agent_names=_fetch_agent_names(tx, row[2], row[3]),
         )
