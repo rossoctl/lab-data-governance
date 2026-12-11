@@ -293,8 +293,8 @@ the risk engine reads them within `RISK_DESTINATIONS_TTL_SECONDS` (5) of a write
   `"enforcement_type": "mask"` (likewise `redact`, `require_approval`, `escalate`), combined with the other rules on the
   enforcement order (`catalog.ENFORCEMENT_ORDER`, block first). dg does not turn it into a block.
 - **The verdict service answers a written rule's outcome as a block** (issue #418): when a rule written from text
-  fired and the record's outcome is anything but `allow`, `verdict` is `block` and `outcome` keeps the policy's
-  outcome (`mask`, ...); `rules` are the rules that fired, and the sentences of the written ones are quoted, so the
+  fired, `verdict` is `block` and `outcome` keeps the record's outcome (`mask`, ...; under a catalogue's `first_fires`
+  an earlier shipped rule can decide the record, even as `allow`, and the verdict is still `block`); `rules` are the rules that fired, and the sentences of the written ones are quoted, so the
   caller can name them. dg cannot carry out a mask or an approval at the gate yet, so a gate with its default
   `deny_on: [block]` must refuse it, never let it through. A shipped catalogue rule's outcome is answered as it
   stands (`verdict: mask`, no `outcome`), as rossoctl deployments have always had it.

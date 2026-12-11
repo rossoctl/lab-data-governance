@@ -52,8 +52,8 @@ block), so that answer comes before label lineage. No other answer is given earl
 payload's own findings (a finding's entity type when its category is empty). When rules
 written from a policy's text fired (issue #394), ``sentences`` quotes them: the
 sentences of those rules as stored now, each once, so the caller's refusal can name
-the policy's words; left out when none did. A written rule's outcome other than
-``allow`` (``mask``, ``redact``, ``require_approval``, ``escalate``) is answered as
+the policy's words; left out when none did. When any written rule fired, its outcome
+(``mask``, ``redact``, ``require_approval``, ``escalate``) is answered as
 ``verdict: block``, the outcome itself in ``outcome`` (issue #418), so a gate with the
 default ``deny_on: [block]`` refuses it; a shipped catalogue rule's outcome is answered
 as it is, with no ``outcome``. A
@@ -304,13 +304,15 @@ def _verdict(enforcement_type: str | None, triggered_rule_ids) -> str | None:
     """The verdict the gate acts on for a record (issue #418). A rule written from a
     policy's text may ask for ``mask``, ``redact``, ``require_approval`` or ``escalate``,
     which dg cannot carry out at the gate: a gate whose ``deny_on`` is its default
-    ``[block]`` would let such a request through untouched. So when any written rule
-    fired and the record's outcome is anything but ``allow``, the verdict is ``block``
-    and the record keeps the outcome in ``outcome``. Shipped catalogue rules answer their
-    own outcome, as before. No outcome (``None``) stays ``None``: the gate reads it as
-    unknown."""
-    if enforcement_type in (None, "allow"):
-        return enforcement_type
+    ``[block]`` would let such a request through untouched. A written rule only ever asks
+    for one of those or ``block`` (sentry's ``ENFORCEMENT_TYPES``), so when any written
+    rule fired the verdict is ``block``, whatever the record's combined outcome (under a
+    catalogue's ``first_fires`` an earlier shipped rule, even an ``allow``, can decide the
+    record), and the record keeps the outcome in ``outcome``. Shipped catalogue rules
+    answer their own outcome, as before. No outcome (``None``) stays ``None``: the gate
+    reads it as unknown."""
+    if enforcement_type is None:
+        return None
     if any(written.is_written(str(rule)) for rule in triggered_rule_ids or ()):
         return "block"
     return enforcement_type
@@ -599,7 +601,7 @@ class VerdictService:
 
 def _answer(status: int, body: dict[str, Any], fields: dict[str, Any]) -> Response:
     log.info("verdict %s", json.dumps({**fields, "status": status, **{
-        k: body.get(k) for k in ("state", "verdict", "tier", "reason", "waited_ms", "error") if k in body
+        k: body.get(k) for k in ("state", "verdict", "outcome", "tier", "reason", "waited_ms", "error") if k in body
     }}, separators=(",", ":")))
     return JSONResponse(body, status_code=status)
 

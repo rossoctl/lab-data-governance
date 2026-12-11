@@ -345,8 +345,12 @@ def test_a_shipped_rules_mask_is_answered_as_before(serve, configured_db) -> Non
     ("require_approval", "{DG-001,agent/bot/R2}", "block", "require_approval"),
     ("block", "{org/R1,DG-001}", "block", None),            # already a block: no separate outcome
     ("redact", "{DG-001,DG-002}", "redact", None),          # only shipped rules: as before
-    ("allow", "{org/R1}", "allow", None),                   # allow stays allow
-], ids=["written+shipped", "agent-scope", "already-block", "shipped-only", "allow"])
+    ("allow", "{DG-001}", "allow", None),                   # a shipped allow stays allow
+    # under first_fires an earlier shipped rule can decide the record although a written rule fired
+    ("allow", "{DG-001,agent/bot/R2}", "block", "allow"),
+    ("warn", "{org/R1,DG-003}", "block", "warn"),
+], ids=["written+shipped", "agent-scope", "already-block", "shipped-only", "shipped-allow",
+        "written-under-an-allow", "written-under-a-warn"])
 def test_a_mix_of_rules_blocks_when_any_written_rule_fired(serve, configured_db, enforcement, rules, verdict,
                                                             outcome) -> None:
     _seed(configured_db)

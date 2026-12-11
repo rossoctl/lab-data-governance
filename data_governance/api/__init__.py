@@ -751,7 +751,7 @@ async def _lifespan(app: Starlette) -> AsyncIterator[None]:
     finally:
         stop_watch.set()
         if watch is not None:
-            watch.join(timeout=5)
+            await asyncio.to_thread(watch.join, 5)
         hub.stop()
 
 

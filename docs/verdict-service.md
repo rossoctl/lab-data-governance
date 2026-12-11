@@ -18,7 +18,7 @@ GitHub clones only, and `run-all.sh` runs the whole experiment and checks each s
 |---|---|---|
 | `state` | always | `decided`, `unjudged` or `pending` (below) |
 | `exchange_id`, `waited_ms` | always | the exchange asked about; the time this request waited |
-| `verdict`, `version` | decided, unjudged | the record's enforcement type as the policy wrote it (a gate denies only those in its `deny_on`, by default `block`), and its version; `block` when a rule written from a policy's text fired and the outcome is anything but `allow` (below) |
+| `verdict`, `version` | decided, unjudged | the record's enforcement type as the policy wrote it (a gate denies only those in its `deny_on`, by default `block`), and its version; `block` when a rule written from a policy's text fired (below) |
 | `outcome` | decided, unjudged, when `verdict` was raised to `block` | the record's own enforcement type, the policy's outcome (`mask`, `redact`, `require_approval`, `escalate`), so the gate's refusal can name it (issue #418) |
 | `reason` | unjudged | `body_not_captured` or `body_truncated` |
 | `tier` | decided, unjudged, when the record has a tier row | the tier of evidence that decided the record: `0` classification, `1` the labels known inside the conversation, `2` the crossed labels (below); on a non-block, the highest tier asked; left out for a record with no tier row (below) |

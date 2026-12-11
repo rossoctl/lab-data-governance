@@ -235,8 +235,9 @@ def watch_published_policy(
                     log.warning("written rules: OPA had no policy %s; published the stored rules again",
                                 config.OPA_POLICY_ID)
             except Exception as exc:  # noqa: BLE001 — logged, checked again next period
-                log.warning("written rules: checking OPA's policy failed (%s); checking again in %gs",
-                            type(exc).__name__, period)
+                # sentry's and dg's messages name a status or an error type, never an answer's body.
+                log.warning("written rules: checking OPA's policy failed (%s: %s); checking again in %gs",
+                            type(exc).__name__, exc, period)
 
     thread = threading.Thread(target=run, name="written-rules-watch", daemon=True)
     thread.start()
