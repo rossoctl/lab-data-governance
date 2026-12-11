@@ -72,6 +72,7 @@ __all__ = [
     "RULES_SOURCE",
     "WRITTEN_POLICIES",
     "OPA_POLICY_ID",
+    "WRITTEN_POLICY_CHECK_SECONDS",
     "inherited_labels_mode",
     "cross_conversation",
 ]
@@ -208,6 +209,10 @@ RULES_SOURCE = _str_env("RISK_RULES_SOURCE", "")
 # (the default) changes nothing.
 WRITTEN_POLICIES = _str_env("RISK_WRITTEN_POLICIES", "off") == "on"
 OPA_POLICY_ID = _str_env("RISK_OPA_POLICY_ID", "data_governance")
+# With WRITTEN_POLICIES on, how often (seconds) the API checks that OPA still has the
+# policy it published, and publishes the stored rules again when OPA answers 404
+# (an OPA restarted on its own keeps no REST-pushed policy; issue #421). 0 or less: off.
+WRITTEN_POLICY_CHECK_SECONDS = _int_env("RISK_WRITTEN_POLICY_CHECK_SECONDS", 30)
 
 # --- api.risk_rules.* (issue #113) ------------------------------------------
 

@@ -243,6 +243,9 @@ grouped by concern (defaults in parentheses):
   after a short wait (0.1 s, doubled, at most 1 s, or OPA's `Retry-After`). The
   whole call is bounded by every attempt's timeout plus those waits (17 s for the
   defaults: `create_opa_client`'s `deadline_seconds`), never less than sentry's 4 s.
+- `RISK_WRITTEN_POLICY_CHECK_SECONDS` (`30`) — with `RISK_WRITTEN_POLICIES=on`, how
+  often the API checks that OPA still has the published policy and, when OPA answers
+  404 (OPA restarted on its own), publishes the stored rules again; `0` turns it off
 
 **Engine wiring** (`processors/leg_ready/__main__.py`)
 - `RISK_ENGINE_OBSERVER` (`on`; set `off`/`0`/`false` to disable)

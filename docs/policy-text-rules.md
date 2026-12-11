@@ -417,3 +417,7 @@ The gates need no change: the verdict service answers a written rule's softer ou
 with the default `deny_on: [block]` refuses it. `--written-policy` is optional; it also refuses shipped rules' `mask`
 and `redact`.
 
+OPA keeps a policy pushed through its REST API in memory only. With the switch on, the API checks every
+`RISK_WRITTEN_POLICY_CHECK_SECONDS` (30; `0` turns the check off) that OPA still has the policy
+(`GET /v1/policies/<RISK_OPA_POLICY_ID>`); when OPA answers 404, after a restart of OPA alone, the API publishes the
+stored rules again (issue #421). An OPA it cannot reach is logged and checked again at the next period.

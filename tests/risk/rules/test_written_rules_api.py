@@ -125,6 +125,67 @@ def test_the_stored_rules_are_published_again_at_start(client, opa_client, opa_b
     assert _decide(opa_client, _flow()).triggered_rules == ["org/R1"]
 
 
+def test_a_policy_opa_lost_is_published_again(client, opa_client):
+    # Issue #421: OPA restarted on its own keeps no REST-pushed policy: the policy answers 404 and
+    # the decision path no result. The check publishes the stored rules again, recomposed.
+    assert client.put(ORG, json=_write(_rule())).status_code == 200
+    opa_client.delete("/v1/policies/data_governance")  # OPA restarted with no policy
+    assert opa_client.get("/v1/policies/data_governance").status_code == 404
+    assert "result" not in opa_client.post(OPA_DECISION_PATH, json={"input": {}}).json()
+    assert written.republish_if_missing() is True
+    assert _decide(opa_client, _flow()).triggered_rules == ["org/R1"]
+
+
+def test_a_policy_opa_has_is_left_alone(client, opa_client, monkeypatch):
+    assert client.put(ORG, json=_write(_rule())).status_code == 200
+    calls: list[str] = []
+    monkeypatch.setattr(written, "publish_stored", lambda **kw: calls.append("published"))
+    assert written.republish_if_missing() is False and calls == []
+
+
+def test_the_watch_publishes_once_opa_lost_its_policy_and_stops_cleanly(client, opa_client):
+    import threading
+
+    assert client.put(ORG, json=_write(_rule())).status_code == 200
+    stop = threading.Event()
+    watch = written.watch_published_policy(stop, period=0.05)
+    try:
+        opa_client.delete("/v1/policies/data_governance")
+        for _ in range(100):
+            if opa_client.get("/v1/policies/data_governance").status_code == 200:
+                break
+            time.sleep(0.05)
+        assert _decide(opa_client, _flow()).triggered_rules == ["org/R1"]
+    finally:
+        stop.set()
+        watch.join(timeout=5)
+    assert not watch.is_alive()
+
+
+def test_an_unreachable_opa_is_logged_and_checked_again(configured_db, monkeypatch, caplog):
+    import logging
+    import threading
+
+    monkeypatch.setattr(risk_config, "OPA_BASE_URL", "http://127.0.0.1:9")
+    stop = threading.Event()
+    with caplog.at_level(logging.WARNING, logger=written.log.name):
+        watch = written.watch_published_policy(stop, period=0.05)
+        for _ in range(100):
+            if caplog.text.count("checking OPA's policy failed") >= 2:
+                break
+            time.sleep(0.05)
+        stop.set()
+        watch.join(timeout=5)
+    assert caplog.text.count("checking OPA's policy failed") >= 2, "checked again after a failure"
+    assert not watch.is_alive()
+
+
+def test_a_period_of_zero_starts_no_watch():
+    import threading
+
+    assert written.watch_published_policy(threading.Event(), period=0) is None
+
+
 def test_the_sentences_of_fired_rules(client):
     assert client.put(ORG, json=_write(_rule(), _rule("R2", text="SSNs stay inside."))).status_code == 200
     assert written.sentences(["org/R2", "DG-001", "org/R1", "org/R2"]) == [

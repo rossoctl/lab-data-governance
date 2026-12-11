@@ -20,10 +20,12 @@ in dg:
 - :func:`sentences` for the verdict service, which runs in another process than the
   API that writes, so it reads what is stored rather than holding a policy;
 - :func:`publish_stored_in_background`: at start, the stored rules are published again,
-  under the writers' lock, so OPA serves them after a restart of the API. OPA keeps a
-  policy pushed through its REST API in memory only: after a restart of OPA alone, the
-  next write or the API's next start publishes again, and until then the risk engine's
-  decisions are deferred (an error, never an allow).
+  under the writers' lock, so OPA serves them after a restart of the API;
+- :func:`watch_published_policy`: OPA keeps a policy pushed through its REST API in
+  memory only, so the API checks every ``RISK_WRITTEN_POLICY_CHECK_SECONDS`` (30) that
+  OPA still has it, and publishes the stored rules again when OPA answers 404, after a
+  restart of OPA alone (issue #421). Until then the risk engine's decisions are deferred
+  (an error, never an allow).
 """
 
 from __future__ import annotations
@@ -78,6 +80,8 @@ __all__ = [
     "is_written",
     "publish_stored",
     "publish_stored_in_background",
+    "republish_if_missing",
+    "watch_published_policy",
 ]
 
 log = logging.getLogger(__name__)
@@ -192,5 +196,48 @@ def publish_stored_in_background(*, attempts: int = 30, delay: float = 2.0) -> t
         log.error("written rules: the stored policy was not published; OPA serves what it had")
 
     thread = threading.Thread(target=run, name="written-rules-publish", daemon=True)
+    thread.start()
+    return thread
+
+
+def republish_if_missing(*, base_url: str | None = None) -> bool:
+    """Ask OPA for the published policy (``GET /v1/policies/<RISK_OPA_POLICY_ID>``) and, when
+    OPA answers 404, publish the stored rules again (:func:`publish_stored`, recomposed from
+    the store under sentry's writers' lock; never a cached copy, and never this function's own
+    lock, which sentry's would wait on). Whether it published. Raises what the check or the
+    publish raised: the caller logs it and asks again."""
+    url = f"{base_url or config.OPA_BASE_URL}/v1/policies/{config.OPA_POLICY_ID}"
+    response = httpx.get(url, timeout=config.OPA_TIMEOUT_SECONDS)
+    if response.status_code == 200:
+        return False
+    if response.status_code != 404:
+        raise PublishFailed(f"OPA answered {response.status_code} for the published policy")
+    publish_stored(base_url=base_url)
+    return True
+
+
+def watch_published_policy(
+    stop: threading.Event, *, period: float | None = None, base_url: str | None = None
+) -> threading.Thread | None:
+    """Check every *period* seconds (``RISK_WRITTEN_POLICY_CHECK_SECONDS``) that OPA has the
+    published policy, and publish the stored rules again when it has none
+    (:func:`republish_if_missing`), until *stop* is set. A failed check or publish (OPA or
+    Postgres unreachable) is logged and tried again at the next period; it never ends the
+    loop. ``None`` (no thread) when the period is 0 or less."""
+    period = config.WRITTEN_POLICY_CHECK_SECONDS if period is None else period
+    if period <= 0:
+        return None
+
+    def run() -> None:
+        while not stop.wait(period):
+            try:
+                if republish_if_missing(base_url=base_url):
+                    log.warning("written rules: OPA had no policy %s; published the stored rules again",
+                                config.OPA_POLICY_ID)
+            except Exception as exc:  # noqa: BLE001 — logged, checked again next period
+                log.warning("written rules: checking OPA's policy failed (%s); checking again in %gs",
+                            type(exc).__name__, period)
+
+    thread = threading.Thread(target=run, name="written-rules-watch", daemon=True)
     thread.start()
     return thread
