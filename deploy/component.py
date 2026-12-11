@@ -193,8 +193,10 @@ def policy(root: Path, installation: str, namespace: str) -> tuple[dict, str]:
 
 
 def check_policy(kube: Kubernetes, args, expected: str) -> None:
-    # Use the legitimate OPA caller. Do not broaden OPA's writable REST ingress
-    # for an installer probe; exec makes the request from the leg-ready pod.
+    # Use a legitimate OPA caller. OPA's writable REST ingress admits the leg-ready
+    # consumer, and dg's API only when it runs written policies (it publishes them,
+    # component_resources.opa_peers); never broaden it for an installer probe: exec
+    # makes the request from the leg-ready pod, which is admitted either way.
     code = (
         "import hashlib,json,sys,urllib.request; "
         "modules=json.load(urllib.request.urlopen('http://opa:8181/v1/policies',timeout=10))['result']; "

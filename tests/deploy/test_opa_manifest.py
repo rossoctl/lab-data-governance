@@ -124,3 +124,22 @@ def test_only_the_leg_ready_consumer_reaches_opa(deployment: dict) -> None:
     }
     (port,) = rule["ports"]
     assert port["port"] == 8181
+
+
+def test_the_written_policies_ingress_admits_the_api_alone() -> None:
+    """With written policies on, dg's API publishes OPA's policy (issue #394, #421), so it must reach
+    OPA too: written-policies/opa-ingress-api.yaml admits exactly the API pod on 8181, beside the base
+    policy above (NetworkPolicies are additive). It sits in a subdirectory so a plain apply of
+    deploy/k8s/ never includes it; the base policy stays leg-ready only."""
+    (policy,) = [doc for doc in yaml.safe_load_all(
+        (MANIFEST.parent / "written-policies" / "opa-ingress-api.yaml").read_text()) if doc]
+    assert policy["kind"] == "NetworkPolicy"
+    assert policy["metadata"]["name"] != "data-governance-opa-ingress"
+    assert policy["spec"]["podSelector"]["matchLabels"] == {"app.kubernetes.io/name": "opa"}
+    (rule,) = policy["spec"]["ingress"]
+    (source,) = rule["from"]
+    ui = next(doc for doc in yaml.safe_load_all((MANIFEST.parent / "40-ui.yaml").read_text())
+              if doc and doc.get("kind") == "Deployment")
+    assert source == {"podSelector": {"matchLabels": {
+        "app.kubernetes.io/name": ui["spec"]["template"]["metadata"]["labels"]["app.kubernetes.io/name"]}}}
+    assert rule["ports"] == [{"port": 8181, "protocol": "TCP"}]

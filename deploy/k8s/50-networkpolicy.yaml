@@ -136,6 +136,12 @@ spec:
 # its author likes. The one legitimate client is the leg-ready consumer's
 # risk engine, so ingress admits that pod alone. Kubelet /health probes are
 # node traffic (see the receiver-policy header).
+#
+# With written policies on (RISK_WRITTEN_POLICIES=on on the API), the API is
+# OPA's policy source and must reach it too: apply
+# written-policies/opa-ingress-api.yaml beside this policy (NetworkPolicies are
+# additive), which admits the `data-governance-ui` pod on 8181. The component
+# installer adds that peer itself when the API it renders has the switch on.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:

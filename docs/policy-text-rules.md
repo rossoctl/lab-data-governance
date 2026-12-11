@@ -410,7 +410,8 @@ send to aiac and must not write to dg.
 OPA's policy source: it publishes the stored rules (the shipped catalogue until an organisation policy is written) at
 start and on each write, under `RISK_OPA_POLICY_ID` (`data_governance`), to `RISK_OPA_BASE_URL`. OPA must then load no
 policy of its own from `/policies` (the `opa-policy` ConfigMap), or the two modules collide; the API must be allowed
-to reach OPA. The engine reads the destination catalogue whether the switch is on or not; with it off no entry can be
+to reach OPA: OPA's ingress admits only leg-ready by default, so apply `deploy/k8s/written-policies/opa-ingress-api.yaml`
+beside it (the component installer adds the same peer itself when the API it renders has the switch on). The engine reads the destination catalogue whether the switch is on or not; with it off no entry can be
 written, and the catalogue is the operator's file and the whitelist.
 
 The gates need no change: the verdict service answers a written rule's softer outcome as `block` (section 4), so a gate
