@@ -292,12 +292,17 @@ the risk engine reads them within `RISK_DESTINATIONS_TTL_SECONDS` (5) of a write
 - **dg's decision is the policy's outcome.** When a rule asking to mask fires, dg's decision has
   `"enforcement_type": "mask"` (likewise `redact`, `require_approval`, `escalate`), combined with the other rules on the
   enforcement order (`catalog.ENFORCEMENT_ORDER`, block first). dg does not turn it into a block.
-- **The verdict service answers it as it stands:** `verdict` is `mask`, `rules` the rules that fired; it gains the
-  sentences of those rules, so the caller can quote them.
+- **The verdict service answers a written rule's outcome as a block** (issue #418): when a rule written from text
+  fired and the record's outcome is anything but `allow`, `verdict` is `block` and `outcome` keeps the policy's
+  outcome (`mask`, ...); `rules` are the rules that fired, and the sentences of the written ones are quoted, so the
+  caller can name them. dg cannot carry out a mask or an approval at the gate yet, so a gate with its default
+  `deny_on: [block]` must refuse it, never let it through. A shipped catalogue rule's outcome is answered as it
+  stands (`verdict: mask`, no `outcome`), as rossoctl deployments have always had it.
 - **The caller refuses in the first version, and names the outcome.** A gate refuses a call whose verdict is in its
-  `deny_on`; for policies written from text, `deny_on` is `[block, mask, redact, require_approval, escalate]`
-  (`dg.sh namespace <ns> instrument --enforce --written-policy` writes it). The
-  refusal says what the policy asked for and quotes the sentence, for example *"the policy asks to mask: 'Phone numbers
+  `deny_on`, `[block]` by default, which now refuses every written rule's outcome. `--written-policy` is no longer
+  needed for safety: it sets `deny_on` to `[block, mask, redact, require_approval, escalate]`
+  (`dg.sh namespace <ns> instrument --enforce --written-policy`), which also refuses a shipped rule's `mask` or
+  `redact`. The refusal says what the policy asked for (the answer's `outcome`) and quotes the sentence, for example *"the policy asks to mask: 'Phone numbers
   must be masked before they are sent to an external destination.'"*. Doing the masking, asking for an approval or
   escalating is a later version.
 
@@ -308,10 +313,11 @@ Where it is tested:
 - **The caller's verdict:** the same test applies the caller's rule (`policy_text.caller_verdict`: refuse block and the
   four outcomes above, name the outcome) to the decision, and checks each probe's `expected.caller`: the verdict, the
   note and the sentences quoted.
-- **The verdict service:** `tests/api/test_verdict_route.py`, a record whose enforcement type is `mask` answers
-  `verdict: mask` and the sentences.
+- **The verdict service:** `tests/api/test_verdict_route.py`: a written rule's `mask` answers `verdict: block`,
+  `outcome: mask` and the sentences, and carries the block's redacted payload; a shipped rule's `mask` answers
+  `verdict: mask` as before; a mix blocks when any written rule fired.
 - **The gate's configuration:** `tests/deploy/test_dg_sh_enforce.py`, `--written-policy` writes that `deny_on`, a
-  re-run keeps it, and without it the gate keeps its `[block]`.
+  re-run keeps it, and without it the gate keeps its `[block]` (which refuses written rules' outcomes, above).
 - The gate's own wording of the refusal is tested where the gate is built.
 
 ## 5. The scenario fixtures
@@ -406,3 +412,8 @@ start and on each write, under `RISK_OPA_POLICY_ID` (`data_governance`), to `RIS
 policy of its own from `/policies` (the `opa-policy` ConfigMap), or the two modules collide; the API must be allowed
 to reach OPA. The engine reads the destination catalogue whether the switch is on or not; with it off no entry can be
 written, and the catalogue is the operator's file and the whitelist.
+
+The gates need no change: the verdict service answers a written rule's softer outcome as `block` (section 4), so a gate
+with the default `deny_on: [block]` refuses it. `--written-policy` is optional; it also refuses shipped rules' `mask`
+and `redact`.
+

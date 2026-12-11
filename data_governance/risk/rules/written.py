@@ -75,6 +75,7 @@ __all__ = [
     "write",
     "stored",
     "sentences",
+    "is_written",
     "publish_stored",
     "publish_stored_in_background",
 ]
@@ -118,6 +119,14 @@ def write(body: Any, *, scope_kind: str, agent_name: str = "", base_url: str | N
 
 def stored(scope_kind: str, agent_name: str = "") -> Write | None:
     return store().stored(scope_kind, agent_name)
+
+
+def is_written(rule_key: str) -> bool:
+    """Whether a triggered rule id names a rule written from a policy's text: the
+    composed policy keys each one by its scope, ``org/<id>`` or ``agent/<agent>/<id>``
+    (sentry's ``compose``); a shipped catalogue rule keeps its own id (``DG-001``, the
+    fallback ``0000``)."""
+    return _scope_of(rule_key) is not None
 
 
 def _scope_of(rule_key: str) -> tuple[str, str] | None:
