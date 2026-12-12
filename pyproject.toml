@@ -64,7 +64,7 @@ classification = [
 # macOS wheels on PyPI are already CPU-only; containers use the Linux CPU index.
 # (sentry's own [tool.uv.sources] is not part of its wheel's metadata, so dg sets it.)
 [tool.uv.sources]
-sentry = { git = "https://github.com/s-and-p-team/sentry", rev = "8691883a5614d525a8a22e3267b4986bbc58743d" }
+sentry = { git = "https://github.com/s-and-p-team/sentry", rev = "e371b508e277b6debaf3006dd0db71703c0171cb" }
 torch = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux' or sys_platform == 'win32'" }]
 
 [[tool.uv.index]]
