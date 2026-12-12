@@ -22,7 +22,6 @@ from starlette.requests import Request
 from starlette.responses import Response
 from starlette.routing import BaseRoute, Route
 
-from data_governance import db
 from data_governance.risk import destinations
 from data_governance.risk.api import http
 from data_governance.risk.rules import written
@@ -97,26 +96,16 @@ async def _resolve_handler(request: Request) -> Response:
     })
 
 
-def _replace(source: str, entries: Any) -> list[destinations.Entry]:
-    with db.transaction() as tx:
-        return destinations.replace_written(tx, source, entries)
-
-
-def _remove(source: str) -> int:
-    with db.transaction() as tx:
-        return destinations.remove_written(tx, source)
-
-
 async def _source_handler(request: Request) -> Response:
     source = request.path_params["source"]
     try:
         if request.method == "DELETE":
-            removed = await run_in_threadpool(_remove, source)
+            removed = await run_in_threadpool(destinations.remove_written, source)
             return http.json_ok({"source": source, "removed": removed})
         body = await _body(request)
         if not isinstance(body, dict) or set(body) != {"entries"}:
             return _refused(['the body is {"entries": [...]}'])
-        entries = await run_in_threadpool(_replace, source, body["entries"])
+        entries = await run_in_threadpool(destinations.replace_written, source, body["entries"])
     except http.ApiError as exc:
         return http.error_response(exc)
     except destinations.EntryRefused as exc:

@@ -1,0 +1,38 @@
+# OPA ingress for dg's API, ONLY when the API runs written policies
+# (RISK_WRITTEN_POLICIES=on on the `data-governance-ui` Deployment, issue #394;
+# docs/policy-text-rules.md section 6).
+#
+# With written policies on, the API is OPA's policy source: it publishes the
+# stored rules at start, on each write and after OPA restarts on its own (#421),
+# through OPA's REST API (PUT and GET /v1/policies/<RISK_OPA_POLICY_ID>). The
+# base policy (../50-networkpolicy.yaml, data-governance-opa-ingress) admits
+# only the leg-ready consumer, so the API could not reach OPA. NetworkPolicies
+# are additive: applying this one beside it admits the API pod too, on 8181,
+# and nothing else. It lives in a subdirectory so `kubectl apply -f deploy/k8s/`
+# and the component installer's plain manifest read never apply it by default;
+# the installer adds the same peer itself when the rendered API Deployment has
+# RISK_WRITTEN_POLICIES=on (deploy/component_resources.py).
+#
+#   kubectl apply -f deploy/k8s/written-policies/opa-ingress-api.yaml
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: data-governance-opa-ingress-written-policies
+  namespace: data-governance
+  labels:
+    app.kubernetes.io/name: opa
+    app.kubernetes.io/part-of: data-governance
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: opa
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: data-governance-ui
+      ports:
+        - port: 8181
+          protocol: TCP

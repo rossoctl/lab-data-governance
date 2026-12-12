@@ -7,11 +7,9 @@ rules are published again at start.
 
 from __future__ import annotations
 
-import copy
 import time
 from collections.abc import Iterator
 
-import httpx
 import pytest
 from starlette.testclient import TestClient
 
@@ -19,9 +17,8 @@ from data_governance import db
 from data_governance.api import build_app
 from data_governance.risk import config as risk_config
 from data_governance.risk.config import OPA_DECISION_PATH
-from data_governance.risk.engine.opa import OpaClient
-from data_governance.risk.rules import catalog, written
-from data_governance.risk.rules.rego import FALLBACK_RULE_ID
+from sentry.data_rules.opa import OpaClient
+from data_governance.risk.rules import written
 
 pytestmark = pytest.mark.opa
 
@@ -106,76 +103,6 @@ def test_a_write_is_compiled_published_and_stored(client, opa_client):
     assert stored["rules"][0]["rule_id"] == "R1" and stored["unclear"][0]["text"] == "Be careful."
 
 
-def test_once_written_the_organisations_rules_replace_the_shipped_catalogue(client, opa_client):
-    """DG-001 would block an email to Slack (untrusted external)."""
-    assert client.put(ORG, json=_write(_rule())).status_code == 200
-    assert _decide(opa_client, _flow(types=("slack",))).triggered_rules == [FALLBACK_RULE_ID]
-
-
-def test_until_then_the_shipped_catalogue_applies_with_the_agents_rules(client, opa_client):
-    response = client.put(_agent_path("qa-signoff"), json=_write(_rule(), scope=_agent_scope("qa-signoff")))
-    assert response.status_code == 200, response.text
-    assert response.json()["rules"] == ["agent/qa-signoff/R1"]
-    assert _decide(opa_client, _flow(types=("slack",))).triggered_rules == ["DG-001"]
-    assert set(_decide(opa_client, _flow(agent="qa-signoff")).triggered_rules) == {"DG-001", "agent/qa-signoff/R1"}
-    assert _decide(opa_client, _flow(agent="issue-workbench")).triggered_rules == ["DG-001"]
-
-
-def test_a_write_replaces_its_scopes_rules(client, opa_client):
-    assert client.put(ORG, json=_write(_rule("R1"), _rule("R2", data_items=[{"list_of_entities": ["SSN"]}]))).status_code == 200
-    assert client.put(ORG, json=_write(_rule("R3", data_items=[{"list_of_entities": ["SSN"]}]), version="v2")).status_code == 200
-    assert _decide(opa_client, _flow()).triggered_rules == [FALLBACK_RULE_ID]
-    assert _decide(opa_client, _flow(entity="SSN")).triggered_rules == ["org/R3"]
-    assert client.get(ORG).json()["policy"]["version"] == "v2"
-    assert client.put(ORG, json=_write(version="v3")).status_code == 200
-    assert _decide(opa_client, _flow(entity="SSN")).triggered_rules == [FALLBACK_RULE_ID]
-
-
-def test_the_organisation_and_each_agent_are_kept_apart(client, opa_client):
-    assert client.put(_agent_path("qa-signoff"), json=_write(_rule(), scope=_agent_scope("qa-signoff"))).status_code == 200
-    assert client.put(_agent_path("support-bot"), json=_write(
-        _rule(data_items=[{"list_of_entities": ["SSN"]}]), scope=_agent_scope("support-bot"))).status_code == 200
-    assert client.put(ORG, json=_write()).status_code == 200
-    assert _decide(opa_client, _flow(agent="qa-signoff")).triggered_rules == ["agent/qa-signoff/R1"]
-    assert _decide(opa_client, _flow(entity="SSN", agent="support-bot")).triggered_rules == ["agent/support-bot/R1"]
-    assert _decide(opa_client, _flow(entity="SSN", agent="qa-signoff")).triggered_rules == [FALLBACK_RULE_ID]
-    assert client.get(_agent_path("qa-signoff")).json()["scope"] == _agent_scope("qa-signoff")
-    assert client.get(_agent_path("nobody")).status_code == 404
-
-
-@pytest.mark.parametrize("bad,reason", [
-    ({"data_items": [{"list_of_entities": ["NOT_AN_ENTITY"]}]}, "NOT_AN_ENTITY"),
-    ({"rule_decision": {"enforcement_type": "warn", "explanation": "x", "confidence": 1}}, "enforcement_type"),
-    ({"source_text": ""}, "source_text"),
-    ({"scope": [{"action_type": "send", "count": 1, "time_span": 1}]}, "does not use scope"),
-    ({"processing_agents": [{"agent_name": "qa-signoff"}]}, "processing_agents"),
-    ({"data_destinations": [{"data_destination_types": ["github"]}, {"data_destination_types": ["slack"]}]},
-     "at most one"),
-])
-def test_a_bad_rule_refuses_the_whole_write(client, opa_client, bad, reason):
-    assert client.put(ORG, json=_write(_rule())).status_code == 200
-    response = client.put(ORG, json=_write(_rule("R9", data_items=[{"list_of_entities": ["SSN"]}]),
-                                           _rule("R10", **bad), version="v2"))
-    assert response.status_code == 422, response.text
-    assert reason in response.json()["detail"] and response.json()["errors"]
-    assert client.get(ORG).json()["policy"]["version"] == "v1"
-    assert _decide(opa_client, _flow()).triggered_rules == ["org/R1"]
-    assert _decide(opa_client, _flow(entity="SSN")).triggered_rules == [FALLBACK_RULE_ID]
-
-
-@pytest.mark.parametrize("body", [
-    _write(_rule(), scope={"kind": "agent", "processing_agents": ["qa-signoff"]}),
-    {**_write(_rule()), "policy": {"name": "p"}},
-    {**_write(_rule()), "unclear": [{"text": "x"}]},
-    {**_write(_rule()), "extra": 1},
-    _write(_rule("R1"), _rule("R1")),
-])
-def test_a_malformed_write_is_refused(client, body):
-    response = client.put(ORG, json=body)
-    assert response.status_code == 422, response.text
-    assert client.get(ORG).status_code == 404
-
-
 def test_a_body_that_is_not_json_is_a_bad_request(client):
     assert client.put(ORG, content=b"{").status_code == 400
 
@@ -198,6 +125,67 @@ def test_the_stored_rules_are_published_again_at_start(client, opa_client, opa_b
     assert _decide(opa_client, _flow()).triggered_rules == ["org/R1"]
 
 
+def test_a_policy_opa_lost_is_published_again(client, opa_client):
+    # Issue #421: OPA restarted on its own keeps no REST-pushed policy: the policy answers 404 and
+    # the decision path no result. The check publishes the stored rules again, recomposed.
+    assert client.put(ORG, json=_write(_rule())).status_code == 200
+    opa_client.delete("/v1/policies/data_governance")  # OPA restarted with no policy
+    assert opa_client.get("/v1/policies/data_governance").status_code == 404
+    assert "result" not in opa_client.post(OPA_DECISION_PATH, json={"input": {}}).json()
+    assert written.republish_if_missing() is True
+    assert _decide(opa_client, _flow()).triggered_rules == ["org/R1"]
+
+
+def test_a_policy_opa_has_is_left_alone(client, opa_client, monkeypatch):
+    assert client.put(ORG, json=_write(_rule())).status_code == 200
+    calls: list[str] = []
+    monkeypatch.setattr(written, "publish_stored", lambda **kw: calls.append("published"))
+    assert written.republish_if_missing() is False and calls == []
+
+
+def test_the_watch_publishes_once_opa_lost_its_policy_and_stops_cleanly(client, opa_client):
+    import threading
+
+    assert client.put(ORG, json=_write(_rule())).status_code == 200
+    stop = threading.Event()
+    watch = written.watch_published_policy(stop, period=0.05)
+    try:
+        opa_client.delete("/v1/policies/data_governance")
+        for _ in range(100):
+            if opa_client.get("/v1/policies/data_governance").status_code == 200:
+                break
+            time.sleep(0.05)
+        assert _decide(opa_client, _flow()).triggered_rules == ["org/R1"]
+    finally:
+        stop.set()
+        watch.join(timeout=5)
+    assert not watch.is_alive()
+
+
+def test_an_unreachable_opa_is_logged_and_checked_again(configured_db, monkeypatch, caplog):
+    import logging
+    import threading
+
+    monkeypatch.setattr(risk_config, "OPA_BASE_URL", "http://127.0.0.1:9")
+    stop = threading.Event()
+    with caplog.at_level(logging.WARNING, logger=written.log.name):
+        watch = written.watch_published_policy(stop, period=0.05)
+        for _ in range(100):
+            if caplog.text.count("checking OPA's policy failed") >= 2:
+                break
+            time.sleep(0.05)
+        stop.set()
+        watch.join(timeout=5)
+    assert caplog.text.count("checking OPA's policy failed") >= 2, "checked again after a failure"
+    assert not watch.is_alive()
+
+
+def test_a_period_of_zero_starts_no_watch():
+    import threading
+
+    assert written.watch_published_policy(threading.Event(), period=0) is None
+
+
 def test_the_sentences_of_fired_rules(client):
     assert client.put(ORG, json=_write(_rule(), _rule("R2", text="SSNs stay inside."))).status_code == 200
     assert written.sentences(["org/R2", "DG-001", "org/R1", "org/R2"]) == [
@@ -205,38 +193,59 @@ def test_the_sentences_of_fired_rules(client):
     assert written.sentences(["DG-001"]) == []
 
 
+def test_no_sentences_when_the_catalogue_cannot_be_read(monkeypatch, caplog):
+    # sentry's store raises when the rules_source cannot be read; the verdict is still the
+    # record's, so the sentences are left out and the reason logged, by type only.
+    from sentry.data_rules.catalog import CatalogUnavailable
+
+    class _Unreadable:
+        def stored(self, kind, agent):
+            raise CatalogUnavailable("the rules source is gone")
+
+    monkeypatch.setattr(written, "store", lambda: _Unreadable())
+    assert written.sentences(["org/R1"]) == []
+    assert "CatalogUnavailable" in caplog.text and "gone" not in caplog.text
+
+
+@pytest.mark.parametrize("error", [ValueError("not JSON"), written.WriteRefused(["bad scope"])],
+                         ids=["unparseable-catalogue", "refused-scope"])
+def test_no_sentences_when_a_read_is_refused(monkeypatch, error):
+    class _Refusing:
+        def stored(self, kind, agent):
+            raise error
+
+    monkeypatch.setattr(written, "store", lambda: _Refusing())
+    assert written.sentences(["agent/x/R1"]) == []
+
+
 def test_without_the_switch_the_endpoints_are_not_mounted(configured_db, monkeypatch):
     monkeypatch.setattr(risk_config, "WRITTEN_POLICIES", False)
     assert TestClient(build_app()).put(ORG, json=_write(_rule())).status_code in (404, 405)
 
 
-def test_compose_keys_rules_and_sets_the_sentence_as_explanation():
-    org = written.check_write(_write(_rule(rule_decision={"enforcement_type": "mask", "explanation": "other",
-                                                          "confidence": 1})), scope_kind="organisation")
-    agent = written.check_write(_write(_rule(), scope=_agent_scope("bot")), scope_kind="agent", agent_name="bot")
-    policy = written.compose(org, [agent])
-    assert [r["rule_id"] for r in policy["rules"]] == ["org/R1", "agent/bot/R1"]
-    assert policy["rules"][0]["rule_decision"]["explanation"] == "Email addresses must never be posted to GitHub."
-    assert policy["rules"][1]["processing_agents"] == [{"agent_name": "bot"}]
-    shipped = written.compose(None, [])
-    assert shipped["rules"] == copy.deepcopy(catalog.load_rules_source())["rules"]
 
 
 def test_the_start_up_publish_waits_for_a_writer_holding_the_lock(configured_db, monkeypatch):
-    # A write holds the advisory lock from its read to its publish; publish_stored takes the same
-    # lock, so it never publishes an older policy over a write that commits meanwhile.
+    # A write holds sentry's advisory lock (LOCK_KEY) from its read to its publish; sentry's
+    # publish_stored, which dg's calls, composes and publishes under the same lock (the store's
+    # publish_composed), so it never publishes an older policy over a write that commits meanwhile.
+    import importlib
     import threading
 
     import psycopg
+    from sentry.store.postgres import LOCK_KEY
+
+    # The module, not sentry.store's function of the same name.
+    sentry_publish = importlib.import_module("sentry.store.publish")
 
     published: list[str] = []
-    monkeypatch.setattr(written, "_publish", lambda rego, base_url=None: published.append(rego))
+    monkeypatch.setattr(sentry_publish, "publish", lambda rego, opa, policy_id: published.append(policy_id))
     with psycopg.connect(configured_db, autocommit=True) as writer:
-        writer.execute("SELECT pg_advisory_lock(%s)", (written._LOCK_KEY,))
+        writer.execute("SELECT pg_advisory_lock(%s)", (LOCK_KEY,))
         thread = threading.Thread(target=written.publish_stored)
         thread.start()
         thread.join(1.0)
         assert thread.is_alive() and not published, "published while a writer held the lock"
-        writer.execute("SELECT pg_advisory_unlock(%s)", (written._LOCK_KEY,))
+        writer.execute("SELECT pg_advisory_unlock(%s)", (LOCK_KEY,))
         thread.join(10.0)
-    assert not thread.is_alive() and len(published) == 1
+    assert not thread.is_alive() and published == [risk_config.OPA_POLICY_ID]

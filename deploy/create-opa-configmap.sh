@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Create/refresh the `opa-policy` ConfigMap from the canonical in-repo policy
 # source (issues #162/#173). The served Rego is COMPILED from the shipped rule
-# catalog (data_governance/risk/rules/_policy_data/rules_source.json) by the
-# in-repo compiler (data_governance.risk.rules.compile.compile_bundle) — the
+# catalog (sentry's package data, sentry/data/rules_source.json) by sentry's
+# compiler (sentry.data_rules.compile.compile_bundle, s-and-p-team/sentry#13) — the
 # JSON catalog is the single source of truth. This helper and the component
 # installer use the same compiler to keep the policy and catalog together.
 #
@@ -14,18 +14,17 @@
 #   deployed catalog copy always come from one document. This is how a
 #   staging or test catalog (tests/live/catalog_e2e.json) reaches OPA: the
 #   production route, not a side door. Re-run with no argument to restore.
-# Uses the installer Python environment, or a PYTHON=... override able to import
-# data_governance. Idempotent; refresh patches data and preserves object ownership.
+# Uses the installer Python environment (which installs sentry), or a PYTHON=...
+# override able to import sentry. Idempotent; refresh patches data and preserves object ownership.
 # After a catalog change: re-run this script, then restart the opa pod
 # (`kubectl -n data-governance rollout restart deploy/opa`) — OPA loads
 # /policies once at startup.
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-shipped="$repo_root/data_governance/risk/rules/_policy_data/rules_source.json"
 namespace="${DG_NAMESPACE:-data-governance}"
 context="${DG_KUBE_CONTEXT:-}"
-rules="$shipped"
+rules=""
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --namespace) namespace="$2"; shift 2 ;;
@@ -36,12 +35,15 @@ while [[ $# -gt 0 ]]; do
 done
 [[ ${#namespace} -le 63 && "$namespace" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$ ]] \
     || { echo 'error: invalid component namespace' >&2; exit 2; }
-case "$rules" in /*) ;; *) rules="$PWD/$rules" ;; esac
 if [[ -n "${PYTHON:-}" ]]; then
     python_cmd=("$PYTHON")
 else
     python_cmd=(bash "$repo_root/deploy/installer-python.sh")
 fi
+# The shipped catalog is sentry's package data, wherever sentry is installed.
+shipped="$("${python_cmd[@]}" -c 'from importlib import resources; print(resources.files("sentry.data") / "rules_source.json")')"
+rules="${rules:-$shipped}"
+case "$rules" in /*) ;; *) rules="$PWD/$rules" ;; esac
 kubectl_cmd=(kubectl)
 [[ -z "$context" ]] || kubectl_cmd+=(--context "$context")
 
@@ -51,7 +53,7 @@ compiled="$(mktemp)"
 generated="$(mktemp)"
 trap 'rm -f "$compiled" "$generated"' EXIT
 (cd "$repo_root" && "${python_cmd[@]}" -c \
-  "import sys; from data_governance.risk.rules import compile; print(compile.compile_bundle(sys.argv[1]))" \
+  "import sys; from sentry.data_rules import compile; print(compile.compile_bundle(sys.argv[1]))" \
   "$rules" > "$compiled")
 
 "${kubectl_cmd[@]}" create configmap opa-policy \

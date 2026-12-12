@@ -104,7 +104,7 @@ from data_governance.retrieval.risk import _row_to_trace_view as _row_to_trace_r
 from data_governance.retrieval.risk import _TRACE_COLUMNS
 from data_governance.retrieval.risk import _risk_rank
 from data_governance.risk.rules import catalog
-from data_governance.risk.rules.catalog import ENFORCEMENT_ORDER, RISK_LEVEL_ORDER
+from sentry.severity import ENFORCEMENT_ORDER, RISK_LEVEL_ORDER
 
 __all__ = [
     "CategoryCount",

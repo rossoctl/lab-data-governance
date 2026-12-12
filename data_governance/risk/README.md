@@ -156,11 +156,12 @@ upstream app, see
 
 ## Rule catalog and OPA
 
-Rules are authored as JSON against
-`risk/rules/schema/policy.schema.json` and shipped baked into the package at
-`risk/rules/_policy_data/rules_source.json` — this repo only *serves* that
-file (`risk/rules/catalog.py`), it does not author it. `risk/rules/rego.py`
-compiles the catalog into a Rego module (one `triggered_rules contains
+Rules are authored as JSON against the rule schema `policy.schema.json` and
+the catalog ships as `rules_source.json`, both package data of sentry
+(`sentry/data/`, s-and-p-team/sentry#13) — this repo only *serves* that file
+(`risk/rules/catalog.py`, sentry's reader on `RISK_RULES_SOURCE`), it does not
+author it. sentry's compiler (`sentry.data_rules.rego`, re-exported at
+`risk/rules/rego.py`) compiles the catalog into a Rego module (one `triggered_rules contains
 "<rule_id>"` block per rule, plus a `policy_decision` rule implementing the
 catalog's combining semantics — `first_fires` or `most_restrictive`).
 
@@ -178,7 +179,7 @@ predicate still remain unknown.
 To ship a catalog change to a running cluster:
 
 ```sh
-# edit data_governance/risk/rules/_policy_data/rules_source.json, then:
+# edit sentry's src/sentry/data/rules_source.json (or pass a catalog file), then:
 ./deploy/create-opa-configmap.sh
 kubectl -n data-governance rollout restart deployment/opa
 ```
@@ -189,7 +190,7 @@ lists the deployed catalog without an image rebuild: the API picks the new
 file up within the kubelet sync period (about a minute), OPA after the
 restart above. The list response's `catalog_version` is the served file's
 `version`. Before the ConfigMap exists, `/risk/rules*` answers 503. With the
-variable unset (tests, the CLI) the packaged copy is served.
+variable unset (tests, the CLI) sentry's shipped copy is served.
 
 This compiles the catalog, creates/updates the `opa-policy` ConfigMap (the
 compiled Rego plus the raw catalog JSON), and OPA reloads it from its mounted
@@ -237,7 +238,14 @@ grouped by concern (defaults in parentheses):
 - `RISK_OPA_BASE_URL` (`http://opa:8181`)
 - `RISK_OPA_DECISION_PATH` (`/v1/data/data_governance/policy_decision`)
 - `RISK_OPA_TIMEOUT_SECONDS` (`5`)
-- `RISK_OPA_MAX_RETRIES` (`2`)
+- `RISK_OPA_MAX_RETRIES` (`2`) — the retries after the first attempt, made only
+  for a transient failure (a timeout, a connection error, a 5xx, 408 or 429), each
+  after a short wait (0.1 s, doubled, at most 1 s, or OPA's `Retry-After`). The
+  whole call is bounded by every attempt's timeout plus those waits (17 s for the
+  defaults: `create_opa_client`'s `deadline_seconds`), never less than sentry's 4 s.
+- `RISK_WRITTEN_POLICY_CHECK_SECONDS` (`30`) — with `RISK_WRITTEN_POLICIES=on`, how
+  often the API checks that OPA still has the published policy and, when OPA answers
+  404 (OPA restarted on its own), publishes the stored rules again; `0` turns it off
 
 **Engine wiring** (`processors/leg_ready/__main__.py`)
 - `RISK_ENGINE_OBSERVER` (`on`; set `off`/`0`/`false` to disable)
@@ -304,8 +312,9 @@ uv run pytest
 uv run pytest -m opa
 ```
 
-OPA-dependent tests are marked `@pytest.mark.opa` (module-level in
-`tests/risk/rules/test_rego_opa.py`) and are **deselected by default** via
+OPA-dependent tests are marked `@pytest.mark.opa` (for example
+`tests/risk/rules/test_policy_text_scenarios.py`; the compiler's own OPA tests are
+sentry's, `tests/data_rules/test_rego_opa.py` in s-and-p-team/sentry) and are **deselected by default** via
 `pyproject.toml`'s `addopts = "-ra -m 'not opa'"`. Run them explicitly with
 `-m opa` when changing anything under `risk/rules/` (the JSON→Rego compiler,
 the combining semantics, or the catalog itself) — these tests bridge the
@@ -314,10 +323,10 @@ which the mocked/pure-Python tests cannot verify.
 
 Relevant test locations:
 - `tests/risk/test_config.py` — config defaults and overrides
-- `tests/risk/rules/test_rego_opa.py` — compiler-to-live-OPA bridge (`-m opa`)
+- `tests/risk/rules/test_policy_text_scenarios.py` — the 46 scenarios through dg's write path and a live OPA (`-m opa`)
 - `tests/risk/engine/test_anchor_facts.py` — anchor-fact extraction, evidence
   gathering (no OPA needed)
-- `tests/risk/engine/test_compute.py`, `test_trace_compute.py`, `test_utils.py`
+- `tests/risk/engine/test_compute.py`, `test_trace_compute.py`
   — engine unit tests
 - `tests/risk/alerts/` — alert generation, supersession, title/description,
   and the two concurrency guards

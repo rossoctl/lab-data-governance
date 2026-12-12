@@ -14,7 +14,7 @@ import psycopg
 import pytest
 
 from data_governance.processors.leg_ready.driver import LegDeferred
-from data_governance.risk.engine.opa import OpaRequestError
+from sentry.data_rules.opa import OpaRequestError
 from tests.harness.fixtures import OtlpHarness
 
 from . import engine, report

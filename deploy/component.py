@@ -177,8 +177,12 @@ def settings(args, saved: dict) -> None:
 
 
 def policy(root: Path, installation: str, namespace: str) -> tuple[dict, str]:
-    from data_governance.risk.rules.compile import compile_bundle
-    path = root / "data_governance/risk/rules/_policy_data/rules_source.json"
+    from importlib import resources
+
+    from sentry.data_rules.compile import compile_bundle
+    # The shipped catalogue is sentry's package data (s-and-p-team/sentry#13); *root*
+    # is kept for the callers.
+    path = Path(str(resources.files("sentry.data") / "rules_source.json"))
     rego = compile_bundle(path)
     digest = hashlib.sha256(rego.strip().encode()).hexdigest()
     return {
@@ -189,8 +193,10 @@ def policy(root: Path, installation: str, namespace: str) -> tuple[dict, str]:
 
 
 def check_policy(kube: Kubernetes, args, expected: str) -> None:
-    # Use the legitimate OPA caller. Do not broaden OPA's writable REST ingress
-    # for an installer probe; exec makes the request from the leg-ready pod.
+    # Use a legitimate OPA caller. OPA's writable REST ingress admits the leg-ready
+    # consumer, and dg's API only when it runs written policies (it publishes them,
+    # component_resources.opa_peers); never broaden it for an installer probe: exec
+    # makes the request from the leg-ready pod, which is admitted either way.
     code = (
         "import hashlib,json,sys,urllib.request; "
         "modules=json.load(urllib.request.urlopen('http://opa:8181/v1/policies',timeout=10))['result']; "
@@ -492,7 +498,7 @@ class Installation:
                         print(f"  Secret/{item['name']}: required credentials MISSING")
                         ready = False
                 elif item["kind"] == "ConfigMap" and item["name"] == "opa-policy":
-                    from data_governance.risk.rules.rego import compile_policy
+                    from sentry.data_rules.rego import compile_policy
                     data = exists.get("data", {})
                     rego_hash = hashlib.sha256(data.get("data_governance.rego", "").strip().encode()).hexdigest()
                     try:

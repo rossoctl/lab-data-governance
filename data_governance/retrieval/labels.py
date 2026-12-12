@@ -81,8 +81,8 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from data_governance import db
-from data_governance.label_lineage.summary import LEVELS, highest
-from data_governance.processors.classification.projection import project
+from sentry.classification.projection import project
+from sentry.label_lineage.summary import LEVELS, highest
 
 __all__ = [
     "CarriedLabelsView",

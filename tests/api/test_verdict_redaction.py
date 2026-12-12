@@ -8,7 +8,7 @@ import json
 
 import pytest
 
-from data_governance.processors.classification.projection import project
+from sentry.classification.projection import project
 from data_governance.risk.api import verdict_routes
 from data_governance.risk.api.verdict_routes import _labels, _redact, _redacted_payload, _Unrenderable
 
@@ -134,7 +134,11 @@ def test_the_message_envelope_is_redacted_in_its_projection() -> None:
     content = {"messages": [{"message.role": "user", "message.content": "ssn 123-45-6789"},
                             {"message.role": "assistant", "message.content": "noted"}]}
     text = project(content)
-    assert _redact(content, [_finding(text, "123-45-6789")]) == "ssn [person.govID]\nnoted"
+    # The projection is the bodies, then the rest of the envelope on a line of its own: a chat
+    # payload is classified whole (sentry 4053e8e), so the redacted text shows what was classified.
+    assert _redact(content, [_finding(text, "123-45-6789")]) == (
+        'ssn [person.govID]\nnoted\n{"messages": [{"message.role": "user"}, {"message.role": "assistant"}]}'
+    )
 
 
 def test_the_cap_counts_bytes_not_characters(monkeypatch) -> None:

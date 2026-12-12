@@ -70,7 +70,8 @@ refuses the write.
 
 The split takes entity types from `EntityTypesForTokenClassification_with_tags.csv` (its `TAG` column), and tags and
 categories from `policy.schema.json`. dg serves both, read-only, beside `GET /risk/rules`: `GET /risk/rules/schema` is
-`policy.schema.json` as dg enforces it, and `GET /risk/rules/entity-types` is the entity table as JSON,
+`policy.schema.json` as dg enforces it, and `GET /risk/rules/entity-types` is the entity table as JSON (both are
+sentry's, `sentry.vocabulary`, s-and-p-team/sentry#13),
 `{"entity_types": [{"tag", "entity_type", "category", "domain", "data_type", "regulatory_tags", "description",
 "detail"}]}`. Every `tag`, `category` and regulatory tag in it is a value of the schema's enums. Where a sentence names a tag or a category ("personal data", "contact details"),
 the rule uses the tag or the category, not a list of entity types.
@@ -270,17 +271,19 @@ dg fills a flow's destination from the entry that matches its host:
   services, chat and code hosts the type enum names), and takes over the patterns of
   `RISK_INTERNAL_URL_WHITELIST_PATTERNS` as operator entries (category internal, trust level `UNKNOWN`, the meaning they
   have today).
-- **Another system** writes entries through the API. A written entry never makes a destination trusted: its trust level
-  is never a `TRUSTED_*` value, and its category is never `internal`, because an internal category would exempt the
-  host from every rule about external destinations, which is trusting it by another name. dg refuses such an entry
-  rather than changing it.
+- **Another system** writes entries through the API. A written entry never makes a destination safer than an unknown
+  one: its category must be `external` and its trust level `UNTRUSTED_EXTERNAL` (what a host no entry names gets), its
+  pattern at least a registrable domain (`tool.example`, `*.example.com`; never `*` or `*.com`) or a bounded network.
+  dg refuses such an entry rather than changing it, and a row stored before that is read
+  clamped to it, or dropped. Its types are its own and `unknown` beside them, at write and at read (`["webhook"]` is
+  stored as `["webhook", "unknown"]`), so a rule on unknown destinations still catches a host a writer named.
 - **A source removes only its own entries.** A write replaces every entry of its source and no other; a delete names
   its source.
 
 Endpoints: `GET /risk/destinations` lists every entry with its source; `PUT /risk/destinations/{source}` with
 `{"entries": [...]}` replaces that source's entries, all or none; `DELETE /risk/destinations/{source}` removes them;
 `GET /risk/destinations/resolve?host=` returns the destination dg would fill for a host, and the entry that decided it.
-The operator's source is the file (`data_governance/risk/rules/_policy_data/destinations.json`, or
+The operator's source is the file (sentry's shipped `destinations.json`, `sentry/data/`, or
 `RISK_DESTINATIONS_SOURCE`) and is not written through the API. Written entries are stored in `destination_entries`;
 the risk engine reads them within `RISK_DESTINATIONS_TTL_SECONDS` (5) of a write.
 
@@ -289,12 +292,17 @@ the risk engine reads them within `RISK_DESTINATIONS_TTL_SECONDS` (5) of a write
 - **dg's decision is the policy's outcome.** When a rule asking to mask fires, dg's decision has
   `"enforcement_type": "mask"` (likewise `redact`, `require_approval`, `escalate`), combined with the other rules on the
   enforcement order (`catalog.ENFORCEMENT_ORDER`, block first). dg does not turn it into a block.
-- **The verdict service answers it as it stands:** `verdict` is `mask`, `rules` the rules that fired; it gains the
-  sentences of those rules, so the caller can quote them.
+- **The verdict service answers a written rule's outcome as a block** (issue #418): when a rule written from text
+  fired, `verdict` is `block` and `outcome` keeps the record's outcome (`mask`, ...; under a catalogue's `first_fires`
+  an earlier shipped rule can decide the record, even as `allow`, and the verdict is still `block`); `rules` are the rules that fired, and the sentences of the written ones are quoted, so the
+  caller can name them. dg cannot carry out a mask or an approval at the gate yet, so a gate with its default
+  `deny_on: [block]` must refuse it, never let it through. A shipped catalogue rule's outcome is answered as it
+  stands (`verdict: mask`, no `outcome`), as rossoctl deployments have always had it.
 - **The caller refuses in the first version, and names the outcome.** A gate refuses a call whose verdict is in its
-  `deny_on`; for policies written from text, `deny_on` is `[block, mask, redact, require_approval, escalate]`
-  (`dg.sh namespace <ns> instrument --enforce --written-policy` writes it). The
-  refusal says what the policy asked for and quotes the sentence, for example *"the policy asks to mask: 'Phone numbers
+  `deny_on`, `[block]` by default, which now refuses every written rule's outcome. `--written-policy` is no longer
+  needed for safety: it sets `deny_on` to `[block, mask, redact, require_approval, escalate]`
+  (`dg.sh namespace <ns> instrument --enforce --written-policy`), which also refuses a shipped rule's `mask` or
+  `redact`. The refusal says what the policy asked for (the answer's `outcome`) and quotes the sentence, for example *"the policy asks to mask: 'Phone numbers
   must be masked before they are sent to an external destination.'"*. Doing the masking, asking for an approval or
   escalating is a later version.
 
@@ -305,10 +313,11 @@ Where it is tested:
 - **The caller's verdict:** the same test applies the caller's rule (`policy_text.caller_verdict`: refuse block and the
   four outcomes above, name the outcome) to the decision, and checks each probe's `expected.caller`: the verdict, the
   note and the sentences quoted.
-- **The verdict service:** `tests/api/test_verdict_route.py`, a record whose enforcement type is `mask` answers
-  `verdict: mask` and the sentences.
+- **The verdict service:** `tests/api/test_verdict_route.py`: a written rule's `mask` answers `verdict: block`,
+  `outcome: mask` and the sentences, and carries the block's redacted payload; a shipped rule's `mask` answers
+  `verdict: mask` as before; a mix blocks when any written rule fired.
 - **The gate's configuration:** `tests/deploy/test_dg_sh_enforce.py`, `--written-policy` writes that `deny_on`, a
-  re-run keeps it, and without it the gate keeps its `[block]`.
+  re-run keeps it, and without it the gate keeps its `[block]` (which refuses written rules' outcomes, above).
 - The gate's own wording of the refusal is tested where the gate is built.
 
 ## 5. The scenario fixtures
@@ -401,5 +410,15 @@ send to aiac and must not write to dg.
 OPA's policy source: it publishes the stored rules (the shipped catalogue until an organisation policy is written) at
 start and on each write, under `RISK_OPA_POLICY_ID` (`data_governance`), to `RISK_OPA_BASE_URL`. OPA must then load no
 policy of its own from `/policies` (the `opa-policy` ConfigMap), or the two modules collide; the API must be allowed
-to reach OPA. The engine reads the destination catalogue whether the switch is on or not; with it off no entry can be
+to reach OPA: OPA's ingress admits only leg-ready by default, so apply `deploy/k8s/written-policies/opa-ingress-api.yaml`
+beside it (the component installer adds the same peer itself when the API it renders has the switch on). The engine reads the destination catalogue whether the switch is on or not; with it off no entry can be
 written, and the catalogue is the operator's file and the whitelist.
+
+The gates need no change: the verdict service answers a written rule's softer outcome as `block` (section 4), so a gate
+with the default `deny_on: [block]` refuses it. `--written-policy` is optional; it also refuses shipped rules' `mask`
+and `redact`.
+
+OPA keeps a policy pushed through its REST API in memory only. With the switch on, the API checks every
+`RISK_WRITTEN_POLICY_CHECK_SECONDS` (30; `0` turns the check off) that OPA still has the policy
+(`GET /v1/policies/<RISK_OPA_POLICY_ID>`); when OPA answers 404, after a restart of OPA alone, the API publishes the
+stored rules again (issue #421). An OPA it cannot reach is logged and checked again at the next period.

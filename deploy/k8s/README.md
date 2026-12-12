@@ -115,7 +115,7 @@ The shipped manifests are rendered into the selected namespace with installation
 ownership labels. The static Gateway resources are included only for Rossoctl.
 Postgres and verdict Secrets are generated once and preserved on reinstall.
 OPA's ConfigMap is compiled from
-`data_governance/risk/rules/_policy_data/rules_source.json`, with Rego and catalog
+sentry's shipped catalogue (`sentry/data/rules_source.json`), with Rego and catalog
 from the same source document. Postgres/PVC readiness precedes the receiver's
 migration init gate (ADR-0002); every Deployment, including collector and OPA,
 must become ready. The installer verifies the exact loaded policy, a decision
@@ -124,6 +124,12 @@ endpoint response and the real UI access URL before success.
 The shared receiver/UI image stays torch-free. The classifier/verdict image has
 CPU torch selected through the explicit repository index, real Git LFS weights,
 tokenizer cache and classification config baked together (ADR-0022/0023).
+Both images install sentry (`s-and-p-team/sentry`, dg's platform-free core:
+classification, the rule schema and compiler, the destination catalogue, OPA's input
+and client, the stores; sentry#13), a git dependency on the public repo pinned to a
+commit (`[tool.uv.sources]` in `pyproject.toml`). Both images' builder stage clones it
+(git is installed there, not in the runtime stage), so a build needs github.com
+reachable and no local sentry checkout.
 `build-and-load.sh` is the image-only helper; normal deployment uses `dg.sh`,
 which also performs prerequisites, policy/configuration and readiness. Direct
 `kubectl apply -f deploy/k8s/` applies the legacy platform templates and bypasses

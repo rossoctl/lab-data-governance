@@ -20,7 +20,7 @@ commits atomically with the stream's cursor advance.
 **Tiers.** The policy is asked per tier of evidence on one snapshot
 (:func:`labels.tiers`: classification; with inherited labels on, the labels known
 inside the conversation; with the cross switch on too, the crossed labels), and the
-record takes :func:`utils.strictest` of them: a later tier never relaxes an earlier
+record takes :func:`~sentry.data_rules.opa_input.strictest` of them: a later tier never relaxes an earlier
 one, and a new snapshot asks every tier again, so a correction of the evidence may.
 A lower tier the policy cannot answer never discards a known block (:func:`_decide`).
 Each version gets one ``interaction_risk_tiers`` row in the same write: the tier that
@@ -28,7 +28,8 @@ decided it, and ``late`` when it is stricter than the latest earlier version tha
 evidenced the same legs (a finding after the same evidence could have been answered;
 counted by ``late_findings_total``). The record itself is what it was before tiers whenever
 the policy never relaxes on more evidence (on ``ENFORCEMENT_ORDER``, where an enforcement type
-it does not rank, or none, ranks with ``allow``, so a lower tier's allow never replaces it).
+it does not rank, or none, is restrictive, sentry's fail-closed rank: no lower tier's permissive
+answer replaces it, and a version going from allow to it is late).
 
 Concurrent recomputes of one interaction are serialized, not retried. Both
 writes (the policy decision and the risk record) are a read → compare →
@@ -56,13 +57,14 @@ import dataclasses
 import json
 from collections.abc import Callable
 
+from sentry.data_rules import labels, opa_input as oi
+from sentry.data_rules.opa import OpaClient, OpaError
+from sentry.data_rules.rego import FALLBACK_RULE_ID
+
 from data_governance import db
 from data_governance.processors.leg_ready import metrics as leg_ready_metrics
 from data_governance.risk import destinations
-from data_governance.risk.engine import labels, utils
 from data_governance.risk.engine.evidence import gather_evidence
-from data_governance.risk.engine.opa import OpaClient, OpaError
-from data_governance.risk.rules.rego import FALLBACK_RULE_ID
 
 __all__ = ["RecordWrite", "compute_interaction_risk", "prepare_early_block", "prepare_interaction_risk"]
 
@@ -150,7 +152,7 @@ _ANY_SAME_LEGS_RECORD_SQL = (
 @dataclasses.dataclass(frozen=True)
 class _StoredDecision:
     version: int
-    decision: utils.PolicyDecision
+    decision: oi.PolicyDecision
     evidence_fingerprint: str
 
 
@@ -168,7 +170,7 @@ def _row_to_stored_decision(row: tuple) -> _StoredDecision:
     ) = row
     return _StoredDecision(
         version=version,
-        decision=utils.PolicyDecision(
+        decision=oi.PolicyDecision(
             risk_level=risk_level,
             enforcement_type=enforcement_type,
             allowed_actions=list(allowed_actions or []),
@@ -182,7 +184,7 @@ def _row_to_stored_decision(row: tuple) -> _StoredDecision:
 
 
 def _decision_params(
-    *, interaction_id: str, decision: utils.PolicyDecision, evidence_fingerprint: str
+    *, interaction_id: str, decision: oi.PolicyDecision, evidence_fingerprint: str
 ) -> dict:
     return {
         "interaction_id": interaction_id,
@@ -192,7 +194,7 @@ def _decision_params(
         "explanation": decision.explanation,
         "triggered_rules": decision.triggered_rules,
         "confidence": (
-            str(utils.quantize_confidence(decision.confidence))
+            str(oi.quantize_confidence(decision.confidence))
             if decision.confidence is not None
             else None
         ),
@@ -203,7 +205,7 @@ def _decision_params(
 
 def _cached_decision(
     tx: db.Transaction, interaction_id: str, fingerprint: str
-) -> utils.PolicyDecision | None:
+) -> oi.PolicyDecision | None:
     """The interaction's latest stored decision when it was made from the
     evidence *fingerprint* names, else ``None``."""
     row = tx.fetch_one(_LATEST_DECISION_SQL, (interaction_id,))
@@ -213,8 +215,10 @@ def _cached_decision(
     return stored.decision if stored.evidence_fingerprint == fingerprint else None
 
 
-def _opa_input(evidence, inherited: labels.Inherited | None, catalogue=None) -> dict:
-    return utils.build_opa_input(
+def _opa_input(evidence, inherited: labels.Inherited | None, catalogue: destinations.Catalogue) -> dict:
+    """OPA's input for *evidence* at one tier (*inherited*), its destinations resolved
+    through *catalogue*: sentry's builder requires one, so every path passes it."""
+    return oi.build_opa_input(
         legs=evidence.legs,
         span_ids=evidence.span_ids,
         classifications=evidence.classifications,
@@ -227,9 +231,9 @@ def _opa_input(evidence, inherited: labels.Inherited | None, catalogue=None) -> 
     )
 
 
-def _ask(opa_client: OpaClient, interaction_id: str, opa_input: dict) -> utils.PolicyDecision:
+def _ask(opa_client: OpaClient, interaction_id: str, opa_input: dict) -> oi.PolicyDecision:
     opa_decision = opa_client.evaluate(interaction_id=interaction_id, opa_input=opa_input)
-    return utils.PolicyDecision(
+    return oi.PolicyDecision(
         risk_level=opa_decision.risk_level,
         enforcement_type=opa_decision.enforcement_type,
         allowed_actions=opa_decision.allowed_actions,
@@ -240,9 +244,9 @@ def _ask(opa_client: OpaClient, interaction_id: str, opa_input: dict) -> utils.P
     )
 
 
-def _decide(*, interaction_id: str, opa_client: OpaClient, evidence) -> tuple[utils.PolicyDecision, int]:
+def _decide(*, interaction_id: str, opa_client: OpaClient, evidence) -> tuple[oi.PolicyDecision, int]:
     """The decision of one snapshot asked per tier of evidence (:func:`labels.tiers`)
-    and the tier that decided it (:func:`utils.strictest`). The highest tier is the
+    and the tier that decided it (:func:`~sentry.data_rules.opa_input.strictest`). The highest tier is the
     full evidence, decided as before through the cached decision
     (:func:`_get_or_refresh_decision`); a lower tier is asked only when its input
     differs from the tier below it and from the full evidence, and is not cached.
@@ -258,7 +262,7 @@ def _decide(*, interaction_id: str, opa_client: OpaClient, evidence) -> tuple[ut
     catalogue = destinations.current()
     top = _get_or_refresh_decision(interaction_id=interaction_id, opa_client=opa_client, evidence=evidence)
     inputs = [_opa_input(evidence, view, catalogue) for view in views]
-    decisions: list[utils.PolicyDecision] = []
+    decisions: list[oi.PolicyDecision] = []
     try:
         for k, opa_input in enumerate(inputs[:-1]):
             if opa_input == inputs[-1]:
@@ -268,12 +272,12 @@ def _decide(*, interaction_id: str, opa_client: OpaClient, evidence) -> tuple[ut
             else:
                 decisions.append(_ask(opa_client, interaction_id, opa_input))
     except OpaError:
-        decision, tier = utils.strictest(decisions + [top])
+        decision, tier = oi.strictest(decisions + [top])
         if decision.enforcement_type != "block":
             raise
         full_at = next(k for k in range(len(decisions), len(inputs)) if inputs[k] == inputs[-1])
         return decision, tier if tier < len(decisions) else full_at
-    return utils.strictest(decisions + [top])
+    return oi.strictest(decisions + [top])
 
 
 def _get_or_refresh_decision(
@@ -282,7 +286,7 @@ def _get_or_refresh_decision(
     opa_client: OpaClient,
     evidence,
     catalogue=None,
-) -> utils.PolicyDecision:
+) -> oi.PolicyDecision:
     """Reuse the cached decision when the evidence fingerprint is unchanged;
     otherwise call OPA and persist a new decision version.
 
@@ -302,7 +306,7 @@ def _get_or_refresh_decision(
     """
     if catalogue is None:
         catalogue = destinations.current()
-    fingerprint = utils.fingerprint(
+    fingerprint = oi.fingerprint(
         evidence.legs,
         evidence.classifications,
         evidence.anchor,
@@ -378,9 +382,9 @@ def _record_params(
     parent_interaction_id: str | None,
     caller_entity_id: str | None,
     callee_entity_id: str | None,
-    legs: list[utils.LegEvidence],
+    legs: list[oi.LegEvidence],
     classifications: dict,
-    decision: utils.PolicyDecision,
+    decision: oi.PolicyDecision,
     inherited: labels.Inherited | None = None,
 ) -> tuple[dict, dict]:
     """Build the params dict for both the insert and the idempotency
@@ -400,9 +404,9 @@ def _record_params(
     catalog rule fired, 0 when only the fallback did (#222's definition: a
     policy event is an evaluation that returned at least one triggered rule).
     """
-    legs_evidenced = utils.legs_evidenced(legs)
-    classification_summary = utils.classification_summary(classifications, inherited)
-    confidence = utils.quantize_confidence(decision.confidence)
+    legs_evidenced = oi.legs_evidenced(legs)
+    classification_summary = oi.classification_summary(classifications, inherited)
+    confidence = oi.quantize_confidence(decision.confidence)
     fired_rule_ids = [r for r in decision.triggered_rules if r != FALLBACK_RULE_ID]
     policy_event_count = 1 if fired_rule_ids else 0
     normalized = {
@@ -493,7 +497,7 @@ def prepare_interaction_risk(
             return
         previous = tx.fetch_one(_PREVIOUS_SAME_LEGS_DECISION_SQL, (interaction_id, params["legs_evidenced"]))
         (version,) = tx.fetch_one(_INSERT_RISK_RECORD_SQL + " RETURNING version", params)
-        late = previous is not None and utils.stricter(decision.enforcement_type, previous[0])
+        late = previous is not None and oi.stricter(decision.enforcement_type, previous[0])
         tx.execute(_INSERT_TIER_SQL, (interaction_id, version, tier, late))
         if late:
             leg_ready_metrics.late_findings_total.inc()
@@ -512,7 +516,7 @@ def prepare_early_block(interaction_id: str, *, opa_client: OpaClient) -> Record
     so nothing inherited reaches the policy or the record (the evidence is gathered
     as ever; what is inherited in it is left out). A response leg that exists already
     (the gate gave up at its limit) is evidenced as it stands, classified or pending. A block on it stands whatever the later tiers find
-    (:func:`utils.strictest`); any other decision could still be made stricter, so it
+    (:func:`~sentry.data_rules.opa_input.strictest`); any other decision could still be made stricter, so it
     is not written and the gate is not answered.
 
     The policy is asked once and the answer is not cached, as a lower tier's never

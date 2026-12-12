@@ -65,7 +65,7 @@ from typing import Literal
 from data_governance import db
 from data_governance.risk import config
 from data_governance.risk.rules import catalog
-from data_governance.risk.rules.catalog import RISK_LEVEL_ORDER
+from sentry.severity import RISK_LEVEL_ORDER
 
 __all__ = [
     "ALERTABLE_LEVELS",

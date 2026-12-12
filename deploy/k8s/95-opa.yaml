@@ -13,13 +13,14 @@
 # Policy loading: the pod mounts the `opa-policy` ConfigMap at /policies and
 # starts `opa run --server /policies`. The ConfigMap is created by
 # deploy/create-opa-configmap.sh, which COMPILES the canonical rule catalog
-# (data_governance/risk/rules/_policy_data/rules_source.json) to Rego via the
-# in-repo compiler (data_governance.risk.rules.compile, issue #173) — it is
+# (sentry's package data, sentry/data/rules_source.json) to Rego via sentry's
+# compiler (sentry.data_rules.compile, issue #173) — it is
 # deliberately NOT embedded here, so the catalog stays the single source of
 # truth and cannot drift from a second copy pasted into YAML. A policy change
 # is: edit the catalog, re-run the script, restart the pod. The ConfigMap
 # (and so the policy) survives pod restarts; real-OPA coverage for the
-# compiled policy runs via tests/risk/rules/test_rego_opa.py (-m opa).
+# compiled policy runs in sentry's tests/data_rules/test_rego_opa.py and dg's
+# tests/risk/rules/test_policy_text_scenarios.py (-m opa).
 #
 # OPA's REST API is unauthenticated and can replace or delete the loaded
 # policy, so ingress is restricted to the leg-ready consumer by

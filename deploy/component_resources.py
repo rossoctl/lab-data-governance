@@ -22,6 +22,28 @@ def namespace_peer(namespace: str, pod: str | None = None) -> dict:
     return result
 
 
+API = "data-governance-ui"
+LEG_READY = "data-governance-leg-ready"
+
+
+def written_policies_on(docs: list[dict]) -> bool:
+    """Whether the rendered API Deployment runs written policies (``RISK_WRITTEN_POLICIES=on``,
+    issue #394): then it publishes OPA's policy and must reach OPA."""
+    for doc in docs:
+        if doc.get("kind") == "Deployment" and doc["metadata"]["name"] == API:
+            for container in doc["spec"]["template"]["spec"].get("containers", []):
+                for env in container.get("env", []):
+                    if env.get("name") == "RISK_WRITTEN_POLICIES" and env.get("value") == "on":
+                        return True
+    return False
+
+
+def opa_peers(namespace: str, written: bool) -> list[dict]:
+    """OPA's ingress peers: the leg-ready consumer, and the API only with written policies on
+    (deploy/k8s/written-policies/opa-ingress-api.yaml is the same rule for a plain apply)."""
+    return [namespace_peer(namespace, LEG_READY)] + ([namespace_peer(namespace, API)] if written else [])
+
+
 def network_policy(name: str, pod: str, namespace: str, peers: list[dict], ports: list[int]) -> dict:
     return {
         "apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy",
@@ -158,6 +180,13 @@ def render(root: Path, args, installation: str, config: dict, *, registry_delive
                 if args.storage_class is not None:
                     claim["spec"]["storageClassName"] = args.storage_class
         meta.setdefault("labels", {}).update(PART_OF | {OWNER: installation})
+    written = written_policies_on(docs)
+    if written:
+        # The manifest's OPA ingress admits leg-ready alone; the API publishes written
+        # policies, so it is admitted beside it (written-policies/opa-ingress-api.yaml).
+        for doc in docs:
+            if doc["kind"] == "NetworkPolicy" and doc["metadata"]["name"] == "data-governance-opa-ingress":
+                doc["spec"]["ingress"][0]["from"].append({"podSelector": {"matchLabels": {"app.kubernetes.io/name": API}}})
     known = {doc["metadata"]["name"] for doc in docs if doc["kind"] in {"Deployment", "StatefulSet"}}
     if (set(config.get("resources", {})) | set(config.get("replicas", {}))) - known:
         raise InstallError("--config names an unknown workload")
@@ -173,8 +202,7 @@ def render(root: Path, args, installation: str, config: dict, *, registry_delive
                            [namespace_peer(ns) for ns in workloads], [8080]),
             network_policy("data-governance-postgres-ingress", POSTGRES, namespace,
                            [namespace_peer(namespace)], [5432]),
-            network_policy("data-governance-opa-ingress", "opa", namespace,
-                           [namespace_peer(namespace, "data-governance-leg-ready")], [8181]),
+            network_policy("data-governance-opa-ingress", "opa", namespace, opa_peers(namespace, written), [8181]),
         ])
     for doc in docs:
         doc["metadata"].setdefault("labels", {}).update(PART_OF | {OWNER: installation})

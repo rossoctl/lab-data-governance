@@ -5,8 +5,8 @@ places in one output, and one span read as two types upstream."""
 from __future__ import annotations
 
 from data_governance.label_lineage import find, fold
-from data_governance.label_lineage.summary import summarize
-from data_governance.label_lineage.units import ProjectedPayload, Site, at_origin, units_of
+from sentry.label_lineage.summary import summarize
+from sentry.label_lineage.units import ProjectedPayload, Site, at_origin, units_of
 
 STORE = Site("T", "ix-store", "response", "h-store")
 CARRIER = Site("T", "ix-b", "request", "h-b")

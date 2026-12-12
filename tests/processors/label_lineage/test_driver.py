@@ -492,7 +492,7 @@ def _spy(monkeypatch) -> Counter:
 def _reclassify(dsn: str, t: fold.TraceInput, leg: int, *marks: tuple[str, str]) -> None:
     """Replace the classification of *t*'s leg *leg* by one with *marks* only, and queue *t* (ADR-0024's runbook
     re-derives nothing by itself: an operator queues the trace)."""
-    from data_governance.processors.classification.projection import project
+    from sentry.classification.projection import project
     from tests.label_lineage.test_cross import _findings
     h = t.legs[leg].payload_hash
     with psycopg.connect(dsn) as conn:

@@ -1,27 +1,28 @@
 """Evidence gathering — the DB-reading I/O shell for the interaction risk
 computation engine (issue #101).
 
-Reads everything :mod:`data_governance.risk.engine.utils`'s pure
+Reads everything :mod:`sentry.data_rules.opa_input`'s pure
 functions need for one interaction: its identity row, its legs (in ``seq``
 order — the same cursor order ``leg_ready/driver.py`` drains in), the span
 set evidencing it, and — per leg with a payload — the joined classification
 verdict from ``payload_classifications`` (keyed by ``content_hash``, mirroring
 the existing ``leg_ready/driver.py`` join on ``payload_hash``).
 
-Deliberately returns :class:`utils.LegEvidence` / reuses
-:class:`utils.PENDING` / :class:`utils.NO_PAYLOAD` rather than
+Deliberately returns :class:`~sentry.data_rules.opa_input.LegEvidence` / reuses
+:class:`~sentry.data_rules.opa_input.PENDING` / :class:`~sentry.data_rules.opa_input.NO_PAYLOAD` rather than
 inventing a parallel shape — this module's whole job is to produce exactly
-what ``utils.py`` already consumes.
+what ``opa_input`` already consumes.
 """
 
 from __future__ import annotations
 
 import dataclasses
 
+from sentry.classification.verdict import Verdict
+from sentry.data_rules import labels, opa_input as oi
+
 from data_governance import db
-from data_governance.processors.classification.verdict import Verdict
 from data_governance.risk import config
-from data_governance.risk.engine import labels, utils
 
 __all__ = ["Evidence", "InteractionNotFoundError", "gather_evidence"]
 
@@ -33,19 +34,19 @@ class InteractionNotFoundError(Exception):
 @dataclasses.dataclass(frozen=True)
 class Evidence:
     """Everything gathered for one interaction, ready to feed
-    :mod:`utils`'s pure functions."""
+    :mod:`~sentry.data_rules.opa_input`'s pure functions."""
 
     interaction_id: str
     trace_id: str
     caller_entity_id: str | None
     callee_entity_id: str | None
-    legs: list[utils.LegEvidence]
+    legs: list[oi.LegEvidence]
     span_ids: list[str]
     classifications: dict[str, Verdict | object]
     # Issue #163 additions, defaulted and last so pre-existing construction
     # sites (and tests) remain valid.
     parent_interaction_id: str | None = None
-    anchor: utils.AnchorFacts | None = None
+    anchor: oi.AnchorFacts | None = None
     # The label-lineage edges into each leg (RISK_INHERITED_LABELS=on); None
     # when off, so nothing downstream changes shape.
     inherited: labels.Inherited | None = None
@@ -95,10 +96,10 @@ _CLASSIFICATION_SQL = (
 )
 
 
-def _fetch_legs(tx: db.Transaction, interaction_id: str) -> list[utils.LegEvidence]:
+def _fetch_legs(tx: db.Transaction, interaction_id: str) -> list[oi.LegEvidence]:
     rows = tx.fetch_all(_LEGS_SQL, (interaction_id,))
     return [
-        utils.LegEvidence(leg_type=r[0], payload_hash=r[1]) for r in rows
+        oi.LegEvidence(leg_type=r[0], payload_hash=r[1]) for r in rows
     ]
 
 
@@ -142,7 +143,7 @@ def _roles_or_none(value: object) -> tuple[str, ...] | None:
     return tuple(roles) or None
 
 
-def _fetch_anchor(tx: db.Transaction, interaction_id: str) -> utils.AnchorFacts | None:
+def _fetch_anchor(tx: db.Transaction, interaction_id: str) -> oi.AnchorFacts | None:
     """The wire facts of the interaction's anchor (request) span, or ``None``
     when the interaction has no anchor span or the anchor carries none of the
     sidecar's ``lineage.*`` facts (a non-sidecar derivation) — honest
@@ -151,7 +152,7 @@ def _fetch_anchor(tx: db.Transaction, interaction_id: str) -> utils.AnchorFacts 
     if row is None:
         return None
     attributes = row[0] or {}
-    facts = utils.AnchorFacts(
+    facts = oi.AnchorFacts(
         direction=_str_or_none(attributes.get("lineage.direction")),
         peer_host=_str_or_none(attributes.get("lineage.peer.host")),
         self_id=_str_or_none(attributes.get("lineage.self.id")),
@@ -160,7 +161,7 @@ def _fetch_anchor(tx: db.Transaction, interaction_id: str) -> utils.AnchorFacts 
         principal_sub=_str_or_none(attributes.get("lineage.principal.sub")),
         principal_roles=_roles_or_none(attributes.get("lineage.principal.roles")),
     )
-    if facts == utils.AnchorFacts():
+    if facts == oi.AnchorFacts():
         return None
     return facts
 
@@ -183,7 +184,7 @@ _INHERITED_SQL = (
 
 
 def _fetch_inherited(
-    tx: db.Transaction, interaction_id: str, legs: list[utils.LegEvidence], mode: str, cross: bool = False
+    tx: db.Transaction, interaction_id: str, legs: list[oi.LegEvidence], mode: str, cross: bool = False
 ) -> labels.Inherited:
     """The label-lineage edges into the interaction's legs at their current
     payloads, each with how surely it was carried when it rests on a crossing — one
@@ -202,16 +203,16 @@ def _fetch_inherited(
 
 
 def _gather_classifications(
-    tx: db.Transaction, legs: list[utils.LegEvidence]
+    tx: db.Transaction, legs: list[oi.LegEvidence]
 ) -> dict[str, Verdict | object]:
     classifications: dict[str, Verdict | object] = {}
     for leg in legs:
         if leg.payload_hash is None:
-            classifications[leg.leg_type] = utils.NO_PAYLOAD
+            classifications[leg.leg_type] = oi.NO_PAYLOAD
             continue
         verdict = _fetch_classification(tx, leg.payload_hash)
         classifications[leg.leg_type] = (
-            verdict if verdict is not None else utils.PENDING
+            verdict if verdict is not None else oi.PENDING
         )
     return classifications
 

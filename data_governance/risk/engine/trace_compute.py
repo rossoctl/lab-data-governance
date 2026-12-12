@@ -7,7 +7,7 @@ It only needs a ``trace_id``:
 
     gather the trace's current (latest-version per interaction_id)
     interaction risk records -> aggregate (FR-DAS-021, via
-    ``trace_aggregate.aggregate_trace_risk``) -> write a new
+    ``sentry.data_rules.trace.aggregate_trace_risk``) -> write a new
     ``trace_risk_records`` version, but only when the computed record
     actually differs from the latest stored one (mirrors #101's
     ``compute.py`` FR-DAS-014 idempotency discipline). A prior version is
@@ -32,7 +32,7 @@ always just the best current estimate.
 
 Each written record also persists which rollup mode produced it —
 ``aggregate.risk_level_mode``/``enforcement_type_mode`` (see
-``trace_aggregate.py``) go into ``risk_compounding_mode``/
+``sentry.data_rules.trace``) go into ``risk_compounding_mode``/
 ``enforcement_aggregation_mode`` respectively. Both are included in the
 idempotency comparison, so a trace's very first recompute after this modes
 column landed writes one extra version (stored ``NULL`` vs. the newly
@@ -44,13 +44,15 @@ from __future__ import annotations
 
 from decimal import Decimal
 
-from data_governance import db
-from data_governance.processors.trace_lock import lock_trace
-from data_governance.risk.engine.trace_aggregate import (
+from sentry.data_rules.trace import (
     CurrentInteractionRisk,
     TraceRiskAggregate,
     aggregate_trace_risk,
 )
+
+from data_governance import db
+from data_governance.processors.trace_lock import lock_trace
+from data_governance.risk import config
 
 __all__ = ["compute_trace_risk"]
 
@@ -228,7 +230,11 @@ def _compute_in(tx: db.Transaction, trace_id: str) -> None:
     lock_trace(tx, trace_id)
     tx.execute(_LOCK_SQL, (f"risk:trace:{trace_id}",))
     current_records = _fetch_current_records(tx, trace_id)
-    aggregate = aggregate_trace_risk(current_records)
+    aggregate = aggregate_trace_risk(
+        current_records,
+        risk_level_mode=config.TRACE_AGGREGATION_RISK_LEVEL_MODE,
+        enforcement_type_mode=config.TRACE_AGGREGATION_ENFORCEMENT_TYPE_MODE,
+    )
     params, normalized = _record_params(trace_id, aggregate)
 
     latest_row = tx.fetch_one(_LATEST_TRACE_RECORD_SQL, (trace_id,))
