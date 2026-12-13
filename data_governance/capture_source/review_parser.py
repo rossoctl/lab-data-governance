@@ -10,6 +10,8 @@ from decimal import Decimal
 
 from data_governance.json_numbers import decimal_number
 
+from .bounded_json import OMITTED, JsonRecovery
+
 
 _JSON_WHITESPACE = re.compile(r"[ \t\r\n]*")
 _MEMBER_SEPARATOR = re.compile(r"[ \t\r\n]*:")
@@ -242,21 +244,20 @@ class ReviewParser:
             return
         limit = self._scan_limits(text)
         if limit:
-            self._view["status"] = "limited"
-            self._limited(limit, "JSON interpretation reached a structural resource limit.", "")
-            return
-        try:
-            payload = _json(text)
-        except (ValueError, RecursionError):
-            if transport_ended:
-                self._view["status"] = "failed"
-                self._diagnostic("malformed_json", "Captured payload is not valid supported JSON.", "")
-                return
-            payload, pointer = _object_prefix(text)
-            self._inventory_unknown = True
-            self._diagnostic(
-                "incomplete_json", "The retained prefix does not contain a complete JSON response.", pointer,
-            )
+            payload = self._recover_limited_json(text, limit)
+        else:
+            try:
+                payload = _json(text)
+            except (ValueError, RecursionError):
+                if transport_ended:
+                    self._view["status"] = "failed"
+                    self._diagnostic("malformed_json", "Captured payload is not valid supported JSON.", "")
+                    return
+                payload, pointer = _object_prefix(text)
+                self._inventory_unknown = True
+                self._diagnostic(
+                    "incomplete_json", "The retained prefix does not contain a complete JSON response.", pointer,
+                )
         request_keys = {"input", "instructions", "tools", "previous_response_id", "conversation"}
         responses_shape = isinstance(payload, dict) and (
             bool(request_keys & payload.keys()) if self.phase == "request"
@@ -265,7 +266,7 @@ class ReviewParser:
         if not responses_shape:
             if isinstance(payload, dict):
                 self.client_metadata = payload.get("client_metadata")
-            if not transport_ended and self._inventory_unknown:
+            if limit or (not transport_ended and self._inventory_unknown):
                 return
             self._view["status"] = "unsupported"
             self._diagnostic("unsupported_format", "JSON is not a recognized Responses payload or error envelope.",
@@ -310,6 +311,27 @@ class ReviewParser:
                         item["source"]["json_pointer"], severity="informational", partial=False, source=item["source"],
                     )
         self._seen_item_ids.clear()
+
+    def _recover_limited_json(self, text, limit):
+        def report(code, pointer):
+            if self.phase == "request" and pointer in {"/input", "/instructions"}:
+                self._matching_limited = True
+            self._diagnostic_limit_once(code, "JSON interpretation reached a structural resource limit.", pointer)
+
+        payload = JsonRecovery(text, self.limits, _JSON_DECODER, report).payload()
+        if self._view["status"] != "limited":
+            report(limit, "")
+        return payload
+
+    def _diagnostic_limit_once(self, code, message, pointer):
+        if code not in self._omission_codes:
+            self._omission_codes.add(code)
+            self._limited(code, message, pointer)
+
+    def _structural_omission(self, section):
+        self._omissions[section] = self._omissions.get(section, 0) + 1
+        if section == "items":
+            self._matching_limited = True
 
     def _scan_limits(self, text):
         depth = nodes = scalar_chars = 0
@@ -403,7 +425,9 @@ class ReviewParser:
             return
         for index, value in enumerate(values):
             item_pointer = pointer + "/" + str(index)
-            if isinstance(value, dict) and value.get("type") == "additional_tools":
+            if value is OMITTED:
+                self._structural_omission("items")
+            elif isinstance(value, dict) and value.get("type") == "additional_tools":
                 self._tools(value.get("tools"), item_pointer + "/tools")
             elif self._can_item(item_pointer):
                 self._append_item(value, item_pointer, target, instruction)
@@ -601,6 +625,9 @@ class ReviewParser:
             return
         for index, value in enumerate(values):
             tool_pointer = pointer + "/" + str(index)
+            if value is OMITTED:
+                self._structural_omission("tools")
+                continue
             if len(self._view["tools"]) >= self.limits["max_tools"]:
                 self._omit(
                     "tools", "tool_limit", "Tool definitions reached their item limit.", tool_pointer,
@@ -727,9 +754,7 @@ class ReviewParser:
 
     def _omit(self, section, code, message, pointer, *, count=1):
         self._omissions[section] = self._omissions.get(section, 0) + count
-        if code not in self._omission_codes:
-            self._omission_codes.add(code)
-            self._limited(code, message, pointer)
+        self._diagnostic_limit_once(code, message, pointer)
 
     def _can_item(self, pointer):
         if len(self._view["items"]) + len(self._view["context"]) >= self.limits["max_items"]:

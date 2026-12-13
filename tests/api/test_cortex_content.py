@@ -10,8 +10,9 @@ import time
 from contextlib import contextmanager
 
 import httpx
+import pytest
 
-from tests.api.test_cortex_capture import _COLLECTION, _SOURCE, _request
+from tests.api.test_cortex_capture import _COLLECTION, _SOURCE, _diagnostics, _request
 
 
 @contextmanager
@@ -191,3 +192,51 @@ def test_request_interpretation_cap_counts_decoded_body_and_framing(api_server, 
             rejected = api.get(_content_link(api, process, "unsupported")).json()["data"]
             assert rejected["status"] == "unsupported"
             assert rejected["projection"] == rejected["analysis"] == "unavailable"
+
+
+@pytest.mark.parametrize("limit,settings,body,expected,omitted", [
+    (
+        "nesting_limit", {"CAPTURE_MAX_DEPTH": "8"},
+        b'{"instructions":"keep instruction","unrelated":' + b'[' * 900 + b'0' + b']' * 900
+        + b',"input":"keep prompt"}',
+        [("/instructions", "keep instruction"), ("/input", "keep prompt")], 0,
+    ),
+    (
+        "number_limit", {},
+        b'{"input":[{"type":"message","content":"keep first"},'
+        b'{"type":"function_call_output","call_id":"wide","output":{"value":' + b'1' * 5000
+        + b'}},{"type":"message","content":"keep third"}]}',
+        [("/input/0", "keep first"), ("/input/2", "keep third")], 1,
+    ),
+    (
+        "json_node_limit", {"CAPTURE_MAX_JSON_NODES": "5"},
+        b'{"input":[{"type":"message","content":"keep first"},{"type":"message","content":"beyond budget"}]}',
+        [("/input/0", "keep first")], 1,
+    ),
+], ids=["nesting", "number", "nodes"])
+def test_structural_limits_preserve_usable_content_and_original_locations(
+    api_server, configured_db, limit, settings, body, expected, omitted,
+):
+    request = _request(body)
+    request["headers"] |= {"X-Codex-Session-Id": ["session"], "Thread-Id": ["thread"]}
+    with (
+        httpx.Client(base_url=f"http://127.0.0.1:{api_server.port}") as api,
+        _processor(configured_db, **settings) as process,
+    ):
+        assert api.post(_COLLECTION, json=request).status_code == 201
+        view = api.get(_content_link(api, process)).json()["data"]
+        assert view["status"] == "limited"
+        assert view["coverage"]["inventory"] == "unknown"
+        assert view["coverage"]["extraction_omitted"] is True
+        assert view["coverage"]["counts"]["items"] == {
+            "encountered": None, "accounted": len(expected) + omitted, "represented": len(expected),
+            "reference_only": 0, "opaque": 0, "unsupported": 0, "omitted": omitted,
+        }
+        assert [(item["source"]["json_pointer"], item["content"][0]["text"]) for item in view["items"]] == expected
+        assert limit in {diagnostic["code"] for diagnostic in view["diagnostics"]}
+        capture = _diagnostics(api)["request-1"]
+        interaction = api.get(capture["links"]["interaction"]).json()["data"]
+        leg, = interaction["legs"]
+        native = api.get(f"/api/payloads/{leg['payload_hash']}").json()["content"]
+        assert [item["content"][0]["text"] for item in native["items"]] == [text for _, text in expected]
+        assert api.get(capture["links"]["raw"]).content == body
