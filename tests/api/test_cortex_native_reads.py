@@ -83,6 +83,18 @@ def test_source_detail_embeds_evidence_and_pages_original_messages(api_server, c
         assert "evidence_next" not in second["links"]
 
 
+def test_entity_catalogue_counts_participant_evidence(api_server, configured_db):
+    with httpx.Client(base_url=f"http://127.0.0.1:{api_server.port}") as api, _processor(configured_db) as process:
+        _publish(api, process, "first", "shared-model")
+        _publish(api, process, "second", "shared-model")
+
+        catalogue = api.get(_SOURCE + "/entities").json()
+        model, = [entity for entity in catalogue["items"] if entity["display_name"] == "shared-model"]
+        summary = catalogue["source_facts"][model["id"]]
+        detail = api.get(summary["links"]["detail"]).json()
+        assert summary["evidence_count"] == detail["source_facts"][model["id"]]["evidence"]["count"] == 2
+
+
 def test_source_only_publication_invalidates_old_native_reads(api_server, configured_db):
     with httpx.Client(base_url=f"http://127.0.0.1:{api_server.port}") as api, _processor(configured_db) as process:
         _publish(api, process, "request-1", "asked")

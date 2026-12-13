@@ -257,7 +257,7 @@ class Browse:
     def facts(self, plural: str, ids: list[str]) -> dict:
         counts = self.tx.fetch_all(
             _EVIDENCE + "SELECT native_id, count(*) FROM evidence GROUP BY native_id",
-            {"source": self.source_id, "kind": plural.removesuffix("s"), "ids": ids},
+            {"source": self.source_id, "kind": {"entities": "entity", "interactions": "interaction"}[plural], "ids": ids},
         )
         by_id = dict(counts)
         return {
