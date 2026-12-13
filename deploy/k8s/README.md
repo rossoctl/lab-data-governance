@@ -113,7 +113,9 @@ adjust the resource configuration for the target host and workload.
 
 The shipped manifests are rendered into the selected namespace with installation
 ownership labels. The static Gateway resources are included only for Rossoctl.
-Postgres and verdict Secrets are generated once and preserved on reinstall.
+Postgres, verdict and writer-token Secrets (`dg-writer-tokens`, one token per policy writer, docs/cli.md) are
+generated once and preserved on reinstall. The written-policies switch and the internal whitelist are ConfigMap
+`dg-risk-settings` (38-risk-settings.yaml), read by the API, the risk engine and the alerts.
 OPA's ConfigMap is compiled from
 sentry's shipped catalogue (`sentry/data/rules_source.json`), with Rego and catalog
 from the same source document. Postgres/PVC readiness precedes the receiver's

@@ -38,7 +38,18 @@ def port(value: str) -> int:
     return int(value)
 
 
+WRITER_TOKENS = "dg-writer-tokens"
+# The writers the installer gives a token when it creates WRITER_TOKENS: Sentry's onboarder,
+# which writes as "sentry" (docs/policy-text-rules.md section 2). Another writer is another key
+# of the Secret (docs/cli.md); a key the operator adds or rotates is never overwritten.
+INSTALLED_WRITERS = ("sentry",)
+
+
 def credential_keys(name: str) -> list[str]:
+    """The keys a credential Secret must hold, nonempty. The writer tokens hold one key per
+    writer, and none is required: with none, the API refuses every write."""
+    if name == WRITER_TOKENS:
+        return []
     return ["POSTGRES_DB", "POSTGRES_USER", "POSTGRES_PASSWORD"] if name == POSTGRES else ["secret"]
 
 
@@ -339,7 +350,7 @@ class Installation:
                                        "reuse its --storage-class/--storage-size (PVC expansion or migration is an operator storage operation)")
             if not kube.get("secret", POSTGRES, args.namespace):
                 raise InstallError("existing Postgres PVC has no credential Secret; restore the original Secret before reinstalling")
-        for name in (POSTGRES, "dg-verdict-secret"):
+        for name in (POSTGRES, "dg-verdict-secret", WRITER_TOKENS):
             existing = kube.get("secret", name, args.namespace)
             if existing:
                 self.check_owner(existing, adopt=args.adopt_existing)
@@ -354,7 +365,7 @@ class Installation:
             return
         if adopt and not labels.get(OWNER) and labels.get("app.kubernetes.io/part-of") == "data-governance":
             return
-        known_data = (doc["kind"] == "Secret" and doc["metadata"]["name"] in {POSTGRES, "dg-verdict-secret"}) or (
+        known_data = (doc["kind"] == "Secret" and doc["metadata"]["name"] in {POSTGRES, "dg-verdict-secret", WRITER_TOKENS}) or (
             doc["kind"] == "PersistentVolumeClaim" and doc["metadata"]["name"] == "data-" + POSTGRES + "-0") or (
             doc["kind"] == "ConfigMap" and doc["metadata"]["name"] == "opa-policy")
         if adopt and self.legacy_storage and known_data and not labels.get(OWNER):
@@ -381,6 +392,8 @@ class Installation:
         secrets_docs = [
             self.secret(POSTGRES, {"POSTGRES_DB": "data_governance", "POSTGRES_USER": "data_governance", "POSTGRES_PASSWORD": secrets.token_hex(32)}),
             self.secret("dg-verdict-secret", {"secret": secrets.token_hex(32)}),
+            # Each policy writer's bearer token (data_governance/risk/api/writers.py).
+            self.secret(WRITER_TOKENS, {writer: secrets.token_hex(32) for writer in INSTALLED_WRITERS}),
         ]
         pvc_key = {"apiVersion": "v1", "kind": "PersistentVolumeClaim", "name": "data-" + POSTGRES + "-0", "namespace": args.namespace}
         inventory = [resource_key(doc) for doc in self.docs + secrets_docs] + [pvc_key]

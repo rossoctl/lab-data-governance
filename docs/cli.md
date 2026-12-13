@@ -47,7 +47,31 @@ on a Rossoctl-mode install: a mode mismatch fails before mutation. A legacy
 unrecorded installation requires explicit `--adopt-existing` on install; only
 unowned resources carrying `app.kubernetes.io/part-of=data-governance`, plus known
 legacy PVC/credential/policy resources tied to the DG Postgres installation, can
-be adopted. Existing Postgres and verdict credentials are preserved.
+be adopted. Existing Postgres, verdict and writer credentials are preserved.
+
+### Policy writers' tokens
+
+With written policies on (`RISK_WRITTEN_POLICIES: "on"` in ConfigMap `dg-risk-settings`,
+[policy-text-rules.md](policy-text-rules.md) section 6), every write to the policy and destination
+endpoints needs a writer's bearer token. Install creates Secret `dg-writer-tokens` when it is absent,
+with one key, `sentry`, a fresh token for Sentry's onboarder (which writes as `sentry`), and never
+changes it afterwards. Each key of the Secret is one writer: the key is the writer's name (lower-case
+letters, digits, `.`, `_`, `-`; never `operator`) and the value its token. The API reads the mounted
+Secret at each write, so a writer added or a token rotated takes effect once the kubelet updates the
+mount, with no restart:
+
+```sh
+# a writer's token, for its own configuration
+kubectl -n data-governance get secret dg-writer-tokens -o jsonpath='{.data.sentry}' | base64 -d
+# give another writer (an operator's tool) its own token
+kubectl -n data-governance patch secret dg-writer-tokens --type merge \
+  -p "{\"stringData\":{\"operator-tool\":\"$(openssl rand -hex 32)\"}}"
+```
+
+The writer is the token's: a write names its writer only by its token, a writer replaces only the
+policies it wrote and only its own destination source (`/risk/destinations/<writer>`), and a write
+without a valid token is refused (401). With no token in the Secret, or no Secret, every write is
+refused (403) and the API logs why; reads need no token.
 
 To change a recorded shared collector or Gateway target, first uninstall with
 `--for-rossoctl --keep-data` using the original targets. Then reinstall with the

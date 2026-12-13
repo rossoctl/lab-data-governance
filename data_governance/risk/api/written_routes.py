@@ -10,11 +10,22 @@ Mounted only with ``RISK_WRITTEN_POLICIES=on``:
   writer's; ``GET /risk/destinations/resolve?host=``: what a host resolves
   to and which entry decided; ``PUT /risk/destinations/{source}``: replace
   that source's entries; ``DELETE /risk/destinations/{source}``: remove them.
+
+**Who may write** (:mod:`.writers`): every ``PUT`` and ``DELETE`` needs a writer's
+token (``Authorization: Bearer``; 401 without a valid one, 403 for every write when no
+writer token is configured). The writer is the token's, never the body's: a body whose
+``writer`` names another is refused (403), and the stored write records the token's.
+Each writer owns what it wrote: a scope whose stored policy another writer wrote is not
+replaced (403), and a writer's destination source is its own name, so
+``PUT``/``DELETE /risk/destinations/{source}`` of any other source is refused (403).
+The first write of a scope makes its writer the scope's. ``GET`` needs no token.
 """
 
 from __future__ import annotations
 
 import json
+import logging
+import threading
 from typing import Any
 
 from starlette.concurrency import run_in_threadpool
@@ -22,9 +33,55 @@ from starlette.requests import Request
 from starlette.responses import Response
 from starlette.routing import BaseRoute, Route
 
+from data_governance import db
 from data_governance.risk import destinations
-from data_governance.risk.api import http
+from data_governance.risk.api import http, writers
 from data_governance.risk.rules import written
+
+log = logging.getLogger(__name__)
+
+# A scope's owner is checked and its write made under one lock: this process's writes
+# one at a time (so a waiting write holds no connection), and every replica's through
+# a transaction-scoped advisory lock held until the write is done. Never sentry's
+# writers' lock, which its store takes on a connection of its own.
+_SCOPE_LOCK = threading.Lock()
+_SCOPE_LOCK_SQL = "SELECT pg_advisory_xact_lock(hashtextextended('dg:written-rules:owner', 0))"
+_SCOPE_WRITER_SQL = "SELECT writer FROM written_rules WHERE scope_kind = %s AND agent_name = %s"
+
+
+class _Forbidden(Exception):
+    pass
+
+
+def _forbidden(detail: str) -> Response:
+    return http.error_response(http.ApiError("forbidden", detail, status_code=403))
+
+
+def _writer(request: Request) -> str | Response:
+    """The writer the request's token names, or the refusal (module docstring)."""
+    known = writers.tokens()
+    if not known:
+        log.warning("written policies: a write was refused: no writer token is configured "
+                    "(Secret dg-writer-tokens, mounted at %s)", writers.tokens_dir())
+        return _forbidden("no writer token is configured: every write is refused")
+    writer = writers.writer_of(request.headers.get("authorization"), known)
+    if writer is None:
+        response = http.error_response(http.ApiError("unauthorized", "a writer's bearer token is required",
+                                                     status_code=401))
+        response.headers["WWW-Authenticate"] = "Bearer"
+        return response
+    return writer
+
+
+def _write_owned(body: dict, *, writer: str, scope_kind: str, agent_name: str) -> written.Write:
+    """:func:`written.write` of *body* as *writer*, refused (:class:`_Forbidden`) when
+    another writer's policy is stored for the scope."""
+    with _SCOPE_LOCK, db.transaction() as tx:
+        tx.execute(_SCOPE_LOCK_SQL)
+        row = tx.fetch_one(_SCOPE_WRITER_SQL, (scope_kind, agent_name))
+        if row is not None and row[0] != writer:
+            raise _Forbidden(f"this scope's policy was written by {row[0]!r}; only it may replace it")
+        return written.write({**body, "writer": writer}, scope_kind=scope_kind, agent_name=agent_name)
 
 
 async def _body(request: Request) -> Any:
@@ -42,12 +99,22 @@ def _refused(errors: list[str]) -> Response:
 
 
 async def _put_rules(request: Request, scope_kind: str, agent_name: str = "") -> Response:
+    writer = _writer(request)
+    if isinstance(writer, Response):
+        return writer
     try:
         body = await _body(request)
     except http.ApiError as exc:
         return http.error_response(exc)
+    if not isinstance(body, dict):
+        return _refused(["the body is a write: {policy, scope, rules, unclear}"])
+    if "writer" in body and body["writer"] != writer:
+        return _forbidden("the body's writer is not the token's: a writer writes as itself")
     try:
-        new = await run_in_threadpool(written.write, body, scope_kind=scope_kind, agent_name=agent_name)
+        new = await run_in_threadpool(_write_owned, body, writer=writer, scope_kind=scope_kind,
+                                      agent_name=agent_name)
+    except _Forbidden as exc:
+        return _forbidden(str(exc))
     except written.WriteRefused as exc:
         return _refused(exc.errors)
     except written.PublishFailed as exc:
@@ -98,6 +165,11 @@ async def _resolve_handler(request: Request) -> Response:
 
 async def _source_handler(request: Request) -> Response:
     source = request.path_params["source"]
+    writer = _writer(request)
+    if isinstance(writer, Response):
+        return writer
+    if source != writer and source != destinations.OPERATOR:
+        return _forbidden(f"a writer writes its own source, {writer!r}, not {source!r}")
     try:
         if request.method == "DELETE":
             removed = await run_in_threadpool(destinations.remove_written, source)
@@ -115,6 +187,9 @@ async def _source_handler(request: Request) -> Response:
 
 def routes() -> list[BaseRoute]:
     """Literal paths before ``{param}`` ones (``resolve`` before ``{source}``)."""
+    if not writers.tokens():
+        log.error("written policies are on and no writer token is configured (Secret dg-writer-tokens, "
+                  "mounted at %s): every write is refused until one is", writers.tokens_dir())
     return [
         Route("/risk/rules/written/organisation", endpoint=_organisation_handler, methods=["GET", "PUT"]),
         Route("/risk/rules/written/agents/{agent_name:str}", endpoint=_agent_handler, methods=["GET", "PUT"]),

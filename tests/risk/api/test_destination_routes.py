@@ -16,9 +16,9 @@ from data_governance.risk import destinations
 
 
 @pytest.fixture()
-def client(configured_db, monkeypatch) -> TestClient:
+def client(configured_db, monkeypatch, writer_tokens) -> TestClient:
     monkeypatch.setattr(risk_config, "WRITTEN_POLICIES", True)
-    return TestClient(build_app(publish_written_rules=False))
+    return TestClient(build_app(publish_written_rules=False), headers=writer_tokens("writer-a"))
 
 
 def _entry(pattern="tool.example", types=("external_api",), category="external", trust="UNTRUSTED_EXTERNAL"):

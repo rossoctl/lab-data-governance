@@ -40,10 +40,10 @@ def configured_db(migrated_dsn: str) -> Iterator[str]:
 
 
 @pytest.fixture()
-def client(configured_db, opa_client, opa_base_url, monkeypatch) -> TestClient:
+def client(configured_db, opa_client, opa_base_url, monkeypatch, writer_tokens) -> TestClient:
     monkeypatch.setattr(risk_config, "WRITTEN_POLICIES", True)
     monkeypatch.setattr(risk_config, "OPA_BASE_URL", opa_base_url)
-    return TestClient(build_app(publish_written_rules=False))
+    return TestClient(build_app(publish_written_rules=False), headers=writer_tokens("sentry"))
 
 
 def _rule(rule_id="R1", text="Email addresses must never be posted to GitHub.", **fields):

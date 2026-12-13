@@ -132,6 +132,21 @@ def test_required_failure_never_reports_success(sandbox, failure):
         assert record(sandbox)["state"] == "failed"
 
 
+def test_install_gives_the_onboarder_a_writer_token_and_keeps_the_secret_as_the_operator_left_it(sandbox):
+    """#419's review, S1: Secret dg-writer-tokens holds one token per policy writer; install creates it with one for
+    Sentry's onboarder ("sentry") and never changes it after, so a writer the operator added stays."""
+    sandbox.install()
+    state = sandbox.state()
+    tokens = state["Secret/data-governance/dg-writer-tokens"]
+    assert set(tokens["data"]) == {"sentry"} and tokens["data"]["sentry"]
+    tokens["data"]["operator-tool"] = "dG9rZW4="
+    sandbox.write(state)
+    sandbox.install()
+    assert sandbox.state()["Secret/data-governance/dg-writer-tokens"]["data"] == tokens["data"]
+    status = sandbox.run("component", "status")
+    assert "dg-writer-tokens: required credentials MISSING" not in status.stdout
+
+
 def test_rerun_and_retained_data_preserve_secrets_and_unrelated_resources(sandbox):
     sandbox.install("--namespace", "custom")
     state = sandbox.state()

@@ -161,6 +161,12 @@ An agent's policy has `"scope": {"kind": "agent", "processing_agents": ["qa-sign
 - **Endpoints:** `PUT /risk/rules/written/organisation` and `PUT /risk/rules/written/agents/{agent_name}`, beside the
   existing `GET /risk/rules`; `GET` on the same paths returns what is stored. The body's scope must agree with the
   path. A refusal is 422 with every reason (`errors`); OPA not taking the policy is 502. Either way nothing changes.
+- **Who writes.** A write carries its writer's bearer token (`Authorization: Bearer <token>`; Secret
+  `dg-writer-tokens`, one key per writer, [cli.md](cli.md)). The writer is the token's, never the body's: `writer` may
+  be left out, and a body whose `writer` names another writer is refused (403). A scope belongs to the writer that
+  first wrote it: another writer's write to it is refused (403). No valid token is 401; with no writer token
+  configured, every write is refused (403) and the API logs why. `GET` needs no token. A scope stored before this
+  (#419) keeps the writer its body named: only a token of that name replaces it.
 - **A write replaces the scope's rules.** It replaces every rule the scope had, at once. A write with no rules clears
   them. The last write wins; dg records the policy's name and version with the rules.
 - **All or nothing.** dg checks every rule against its schema and the subset above, then compiles the whole policy
@@ -285,7 +291,8 @@ dg fills a flow's destination from the entry that matches its host:
   clamped to it, or dropped. Its types are its own and `unknown` beside them, at write and at read (`["webhook"]` is
   stored as `["webhook", "unknown"]`), so a rule on unknown destinations still catches a host a writer named.
 - **A source removes only its own entries.** A write replaces every entry of its source and no other; a delete names
-  its source.
+  its source. A writer's source is its own name, the writer its bearer token names (section 2, "Who writes"):
+  `PUT` or `DELETE /risk/destinations/{source}` of any other source is refused (403).
 
 Endpoints: `GET /risk/destinations` lists every entry with its source; `PUT /risk/destinations/{source}` with
 `{"entries": [...]}` replaces that source's entries, all or none; `DELETE /risk/destinations/{source}` removes them;
@@ -415,13 +422,17 @@ send to aiac and must not write to dg.
 
 ## 6. Switching it on
 
-`RISK_WRITTEN_POLICIES=on` on the API (the `ui` Deployment) mounts the endpoints of sections 2 and 3 and makes the API
+`RISK_WRITTEN_POLICIES: "on"` in ConfigMap `dg-risk-settings` (`deploy/k8s/38-risk-settings.yaml`, which the API,
+the risk engine and the alerts read, so the three never disagree; restart them after a change) mounts on the API (the
+`ui` Deployment) the endpoints of sections 2 and 3, each write needing a writer's token (section 2), and makes the API
 OPA's policy source: it publishes the stored rules (the shipped catalogue until an organisation policy is written) at
 start and on each write, under `RISK_OPA_POLICY_ID` (`data_governance`), to `RISK_OPA_BASE_URL`. OPA must then load no
 policy of its own from `/policies` (the `opa-policy` ConfigMap), or the two modules collide; the API must be allowed
 to reach OPA: OPA's ingress admits only leg-ready by default, so apply `deploy/k8s/written-policies/opa-ingress-api.yaml`
-beside it (the component installer adds the same peer itself when the API it renders has the switch on). The engine reads the destination catalogue whether the switch is on or not; with it off no entry can be
-written, and the catalogue is the operator's file and the whitelist.
+beside it (the component installer adds the same peer itself when the API it renders has the switch on). With the switch off no entry can be written, and the engine's catalogue
+is the operator's file and the whitelist alone: entries written while it was on are not read, and decide nothing. The
+whitelist (`RISK_INTERNAL_URL_WHITELIST_PATTERNS`) is the same ConfigMap's, so the API's
+`/risk/destinations/resolve` answers what the engine decides.
 
 The gates need no change: the verdict service answers a written rule's softer outcome as `block` (section 4), so a gate
 with the default `deny_on: [block]` refuses it. `--written-policy` is optional; it also refuses shipped rules' `mask`
