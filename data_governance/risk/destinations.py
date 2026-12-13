@@ -16,7 +16,9 @@ What stays in dg is where the entries come from:
 - :func:`current`: both, re-read at most every ``RISK_DESTINATIONS_TTL_SECONDS``
   (default 5; sentry's :class:`~sentry.store.CachedCatalogue`), so a writer's change
   reaches another process (the risk engine) within that time. A write through :func:`replace_written` or :func:`remove_written` clears
-  this process's copy at once.
+  this process's copy at once. Only with ``RISK_WRITTEN_POLICIES=on``: with it off the
+  catalogue is the operator's alone, and ``destination_entries`` is never read, so
+  entries written while it was on decide nothing once an operator switches it off.
 """
 
 from __future__ import annotations
@@ -42,6 +44,7 @@ from sentry.data_rules.destinations import (  # noqa: F401
     validate_entry,
 )
 from sentry.store import CachedCatalogue
+from sentry.store.interfaces import DestinationStore
 from sentry.store.postgres import PostgresDestinationStore
 
 from data_governance import db
@@ -120,6 +123,32 @@ _CACHE = CachedCatalogue(
 )
 
 
+class _NoWrittenEntries(DestinationStore):
+    """The store of a catalogue with written policies off: nothing is written."""
+
+    def written_entries(self) -> list[Entry]:
+        return []
+
+    def replace_written(self, source: str, raw_entries: Any) -> list[Entry]:  # pragma: no cover
+        raise EntryRefused("written policies are off (RISK_WRITTEN_POLICIES)")
+
+    def remove_written(self, source: str) -> int:  # pragma: no cover
+        raise EntryRefused("written policies are off (RISK_WRITTEN_POLICIES)")
+
+
+# The operator's entries alone, for RISK_WRITTEN_POLICIES=off: read once, never expire.
+_OPERATOR_ONLY = CachedCatalogue(
+    _NoWrittenEntries(),
+    ttl=float("inf"),
+    path=source_path(),
+    internal_patterns=config.INTERNAL_URL_WHITELIST_PATTERNS,
+)
+
+
 def current() -> Catalogue:
-    """The operator's entries and every writer's, as stored."""
-    return _CACHE.get()
+    """With written policies on (``RISK_WRITTEN_POLICIES``), the operator's entries and
+    every writer's, as stored; with them off, the operator's alone, and no read of
+    ``destination_entries``."""
+    if config.WRITTEN_POLICIES:
+        return _CACHE.get()
+    return _OPERATOR_ONLY.get()

@@ -50,3 +50,19 @@ def test_the_operator_is_not_written_through_the_api(client):
 
 def test_resolve_needs_a_host(client):
     assert client.get("/risk/destinations/resolve").status_code == 400
+
+
+def test_with_written_policies_off_the_engine_ignores_written_entries(client, monkeypatch):
+    """#419's review, P2e: an operator who switches written policies off gets the operator's catalogue back; the
+    entries written while it was on decide nothing, and destination_entries is not read."""
+    assert client.put("/risk/destinations/writer-a", json={"entries": [_entry()]}).status_code == 200
+    assert destinations.current().resolve("tool.example").entry.source == "writer-a"
+    monkeypatch.setattr(risk_config, "WRITTEN_POLICIES", False)
+
+    def no_read():
+        raise AssertionError("destination_entries read with written policies off")
+
+    monkeypatch.setattr(destinations.store(), "written_entries", no_read)
+    resolved = destinations.current().resolve("tool.example")
+    assert resolved.entry is None
+    assert resolved.destination_fields()["data_destination_types"] == ["unknown"]
