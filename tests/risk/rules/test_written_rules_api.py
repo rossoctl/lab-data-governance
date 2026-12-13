@@ -186,36 +186,20 @@ def test_a_period_of_zero_starts_no_watch():
     assert written.watch_published_policy(threading.Event(), period=0) is None
 
 
-def test_the_sentences_of_fired_rules(client):
-    assert client.put(ORG, json=_write(_rule(), _rule("R2", text="SSNs stay inside."))).status_code == 200
-    assert written.sentences(["org/R2", "DG-001", "org/R1", "org/R2"]) == [
+def test_the_sentences_quoted_are_the_decision_s_own():
+    """The verdict quotes the sentences stored with the decision (#419's review, P2b), each once, in the order the
+    rules fired; a shipped rule quotes none, whatever is stored beside it."""
+    said = {"org/R1": "Email addresses must never be posted to GitHub.", "org/R2": "SSNs stay inside.",
+            "DG-001": "not a written rule"}
+    assert written.quoted(["org/R2", "DG-001", "org/R1", "org/R2"], said) == [
         "SSNs stay inside.", "Email addresses must never be posted to GitHub."]
-    assert written.sentences(["DG-001"]) == []
+    assert written.quoted(["DG-001"], said) == []
+    assert written.quoted(["org/R1"], {}) == []
 
 
-def test_no_sentences_when_the_catalogue_cannot_be_read(monkeypatch, caplog):
-    # sentry's store raises when the rules_source cannot be read; the verdict is still the
-    # record's, so the sentences are left out and the reason logged, by type only.
-    from sentry.data_rules.catalog import CatalogUnavailable
-
-    class _Unreadable:
-        def stored(self, kind, agent):
-            raise CatalogUnavailable("the rules source is gone")
-
-    monkeypatch.setattr(written, "store", lambda: _Unreadable())
-    assert written.sentences(["org/R1"]) == []
-    assert "CatalogUnavailable" in caplog.text and "gone" not in caplog.text
-
-
-@pytest.mark.parametrize("error", [ValueError("not JSON"), written.WriteRefused(["bad scope"])],
-                         ids=["unparseable-catalogue", "refused-scope"])
-def test_no_sentences_when_a_read_is_refused(monkeypatch, error):
-    class _Refusing:
-        def stored(self, kind, agent):
-            raise error
-
-    monkeypatch.setattr(written, "store", lambda: _Refusing())
-    assert written.sentences(["agent/x/R1"]) == []
+def test_the_store_is_built_once_per_catalogue():
+    """#419's review, S4: not a new store (and its cache of checked rows) on every call."""
+    assert written.store() is written.store()
 
 
 def test_without_the_switch_the_endpoints_are_not_mounted(configured_db, monkeypatch):

@@ -17,8 +17,8 @@ in dg:
   (``RISK_RULES_SOURCE``, :func:`catalog.rules_source`);
 - dg's OPA settings (``RISK_OPA_BASE_URL``, ``RISK_OPA_POLICY_ID``,
   ``RISK_OPA_TIMEOUT_SECONDS``), read at each call;
-- :func:`sentences` for the verdict service, which runs in another process than the
-  API that writes, so it reads what is stored rather than holding a policy;
+- :func:`quoted` for the verdict service: the sentences stored with the decision
+  (migration 0035), never the policy stored now;
 - :func:`publish_stored_in_background`: at start, the stored rules are published again,
   under the writers' lock, so OPA serves them after a restart of the API;
 - :func:`watch_published_policy`: OPA keeps a policy pushed through its REST API in
@@ -40,7 +40,6 @@ from typing import Any
 import httpx
 
 from sentry.data_rules import opa as _opa
-from sentry.data_rules.catalog import CatalogUnavailable
 from sentry.data_rules import written as _written
 from sentry.data_rules.written import (  # noqa: F401
     AGENT,
@@ -76,7 +75,7 @@ __all__ = [
     "store",
     "write",
     "stored",
-    "sentences",
+    "quoted",
     "is_written",
     "publish_stored",
     "publish_stored_in_background",
@@ -95,9 +94,21 @@ def compose(org: Write | None, agents: list[Write]) -> dict[str, Any]:
     return _written.compose(org, agents, source=catalog.rules_source())
 
 
+_STORES: dict[Any, PostgresRuleStore] = {}
+_STORES_LOCK = threading.Lock()
+
+
 def store() -> PostgresRuleStore:
-    """The written rules on dg's pool, composed with dg's catalogue."""
-    return PostgresRuleStore(db.SharedPool(), rules_source=catalog.rules_source())  # type: ignore[arg-type]
+    """The written rules on dg's pool, composed with dg's catalogue: one store per
+    catalogue (``RISK_RULES_SOURCE`` is read at each call, so a changed setting gets its
+    own), not a new one on every call."""
+    source = catalog.rules_source()
+    key = str(source) if source is not None else None
+    with _STORES_LOCK:
+        found = _STORES.get(key)
+        if found is None:
+            found = _STORES[key] = PostgresRuleStore(db.SharedPool(), rules_source=source)  # type: ignore[arg-type]
+        return found
 
 
 @contextlib.contextmanager
@@ -144,28 +155,13 @@ def _scope_of(rule_key: str) -> tuple[str, str] | None:
     return None
 
 
-def sentences(rule_keys: list[str]) -> list[str]:
-    """The sentences of the written rules among *rule_keys*, in their order, each
-    once; shipped rules have none. Reads only the scopes the keys name, and compiles
-    nothing.
-
-    sentry's store raises when it cannot read the rules_source's catalogue (it never takes
-    that for a row's refusal). The sentences only name the rules: the verdict they go with
-    is the record's, so such a read gives no sentences, logged, and the verdict is still
-    answered, as when a row could not be read before."""
-    scopes = list(dict.fromkeys(s for s in map(_scope_of, rule_keys) if s is not None))
-    if not scopes:
-        return []
-    rules_store = store()
-    try:
-        writes = [w for w in (rules_store.stored(kind, agent) for kind, agent in scopes) if w is not None]
-    except (CatalogUnavailable, OSError, ValueError, WriteRefused) as exc:
-        # An unreadable catalogue (missing, or not JSON: a ValueError), or a key naming
-        # a scope the store refuses: the verdict is answered without sentences.
-        log.warning("written rules: no sentences, the catalogue could not be read (%s)", type(exc).__name__)
-        return []
-    text = {r["rule_id"]: r["source_text"] for w in writes for r in w.keyed_rules()}
-    return list(dict.fromkeys(text[k] for k in rule_keys if k in text))
+def quoted(rule_keys: list[str], said: dict[str, str]) -> list[str]:
+    """The sentences of the written rules among *rule_keys*, in their order, each once,
+    from *said*: the sentences stored with the decision (OPA's ``rule_explanations`` when
+    it decided, migration 0035), never the policy stored now, so a later version that
+    reuses or removes a rule id leaves an earlier refusal's quotation as it was. Shipped
+    rules have none."""
+    return list(dict.fromkeys(said[k] for k in rule_keys if is_written(k) and isinstance(said.get(k), str)))
 
 
 def publish_stored(*, base_url: str | None = None) -> str:

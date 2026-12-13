@@ -31,6 +31,7 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
+import re
 import socket
 import threading
 import time
@@ -143,16 +144,16 @@ def _seed(dsn: str, iid: str = _IID, trace: str = _TRACE, *, payload_hash: str |
 
 
 def _write_record(dsn: str, iid: str = _IID, trace: str = _TRACE, *, enforcement: str | None = "block",
-                  legs: str = "{request}", rules: str = "{DG-001}") -> None:
+                  legs: str = "{request}", rules: str = "{DG-001}", sentences: dict | None = None) -> None:
     with psycopg.connect(dsn) as conn:
         conn.execute(
             "INSERT INTO interaction_risk_records (interaction_id, trace_id, caller_entity_id, "
             "callee_entity_id, version, computed_at, risk_level, enforcement_type, "
-            "policy_event_count, triggered_rule_ids, legs_evidenced) "
+            "policy_event_count, triggered_rule_ids, legs_evidenced, rule_sentences) "
             "SELECT %s, %s, 'ent-caller', 'ent-callee', COALESCE(MAX(version), 0) + 1, now(), "
-            "'critical', %s, 1, %s::text[], %s::text[] "
+            "'critical', %s, 1, %s::text[], %s::text[], %s::jsonb "
             "FROM interaction_risk_records WHERE interaction_id = %s",
-            (iid, trace, enforcement, rules, legs, iid),
+            (iid, trace, enforcement, rules, legs, json.dumps(sentences or {}), iid),
         )
         conn.commit()
 
@@ -323,11 +324,54 @@ def test_a_written_rules_soft_outcome_is_a_block_that_keeps_its_outcome(serve, c
     rules that fired are quoted, each once, so the gate's refusal can name them."""
     _seed(configured_db)
     sentence = _store_written_mask_rule(configured_db)
-    _write_record(configured_db, enforcement="mask", rules="{org/R1}")
+    _write_record(configured_db, enforcement="mask", rules="{org/R1}", sentences={"org/R1": sentence})
     with serve() as (base, _app):
         body = _get(base, 0).json()
     assert body["verdict"] == "block" and body["outcome"] == "mask"
     assert body["rules"] == ["org/R1"] and body["sentences"] == [sentence]
+
+
+def test_the_sentences_quoted_are_the_ones_that_decided_not_the_latest_policy(serve, configured_db) -> None:
+    """#419's review, P2b: the record keeps the sentences OPA stated when it decided. A later policy that reuses
+    org/R1 for another sentence does not change what the earlier refusal quotes, and a record written before
+    migration 0035 (no sentences stored) quotes none rather than the policy stored now."""
+    _seed(configured_db)
+    stored_now = _store_written_mask_rule(configured_db)
+    _write_record(configured_db, enforcement="block", rules="{org/R1,DG-001}",
+                  sentences={"org/R1": "The words that decided it.", "DG-001": "a shipped rule quotes nothing"})
+    with serve() as (base, _app):
+        body = _get(base, 0).json()
+    assert body["sentences"] == ["The words that decided it."]
+    assert stored_now not in json.dumps(body)
+
+    old = _interaction_id(_TRACE, "00000000000000aa")
+    _seed(configured_db, iid=old, exchange="00000000000000aa")
+    _write_record(configured_db, iid=old, enforcement="mask", rules="{org/R1}")  # as before migration 0035
+    with serve() as (base, _app):
+        body = _get(base, 0, exchange="00000000000000aa").json()
+    assert body["verdict"] == "block" and "sentences" not in body
+
+
+def test_a_large_quotation_keeps_the_answer_under_the_gate_s_read_limit(serve, configured_db) -> None:
+    """#419's review, S5: the gate reads 64 KiB of an answer. Sentences and labels have byte budgets; a sentence
+    past its cap is cut with a marker, and those past the budget are dropped with a last entry saying how many,
+    so a block is never lost to the size of the policy's words."""
+    _seed(configured_db, payload_hash="h-pii", payload=_PAYLOAD)
+    _classify(configured_db, "h-pii", [_FINDING])
+    said = {f"org/R{n}": f"Sentence {n}: " + "é" * 40_000 for n in range(12)}
+    _write_record(configured_db, enforcement="block", rules="{" + ",".join(said) + "}", sentences=said)
+    with serve() as (base, _app):
+        r = _get(base, 100)
+    assert r.status_code == 200
+    assert len(r.content) < 64 * 1024
+    body = r.json()
+    assert body["verdict"] == "block" and body["state"] == "decided"
+    assert body["redacted_payload"] == _TEXT.replace(_SSN, "[person.govID]")
+    assert all(s.endswith("…[truncated]") for s in body["sentences"][:-1])
+    assert body["sentences"][0].startswith("Sentence 0: é")
+    assert re.fullmatch(r"…\[\d+ more sentences\]", body["sentences"][-1])
+    kept = len(body["sentences"]) - 1
+    assert body["sentences"][-1] == f"…[{12 - kept} more sentences]"
 
 
 def test_a_shipped_rules_mask_is_answered_as_before(serve, configured_db) -> None:

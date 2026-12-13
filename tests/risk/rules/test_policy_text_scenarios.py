@@ -7,8 +7,8 @@ catalogue, compiled, published to OPA on dg's settings and stored in dg's Postgr
 on sentry's store, s-and-p-team/sentry#13). Each probe's ``opa_input`` is then
 decided by OPA with dg's decision path. dg's decision must be the probe's
 ``expected.dg`` (its outcome, and the rules that fired), and the caller's rule
-applied to it, with the sentences as dg's verdict service reads them
-(:func:`written.sentences`), its ``expected.caller``. Only the scenario's rules are
+applied to it, with the sentences as dg's verdict service quotes them (the ones OPA
+stated when it decided, :func:`written.quoted`), its ``expected.caller``. Only the scenario's rules are
 in force: no shipped catalogue rule, no other scenario's.
 
 sentry runs the same scenarios against its own compiler and OPA
@@ -110,7 +110,8 @@ def test_every_probe_gets_its_expected_outcome(dg, opa_client, scenario):
         decision = opa.evaluate(interaction_id=f"s{scenario['id']}-{n}", opa_input=probe["opa_input"])
         fired = sorted(_local(k) for k in decision.triggered_rules if k != FALLBACK_RULE_ID)
         got_dg = {"enforcement_type": decision.enforcement_type, "triggered_rules": fired}
-        caller = policy_text.caller_verdict(decision.enforcement_type, written.sentences(decision.triggered_rules))
+        caller = policy_text.caller_verdict(decision.enforcement_type, written.quoted(decision.triggered_rules,
+                                                                                    decision.rule_explanations))
         if got_dg != probe["expected"]["dg"] or caller != probe["expected"]["caller"]:
             failures.append(f"probe {n} ({probe['says']}): dg {got_dg}, caller {caller}; expected {probe['expected']}")
     assert not failures, "\n".join(failures)

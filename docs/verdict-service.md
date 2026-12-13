@@ -23,9 +23,13 @@ GitHub clones only, and `run-all.sh` runs the whole experiment and checks each s
 | `reason` | unjudged | `body_not_captured` or `body_truncated` |
 | `tier` | decided, unjudged, when the record has a tier row | the tier of evidence that decided the record: `0` classification, `1` the labels known inside the conversation, `2` the crossed labels (below); on a non-block, the highest tier asked; left out for a record with no tier row (below) |
 | `rules` | decided, unjudged | the rule ids that fired on the record; `[]` when none |
-| `sentences` | decided, unjudged, when a rule written from a policy's text fired | the sentences of those rules, verbatim and each once ([policy-text-rules.md](policy-text-rules.md)), so the gate's refusal can quote the policy; the verdict is then `block` and the policy's outcome is in `outcome` |
-| `labels` | decided, unjudged | the sorted distinct categories of the request payload's own findings (a finding's entity type when its category is empty); `[]` when none or not classified |
+| `sentences` | decided, unjudged, when a rule written from a policy's text fired | the sentences of those rules as OPA stated them when it decided, stored with the decision and the record (migration 0035), never the policy stored now; each once ([policy-text-rules.md](policy-text-rules.md)), so the gate's refusal can quote the policy; the verdict is then `block` and the policy's outcome is in `outcome`. Left out for a record written before migration 0035. A sentence above 2 KiB is cut and ends `…[truncated]`; past 16 KiB in all the rest are dropped and a last entry says how many (`…[3 more sentences]`) |
+| `labels` | decided, unjudged | the sorted distinct categories of the request payload's own findings (a finding's entity type when its category is empty); `[]` when none or not classified; past 4 KiB the rest are dropped and a last entry says how many |
 | `redacted_payload` | a `block`, decided or unjudged, whose payload renders | the classifier's text of the payload, each finding replaced by `[<label>]` |
+
+**Size.** A gate reads 64 KiB of an answer, so every answer stays under 60 KiB JSON-encoded: the budgets above, and
+should it still be larger, `redacted_payload` is left out, then the `rules` past what fits are dropped with a last entry
+saying how many. `verdict`, `state` and `outcome` are never touched, so a block is never lost to the size of its text.
 
 - **`decided`:** a record evidences the request leg, and the sidecar reported the body whole or there was none. With no
   request leg at all (a derivation that never writes one), the latest record.

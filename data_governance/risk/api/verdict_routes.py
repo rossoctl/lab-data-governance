@@ -51,8 +51,13 @@ block), so that answer comes before label lineage. No other answer is given earl
 ``triggered_rule_ids``, and ``labels``, the sorted distinct categories of the request
 payload's own findings (a finding's entity type when its category is empty). When rules
 written from a policy's text fired (issue #394), ``sentences`` quotes them: the
-sentences of those rules as stored now, each once, so the caller's refusal can name
-the policy's words; left out when none did. When any written rule fired, its outcome
+sentences of those rules as OPA stated them when it decided (stored with the decision
+and the record, migration 0035; never the policy stored now), each once, so the
+caller's refusal can name the policy's words; left out when none did, and for a record
+written before migration 0035. The whole answer stays under the 64 KiB a gate reads
+(:func:`_fit`): the sentences and the labels have byte budgets, a sentence past
+:data:`SENTENCE_MAX_BYTES` is cut and ends ``…[truncated]``, and what is past a budget
+is dropped, with a last entry saying how many. When any written rule fired, its outcome
 (``mask``, ``redact``, ``require_approval``, ``escalate``) is answered as
 ``verdict: block``, the outcome itself in ``outcome`` (issue #418), so a gate with the
 default ``deny_on: [block]`` refuses it; a shipped catalogue rule's outcome is answered
@@ -171,6 +176,19 @@ _LOG_KEY_CHARS = 64
 #: payload fetched to make one. A gate reads 64 KiB of an answer; a block must never be
 #: lost to the size of its text.
 REDACTED_MAX_BYTES = 32 * 1024
+
+#: The most an answer's body may be, JSON-encoded: under the 64 KiB a gate reads, with
+#: room for ``waited_ms``. :func:`_fit` holds every answer to it.
+ANSWER_MAX_BYTES = 60 * 1024
+
+#: The byte budgets of the quoted sentences and of the labels, JSON-encoded, within
+#: :data:`ANSWER_MAX_BYTES` beside the redacted payload; and the most of one sentence
+#: quoted whole. A sentence past its cap is cut and ends :data:`TRUNCATED`; the
+#: sentences or labels past their budget are dropped, and one last entry says how many.
+SENTENCES_MAX_BYTES = 16 * 1024
+SENTENCE_MAX_BYTES = 2 * 1024
+LABELS_MAX_BYTES = 4 * 1024
+TRUNCATED = "…[truncated]"
 
 
 def _switch(env: Mapping[str, str], name: str, default: str) -> bool:
@@ -300,6 +318,63 @@ def _redacted_payload(interaction_id: str, content: Any, findings: Any) -> str |
     return None
 
 
+def _encoded_size(value: Any) -> int:
+    """*value*'s size as the answer encodes it (Starlette's ``JSONResponse``)."""
+    return len(json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode())
+
+
+def _cut(text: str, limit: int) -> str:
+    """*text* cut to at most *limit* bytes encoded, ending :data:`TRUNCATED` when cut."""
+    if _encoded_size(text) <= limit:
+        return text
+    low, high = 0, len(text)  # the longest prefix that fits with the marker
+    while low < high:
+        mid = (low + high + 1) // 2
+        if _encoded_size(text[:mid] + TRUNCATED) <= limit:
+            low = mid
+        else:
+            high = mid - 1
+    return text[:low] + TRUNCATED
+
+
+def _within(items: list[str], budget: int, noun: str) -> list[str]:
+    """*items* in order while they fit *budget* bytes encoded; when some do not, they are
+    dropped and a last entry says how many (``…[2 more sentences]``)."""
+    kept: list[str] = []
+    for n, item in enumerate(items):
+        rest = len(items) - n
+        marker = f"…[{rest} more {noun}]"
+        if _encoded_size([*kept, item]) + (0 if rest == 1 else _encoded_size(marker) + 1) <= budget:
+            kept.append(item)
+            continue
+        while kept and _encoded_size([*kept, marker]) > budget:
+            kept.pop()
+            rest += 1
+            marker = f"…[{rest} more {noun}]"
+        return [*kept, marker]
+    return kept
+
+
+def _fit(record: dict[str, Any]) -> dict[str, Any]:
+    """*record* held under :data:`ANSWER_MAX_BYTES` (a gate reads 64 KiB of an answer, and
+    a block must never be lost to the size of its text): the sentences and the labels
+    within their budgets, then, should it still be too big, the redacted payload left
+    out, then the rules past what fits dropped with a last entry saying how many. The
+    verdict, its state and its outcome are never touched."""
+    if "sentences" in record:
+        record["sentences"] = _within([_cut(t, SENTENCE_MAX_BYTES) for t in record["sentences"]],
+                                      SENTENCES_MAX_BYTES, "sentences")
+    record["labels"] = _within(record.get("labels", []), LABELS_MAX_BYTES, "labels")
+    if _encoded_size(record) > ANSWER_MAX_BYTES and "redacted_payload" in record:
+        log.warning("verdict: redacted payload left out of a %d-byte answer", _encoded_size(record))
+        del record["redacted_payload"]
+    if _encoded_size(record) > ANSWER_MAX_BYTES:
+        rules = list(record.get("rules") or [])
+        others = _encoded_size({**record, "rules": []})
+        record["rules"] = _within(rules, max(ANSWER_MAX_BYTES - others, 0), "rules")
+    return record
+
+
 def _verdict(enforcement_type: str | None, triggered_rule_ids) -> str | None:
     """The verdict the gate acts on for a record (issue #418). A rule written from a
     policy's text may ask for ``mask``, ``redact``, ``require_approval`` or ``escalate``,
@@ -343,7 +418,7 @@ def _read_states(keys: list[_Key], notify_undecided: bool = False) -> dict[str, 
                 record["outcome"] = r.enforcement_type
             if r.tier is not None:
                 record["tier"] = r.tier
-            said = written.sentences(list(r.triggered_rule_ids or []))
+            said = written.quoted(list(r.triggered_rule_ids or []), r.rule_sentences)
             if said:
                 record["sentences"] = said
             if request.unread_body is not None:
@@ -358,6 +433,8 @@ def _read_states(keys: list[_Key], notify_undecided: bool = False) -> dict[str, 
             redacted = _redacted_payload(iid, request.content, request.findings)
             if redacted is not None:
                 answered[iid]["redacted_payload"] = redacted
+    for record in answered.values():
+        _fit(record)
     undecided = [iid for iid, state in states.items() if state.record is None]
     if notify_undecided and undecided:
         _name_for_decision(undecided)

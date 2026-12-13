@@ -85,7 +85,7 @@ def _lock_key(interaction_id: str) -> str:
 _LATEST_DECISION_SQL = (
     "SELECT version, risk_level, enforcement_type, allowed_actions, "
     "explanation, triggered_rules, confidence, policy_version, "
-    "evidence_fingerprint "
+    "evidence_fingerprint, rule_sentences "
     "FROM interaction_policy_decisions WHERE interaction_id = %s "
     "ORDER BY version DESC LIMIT 1"
 )
@@ -94,13 +94,13 @@ _INSERT_DECISION_SQL = """
 INSERT INTO interaction_policy_decisions (
     interaction_id, version, evaluated_at, risk_level, enforcement_type,
     allowed_actions, explanation, triggered_rules, confidence,
-    policy_version, evidence_fingerprint
+    policy_version, evidence_fingerprint, rule_sentences
 )
 SELECT %(interaction_id)s,
        COALESCE(MAX(version), 0) + 1,
        now(), %(risk_level)s, %(enforcement_type)s, %(allowed_actions)s,
        %(explanation)s, %(triggered_rules)s, %(confidence)s,
-       %(policy_version)s, %(evidence_fingerprint)s
+       %(policy_version)s, %(evidence_fingerprint)s, %(rule_sentences)s
   FROM interaction_policy_decisions WHERE interaction_id = %(interaction_id)s
 """
 
@@ -108,7 +108,7 @@ _LATEST_RISK_RECORD_SQL = (
     "SELECT version, risk_level, enforcement_type, policy_event_count, "
     "triggered_rule_ids, legs_evidenced, classification_summary, "
     "opa_policy_versions_used, overall_confidence, trace_id, "
-    "parent_interaction_id, caller_entity_id, callee_entity_id "
+    "parent_interaction_id, caller_entity_id, callee_entity_id, rule_sentences "
     "FROM interaction_risk_records WHERE interaction_id = %s "
     "ORDER BY version DESC LIMIT 1"
 )
@@ -118,7 +118,8 @@ INSERT INTO interaction_risk_records (
     interaction_id, trace_id, parent_interaction_id, caller_entity_id,
     callee_entity_id, version, computed_at, risk_level, enforcement_type,
     policy_event_count, triggered_rule_ids, legs_evidenced,
-    classification_summary, opa_policy_versions_used, overall_confidence
+    classification_summary, opa_policy_versions_used, overall_confidence,
+    rule_sentences
 )
 SELECT %(interaction_id)s, %(trace_id)s, %(parent_interaction_id)s,
        %(caller_entity_id)s, %(callee_entity_id)s,
@@ -126,7 +127,7 @@ SELECT %(interaction_id)s, %(trace_id)s, %(parent_interaction_id)s,
        now(), %(risk_level)s, %(enforcement_type)s, %(policy_event_count)s,
        %(triggered_rule_ids)s, %(legs_evidenced)s,
        %(classification_summary)s, %(opa_policy_versions_used)s,
-       %(overall_confidence)s
+       %(overall_confidence)s, %(rule_sentences)s
   FROM interaction_risk_records WHERE interaction_id = %(interaction_id)s
 """
 
@@ -150,6 +151,21 @@ _ANY_SAME_LEGS_RECORD_SQL = (
 
 
 @dataclasses.dataclass(frozen=True)
+class Decision(oi.PolicyDecision):
+    """sentry's :class:`~sentry.data_rules.opa_input.PolicyDecision` and the sentences
+    that decided it: each fired rule written from a policy's text, by id, to its sentence
+    as the policy OPA served stated it (``rule_explanations``; migration 0035). Stored
+    with the decision and with the record, so a verdict quotes the words that decided
+    the request, never a later policy's."""
+
+    rule_sentences: dict[str, str] = dataclasses.field(default_factory=dict)
+
+
+def _sentences_of(decision: oi.PolicyDecision) -> dict[str, str]:
+    return dict(getattr(decision, "rule_sentences", None) or {})
+
+
+@dataclasses.dataclass(frozen=True)
 class _StoredDecision:
     version: int
     decision: oi.PolicyDecision
@@ -167,10 +183,11 @@ def _row_to_stored_decision(row: tuple) -> _StoredDecision:
         confidence,
         policy_version,
         evidence_fingerprint,
+        rule_sentences,
     ) = row
     return _StoredDecision(
         version=version,
-        decision=oi.PolicyDecision(
+        decision=Decision(
             risk_level=risk_level,
             enforcement_type=enforcement_type,
             allowed_actions=list(allowed_actions or []),
@@ -178,6 +195,7 @@ def _row_to_stored_decision(row: tuple) -> _StoredDecision:
             triggered_rules=list(triggered_rules or []),
             confidence=float(confidence) if confidence is not None else None,
             policy_version=policy_version,
+            rule_sentences=dict(rule_sentences or {}),
         ),
         evidence_fingerprint=evidence_fingerprint,
     )
@@ -200,6 +218,7 @@ def _decision_params(
         ),
         "policy_version": decision.policy_version,
         "evidence_fingerprint": evidence_fingerprint,
+        "rule_sentences": json.dumps(_sentences_of(decision)),
     }
 
 
@@ -231,9 +250,12 @@ def _opa_input(evidence, inherited: labels.Inherited | None, catalogue: destinat
     )
 
 
-def _ask(opa_client: OpaClient, interaction_id: str, opa_input: dict) -> oi.PolicyDecision:
+def _ask(opa_client: OpaClient, interaction_id: str, opa_input: dict) -> Decision:
+    """OPA's decision, with the sentences of the fired rules OPA states
+    (``rule_explanations``, kept for the triggered rules only)."""
     opa_decision = opa_client.evaluate(interaction_id=interaction_id, opa_input=opa_input)
-    return oi.PolicyDecision(
+    said = getattr(opa_decision, "rule_explanations", None) or {}
+    return Decision(
         risk_level=opa_decision.risk_level,
         enforcement_type=opa_decision.enforcement_type,
         allowed_actions=opa_decision.allowed_actions,
@@ -241,6 +263,7 @@ def _ask(opa_client: OpaClient, interaction_id: str, opa_input: dict) -> oi.Poli
         triggered_rules=opa_decision.triggered_rules,
         confidence=opa_decision.confidence,
         policy_version=opa_decision.policy_version,
+        rule_sentences={k: said[k] for k in opa_decision.triggered_rules if k in said},
     )
 
 
@@ -360,6 +383,7 @@ def _normalized_latest_record(row: tuple | None) -> dict | None:
         parent_interaction_id,
         caller_entity_id,
         callee_entity_id,
+        rule_sentences,
     ) = row
     return {
         "trace_id": trace_id,
@@ -376,6 +400,7 @@ def _normalized_latest_record(row: tuple | None) -> dict | None:
         "overall_confidence": (
             str(overall_confidence) if overall_confidence is not None else None
         ),
+        "rule_sentences": dict(rule_sentences or {}),
     }
 
 
@@ -430,6 +455,7 @@ def _record_params(
             sorted([decision.policy_version]) if decision.policy_version else []
         ),
         "overall_confidence": str(confidence) if confidence is not None else None,
+        "rule_sentences": _sentences_of(decision),
     }
     params = {
         "interaction_id": interaction_id,
@@ -447,6 +473,7 @@ def _record_params(
             [decision.policy_version] if decision.policy_version else []
         ),
         "overall_confidence": str(confidence) if confidence is not None else None,
+        "rule_sentences": json.dumps(_sentences_of(decision)),
     }
     return params, normalized
 

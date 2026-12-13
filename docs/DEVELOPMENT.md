@@ -78,8 +78,8 @@ sentry as parameters.
   nothing sentry calls.
 - **What dg keeps beside sentry's halves:** `risk/rules/catalog.py` (which catalogue:
   `RISK_RULES_SOURCE`), `risk/rules/written.py` (sentry's Postgres rule store on dg's
-  pool, publishing on dg's OPA settings, the start-up publish and the verdict
-  service's sentences), `risk/destinations.py` (the operator's file and patterns from
+  pool, publishing on dg's OPA settings, the start-up publish and how the verdict
+  service quotes the sentences stored with a decision), `risk/destinations.py` (the operator's file and patterns from
   `RISK_DESTINATIONS_SOURCE` and `RISK_INTERNAL_URL_WHITELIST_PATTERNS`, sentry's
   destination store on dg's pool, the live catalogue's cache) and
   `risk/engine/opa.py`'s `create_opa_client` on `RISK_OPA_*`.

@@ -536,3 +536,32 @@ def test_real_rule_ids_are_stored_verbatim(seeded: str):
     assert sorted(record_rules) == ["DG-001", "DG-002"]
     *_, policy_event_count = _latest_risk_row(seeded)
     assert policy_event_count == 1, "one evaluation, not one per fired rule"
+
+
+# --- the sentences that decided (#419's review, P2b) ----------------------------
+
+
+def _sentences(dsn: str, table: str, interaction_id: str = _IX_ID) -> list[dict]:
+    with psycopg.connect(dsn) as conn:
+        return [r[0] for r in conn.execute(
+            f"SELECT rule_sentences FROM {table} WHERE interaction_id = %s ORDER BY version", (interaction_id,)
+        ).fetchall()]
+
+
+def test_the_sentences_opa_stated_are_stored_with_the_decision_and_the_record(seeded: str):
+    """OPA's rule_explanations for the fired rules are kept with the decision and the record; a cached decision
+    reused for unchanged evidence keeps its own, so a verdict quotes the words that decided."""
+    said = {"org/R1": "Email addresses must never be posted to GitHub.", "org/R9": "a rule that did not fire"}
+    opa = _FakeOpaClient([_decision(risk_level="high", enforcement_type="block",
+                                    triggered_rules=["org/R1", "DG-001"], rule_explanations=said)])
+    compute_interaction_risk(_IX_ID, opa_client=opa)
+    kept = {"org/R1": said["org/R1"]}
+    assert _sentences(seeded, "interaction_policy_decisions") == [kept]
+    assert _sentences(seeded, "interaction_risk_records") == [kept]
+
+    write = prepare_interaction_risk(_IX_ID, opa_client=_FakeOpaClient([_decision()]))  # the cache answers
+    with db.transaction() as tx:
+        write(tx)
+    assert _sentences(seeded, "interaction_risk_records") == [kept]
+    (view,) = retrieval.get_request_risk([_IX_ID]).values()
+    assert view.rule_sentences == kept

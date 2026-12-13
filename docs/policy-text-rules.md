@@ -295,7 +295,9 @@ the risk engine reads them within `RISK_DESTINATIONS_TTL_SECONDS` (5) of a write
 - **The verdict service answers a written rule's outcome as a block** (issue #418): when a rule written from text
   fired, `verdict` is `block` and `outcome` keeps the record's outcome (`mask`, ...; under a catalogue's `first_fires`
   an earlier shipped rule can decide the record, even as `allow`, and the verdict is still `block`); `rules` are the rules that fired, and the sentences of the written ones are quoted, so the
-  caller can name them. dg cannot carry out a mask or an approval at the gate yet, so a gate with its default
+  caller can name them. The sentences are the ones OPA stated when it decided (`rule_explanations`), stored with the
+  decision and the record (migration 0035): a later version that reuses a rule id, or removes it, does not change what
+  an earlier refusal quotes. dg cannot carry out a mask or an approval at the gate yet, so a gate with its default
   `deny_on: [block]` must refuse it, never let it through. A shipped catalogue rule's outcome is answered as it
   stands (`verdict: mask`, no `outcome`), as rossoctl deployments have always had it.
 - **The caller refuses in the first version, and names the outcome.** A gate refuses a call whose verdict is in its
