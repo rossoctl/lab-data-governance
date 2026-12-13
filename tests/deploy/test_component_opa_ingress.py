@@ -31,13 +31,11 @@ def _k8s_dir(tmp_path: Path, written: bool) -> Path:
     target = tmp_path / "k8s"
     shutil.copytree(ROOT / "deploy/k8s", target, ignore=shutil.ignore_patterns("written-policies", "README.md"))
     if written:
-        path = target / "40-ui.yaml"
-        docs = list(yaml.safe_load_all(path.read_text()))
-        for doc in docs:
-            if doc and doc.get("kind") == "Deployment":
-                doc["spec"]["template"]["spec"]["containers"][0]["env"].append(
-                    {"name": "RISK_WRITTEN_POLICIES", "value": "on"})
-        path.write_text(yaml.safe_dump_all(docs))
+        # The operator's switch: dg-risk-settings, which the API reads (#419's review, P2e).
+        path = target / "38-risk-settings.yaml"
+        settings = yaml.safe_load(path.read_text())
+        settings["data"]["RISK_WRITTEN_POLICIES"] = "on"
+        path.write_text(yaml.safe_dump(settings))
     return target
 
 

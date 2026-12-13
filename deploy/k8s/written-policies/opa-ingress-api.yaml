@@ -1,5 +1,6 @@
 # OPA ingress for dg's API, ONLY when the API runs written policies
-# (RISK_WRITTEN_POLICIES=on on the `data-governance-ui` Deployment, issue #394;
+# (RISK_WRITTEN_POLICIES: "on" in ConfigMap dg-risk-settings, which the
+# `data-governance-ui` Deployment reads, issue #394;
 # docs/policy-text-rules.md section 6).
 #
 # With written policies on, the API is OPA's policy source: it publishes the
@@ -11,7 +12,7 @@
 # and nothing else. It lives in a subdirectory so `kubectl apply -f deploy/k8s/`
 # and the component installer's plain manifest read never apply it by default;
 # the installer adds the same peer itself when the rendered API Deployment has
-# RISK_WRITTEN_POLICIES=on (deploy/component_resources.py).
+# RISK_WRITTEN_POLICIES=on, from dg-risk-settings (deploy/component_resources.py).
 #
 #   kubectl apply -f deploy/k8s/written-policies/opa-ingress-api.yaml
 apiVersion: networking.k8s.io/v1

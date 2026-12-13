@@ -137,7 +137,7 @@ spec:
 # risk engine, so ingress admits that pod alone. Kubelet /health probes are
 # node traffic (see the receiver-policy header).
 #
-# With written policies on (RISK_WRITTEN_POLICIES=on on the API), the API is
+# With written policies on (RISK_WRITTEN_POLICIES: "on" in dg-risk-settings), the API is
 # OPA's policy source and must reach it too: apply
 # written-policies/opa-ingress-api.yaml beside this policy (NetworkPolicies are
 # additive), which admits the `data-governance-ui` pod on 8181. The component

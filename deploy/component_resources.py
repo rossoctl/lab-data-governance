@@ -26,14 +26,26 @@ API = "data-governance-ui"
 LEG_READY = "data-governance-leg-ready"
 
 
+def env_value(docs: list[dict], env: dict) -> str | None:
+    """An env entry's value as the pod gets it: its ``value``, or the rendered ConfigMap
+    key its ``valueFrom.configMapKeyRef`` names (``dg-risk-settings``, 38-risk-settings.yaml)."""
+    if "value" in env:
+        return env["value"]
+    ref = (env.get("valueFrom") or {}).get("configMapKeyRef") or {}
+    for doc in docs:
+        if doc.get("kind") == "ConfigMap" and doc["metadata"]["name"] == ref.get("name"):
+            return (doc.get("data") or {}).get(ref.get("key"))
+    return None
+
+
 def written_policies_on(docs: list[dict]) -> bool:
     """Whether the rendered API Deployment runs written policies (``RISK_WRITTEN_POLICIES=on``,
-    issue #394): then it publishes OPA's policy and must reach OPA."""
+    issue #394, from ``dg-risk-settings``): then it publishes OPA's policy and must reach OPA."""
     for doc in docs:
         if doc.get("kind") == "Deployment" and doc["metadata"]["name"] == API:
             for container in doc["spec"]["template"]["spec"].get("containers", []):
                 for env in container.get("env", []):
-                    if env.get("name") == "RISK_WRITTEN_POLICIES" and env.get("value") == "on":
+                    if env.get("name") == "RISK_WRITTEN_POLICIES" and env_value(docs, env) == "on":
                         return True
     return False
 

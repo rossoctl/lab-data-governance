@@ -8,6 +8,21 @@ import pytest
 import yaml
 
 MANIFEST = Path(__file__).resolve().parents[2] / "deploy" / "k8s" / "85-leg-ready.yaml"
+SETTINGS = Path(__file__).resolve().parents[2] / "deploy" / "k8s" / "38-risk-settings.yaml"
+
+
+def _resolved_env(container: dict) -> dict:
+    """The container's env as the pod gets it: a value, or the dg-risk-settings key it names."""
+    settings = yaml.safe_load(SETTINGS.read_text())
+    env = {}
+    for e in container["env"]:
+        ref = (e.get("valueFrom") or {}).get("configMapKeyRef")
+        if ref is not None:
+            assert ref["name"] == settings["metadata"]["name"]
+            env[e["name"]] = settings["data"][ref["key"]]
+        else:
+            env[e["name"]] = e.get("value")
+    return env
 
 
 @pytest.fixture(scope="module")
@@ -56,7 +71,7 @@ def test_internal_whitelist_is_set_in_the_manifest(deployment: dict) -> None:
     rules on ordinary internal traffic, so the manifest must carry it.
     """
     (container,) = deployment["spec"]["template"]["spec"]["containers"]
-    env = {e["name"]: e.get("value") for e in container["env"]}
+    env = _resolved_env(container)
     patterns = env["RISK_INTERNAL_URL_WHITELIST_PATTERNS"].split(",")
     assert "*.svc" in patterns and "*.svc.cluster.local" in patterns, (
         "in-cluster service DNS must be whitelisted"
@@ -73,7 +88,7 @@ def test_address_shaped_whitelist_entries_parse(deployment: dict) -> None:
     import re
 
     (container,) = deployment["spec"]["template"]["spec"]["containers"]
-    env = {e["name"]: e.get("value") for e in container["env"]}
+    env = _resolved_env(container)
     for entry in env["RISK_INTERNAL_URL_WHITELIST_PATTERNS"].split(","):
         if re.fullmatch(r"[0-9a-fA-F.:/]+", entry) and not re.fullmatch(r"[a-fA-F]+", entry):
             ipaddress.ip_network(entry, strict=False)  # raises on a typo
