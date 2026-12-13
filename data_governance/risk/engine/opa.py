@@ -47,11 +47,8 @@ class OpaResponseError(OpaError):
 
 @dataclasses.dataclass(frozen=True)
 class OpaDecision:
-    """One parsed OPA policy decision. Mirrors
-    :class:`data_governance.risk.engine.utils.PolicyDecision`'s fields —
-    this is the raw parsed form; ``compute.py`` maps it into that dataclass
-    (or persists it directly, they are field-for-field identical) rather than
-    the two modules importing from each other."""
+    """One parsed OPA policy decision. Compiled bundles identify authored
+    firings separately from the full list, which can include a fallback."""
 
     risk_level: str
     enforcement_type: str | None
@@ -60,6 +57,7 @@ class OpaDecision:
     triggered_rules: list[str]
     confidence: float | None
     policy_version: str | None
+    catalog_rule_ids: list[str] | None = None
 
 
 _SHOWN = 300  # characters of a rejected answer quoted in the error (logged every wake)
@@ -159,6 +157,10 @@ def _parse_decision(body: Any) -> OpaDecision:
         triggered_rules=_str_list(result, "triggered_rules", _is_identifier),
         confidence=_confidence(result),
         policy_version=_optional_str(result, "policy_version"),
+        catalog_rule_ids=(
+            _str_list(result, "catalog_rule_ids", _is_identifier)
+            if "catalog_rule_ids" in result else None
+        ),
     )
 
 

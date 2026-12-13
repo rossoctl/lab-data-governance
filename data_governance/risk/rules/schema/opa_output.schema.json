@@ -19,6 +19,11 @@
             "type": "array",
             "items": { "type": "string" }
         },
+        "catalog_rule_ids": {
+            "description": "IDs of the authored catalog rules that fired.",
+            "type": "array",
+            "items": { "type": "string" }
+        },
         "rule_combining_mode": { "$ref": "policy.schema.json#/$defs/ruleCombiningModeValues" }
     }
 }

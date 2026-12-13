@@ -354,6 +354,7 @@ def _fallback_decision(policy: dict[str, Any], *, mode: str) -> dict[str, Any]:
         "explanation": "No rules fired, falling back to default rule",
         "confidence": 1.0,
         "triggered_rules": [FALLBACK_RULE_ID],
+        "catalog_rule_ids": [],
         "rule_combining_mode": mode,
     }
 
@@ -408,6 +409,7 @@ def _combining_block(policy: dict[str, Any], failure_rule_id: str) -> str:
             "    first_id := ordered_ids[0][1]\n"
             "    decision := object.union(_rule_decisions[first_id], {\n"
             '        "triggered_rules": sort([id | some id in _firing_rule_ids]),\n'
+            '        "catalog_rule_ids": sort(triggered_rules),\n'
             '        "rule_combining_mode": "first_fires",\n'
             "    })\n"
             "}\n"
@@ -440,6 +442,7 @@ def _combining_block(policy: dict[str, Any], failure_rule_id: str) -> str:
             '        "explanation": explanation,\n'
             '        "confidence": object.get(_rule_decisions[enf_winner], "confidence", null),\n'
             '        "triggered_rules": ids,\n'
+            '        "catalog_rule_ids": sort(triggered_rules),\n'
             '        "rule_combining_mode": "most_restrictive",\n'
             "    }\n"
             "}\n"

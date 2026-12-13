@@ -108,7 +108,8 @@ class LegEvidence:
 @dataclasses.dataclass(frozen=True)
 class PolicyDecision:
     """One OPA policy decision for an interaction (mirrors
-    ``interaction_policy_decisions``' OPA-sourced columns)."""
+    ``interaction_policy_decisions``' OPA-sourced columns). ``triggered_rules``
+    holds authored catalog IDs."""
 
     risk_level: str | None
     enforcement_type: str | None
@@ -667,6 +668,8 @@ def fingerprint(
     policy-only changes with unchanged input still need a separate trigger.
     """
     normalized = _normalize_for_fingerprint(legs, classifications, anchor, inherited)
+    # Refresh pre-upgrade cache rows once to resolve ambiguous fallback IDs.
+    normalized["policy_decision_rule_ids"] = "catalog"
     normalized["opa_input"] = build_opa_input(
         legs=legs,
         span_ids=[],

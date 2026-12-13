@@ -4,11 +4,17 @@ from __future__ import annotations
 
 import copy
 
+import httpx
+import psycopg
 import pytest
 
-from data_governance.risk.config import OPA_DECISION_PATH
+from data_governance import retrieval
+from data_governance.processors.classification import driver as classification
+from data_governance.processors.classification.detector import NullDetector
 from data_governance.processors.classification.verdict import Verdict
+from data_governance.risk.config import OPA_DECISION_PATH
 from data_governance.risk.engine import utils
+from data_governance.risk.engine.compute import compute_interaction_risk
 from data_governance.risk.engine.opa import OpaClient
 from data_governance.risk.rules import catalog
 from data_governance.risk.rules.rego import FALLBACK_RULE_ID, compile_policy
@@ -221,3 +227,47 @@ def test_classification_failure_default_preserves_existing_catalog_rule(opa_clie
     assert denied.enforcement_type == "block"
     assert "classification_failure_default" in denied.triggered_rules
     assert len(denied.triggered_rules) == 2
+
+
+@pytest.mark.parametrize("classification_fails", [False, True], ids=["success", "failure"])
+def test_risk_records_keep_authored_ids_when_the_fallback_name_collides(
+    opa_client: httpx.Client, configured_db: str, classification_fails: bool,
+) -> None:
+    rule_id = "classification_failure_default"
+    policy = copy.deepcopy(catalog.load_rules_source())
+    rule = policy["rules"][0]
+    rule.pop("event_type")
+    rule.pop("data_items")
+    rule.pop("data_destinations")
+    rule["rule_id"] = rule_id
+    rule["rule_decision"].update(risk_level="low", enforcement_type="allow")
+    policy["rules"] = [rule]
+    response = opa_client.put("/v1/policies/data_governance", content=compile_policy(policy))
+    assert response.status_code == 200, response.text
+    opa = OpaClient(http_client=opa_client, decision_path=OPA_DECISION_PATH, max_retries=0)
+
+    with psycopg.connect(configured_db) as conn:
+        conn.execute("INSERT INTO interactions (id, trace_id, caller_entity_id, callee_entity_id, summary) "
+                     "VALUES ('ix-1', 'trace-1', 'caller', 'callee', 'Fixture interaction')")
+        conn.execute("INSERT INTO interaction_payloads (content_hash, content, byte_size) "
+                     "VALUES ('test-hash', '\"Fixture payload\"', 17)")
+        conn.execute("INSERT INTO interaction_legs (interaction_id, leg_type, payload_hash) "
+                     "VALUES ('ix-1', 'request', 'test-hash')")
+
+    class Detector(NullDetector):
+        def detect(self, text):
+            if classification_fails:
+                raise RuntimeError("synthetic inference error")
+            return super().detect(text)
+
+    classification.drain(0, detector=Detector())
+    compute_interaction_risk("ix-1", opa_client=opa)
+
+    record = retrieval.get_interaction_risk("ix-1")
+    assert record is not None
+    assert record.enforcement_type == ("block" if classification_fails else "allow")
+    assert record.triggered_rule_ids == [rule_id]
+    assert record.policy_event_count == 1
+
+    compute_interaction_risk("ix-1", opa_client=opa)
+    assert retrieval.get_interaction_risk("ix-1") == record
