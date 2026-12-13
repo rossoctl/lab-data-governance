@@ -21,7 +21,7 @@ from .location import location_for
 from .native_identity import ExchangeIdentity, lock_exchange, native_id, natural_key
 
 
-MAPPING_VERSION = "capture-native-5"
+MAPPING_VERSION = "capture-native-6"
 _EXCHANGE_FILTER = "(source_id, instance_id, exchange_id) = (%s, %s, %s)"
 _LEG_CONTENT_KIND = {"request": "llm_chat_prompt", "response": "llm_completion"}
 _BINARY_REFERENCE_FIELDS = {"input_audio", "file_data", "data"}
@@ -432,7 +432,8 @@ def prepare(prepared: Snapshot, capture_id: UUID, result: dict) -> Projection:
             endpoint_source = _reported_source(phases[phase], "/url")
             break
     model_claims = {phase: (views.get(phase) or {}).get("model_claims", []) for phase in ("request", "response")}
-    effective = (model_claims["response"] or model_claims["request"] or [None])[0]
+    effective = next((claim for phase in ("response", "request")
+                      for claim in model_claims[phase] if claim["value"].strip()), None)
     if endpoint and effective:
         model = effective["value"]
         target = _participant(

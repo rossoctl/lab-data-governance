@@ -109,6 +109,37 @@ def _native(api, phase_id):
     return envelope | {"data": _native_inspection(envelope)}
 
 
+def test_blank_reported_models_do_not_establish_an_llm_identity(api_server, configured_db):
+    with (
+        httpx.Client(base_url=f"http://127.0.0.1:{api_server.port}") as api,
+        _processor(configured_db) as process,
+    ):
+        for exchange, requested, expected in (
+            ("usable", "Asked-Model", "Asked-Model"),
+            ("blank", "   ", "Unknown LLM"),
+        ):
+            request = _request(f'{{"model":"{requested}","input":"prompt"}}'.encode()) | {
+                "id": exchange, "exchange_id": exchange,
+                "headers": {"X-Codex-Session-Id": ["models"], "Thread-Id": ["thread"]},
+            }
+            assert api.post(_COLLECTION, json=request).status_code == 201
+            _content_link(api, process, exchange)
+            response_id = exchange + "-response"
+            response = _response(b'{"model":"  ","output":[{"type":"message","content":"result"}]}',
+                                 id=response_id, exchange_id=exchange)
+            assert api.post(_COLLECTION, json=response).status_code == 201
+            assert api.post(f"{_COLLECTION}/{response_id}/ready", json={}).status_code == 200
+            _content_link(api, process, response_id)
+
+            record = _native(api, response_id)["data"]
+            assert record["target"]["display_name"] == expected
+            assert record["model_claims"]["response"][0]["value"] == "  "
+            assert record["model_claims"]["request"][0]["value"] == requested
+            assert record["effective_model"] == (
+                record["model_claims"]["request"][0] if exchange == "usable" else None
+            )
+
+
 def test_response_model_retargets_both_legs_and_canonical_hashes_ignore_capture_scope(api_server, configured_db):
     request_body = b'{"model":"alias","input":"same prompt"}'
     response_body = b'{"object":"response","model":"Final-MODEL","output":[{"type":"message","content":"result"}]}'
