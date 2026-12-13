@@ -240,3 +240,35 @@ def test_structural_limits_preserve_usable_content_and_original_locations(
         native = api.get(f"/api/payloads/{leg['payload_hash']}").json()["content"]
         assert [item["content"][0]["text"] for item in native["items"]] == [text for _, text in expected]
         assert api.get(capture["links"]["raw"]).content == body
+
+
+def test_nested_guard_keeps_message_text_and_omits_structured_tool_value(api_server, configured_db):
+    nested = b"[" * 65 + b"0" + b"]" * 65
+    body = (
+        b'{"input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"complete text","opaque":'
+        + nested + b'}],"opaque":' + nested + b'},'
+        b'{"type":"function_call_output","call_id":"over-limit","output":{"intact":"not a standalone output",'
+        b'"opaque":' + nested + b'}}]}'
+    )
+    request = _request(body)
+    request["headers"] |= {"X-Codex-Session-Id": ["session"], "Thread-Id": ["thread"]}
+    with (
+        httpx.Client(base_url=f"http://127.0.0.1:{api_server.port}") as api,
+        _processor(configured_db) as process,
+    ):
+        assert api.post(_COLLECTION, json=request).status_code == 201
+        view = api.get(_content_link(api, process)).json()["data"]
+        assert view["status"] == "limited"
+        item, = view["items"]
+        assert item["speaker"]["role"] == "user"
+        part, = item["content"]
+        assert part["text"] == "complete text"
+        assert part["source"]["json_pointer"] == "/input/0/content/0"
+        assert view["coverage"]["counts"]["items"]["omitted"] == 1
+        assert view["coverage"]["inventory"] == "unknown"
+        capture = _diagnostics(api)["request-1"]
+        interaction = api.get(capture["links"]["interaction"]).json()["data"]
+        leg, = interaction["legs"]
+        native = api.get(f"/api/payloads/{leg['payload_hash']}").json()["content"]
+        assert [entry["kind"] for entry in native["items"]] == ["message"]
+        assert native["items"][0]["content"][0]["text"] == "complete text"

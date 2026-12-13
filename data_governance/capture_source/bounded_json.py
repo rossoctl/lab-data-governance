@@ -7,7 +7,11 @@ import re
 _WHITESPACE = re.compile(r"[ \t\r\n]*")
 _TOKEN = re.compile(r'"(?:[^"\\]++|\\[\s\S])*+"|[^ \t\r\n"{}\[\],:]+|[{}\[\],:]')
 _CLOSERS = {"[": "]", "{": "}"}
-_SELECTED_ARRAYS = {"input", "output", "instructions", "tools"}
+_SELECTED_ARRAYS = {"input": "item", "output": "item", "instructions": "item", "tools": None}
+_MESSAGE_FIELDS = {"type", "id", "status", "role", "name", "speaker_id", "channel", "phase", "content"}
+TEXT_PART_TYPES = {
+    "input_text", "output_text", "text", "refusal", "summary_text", "reasoning_text",
+}
 OMITTED = object()
 
 
@@ -93,27 +97,42 @@ class JsonRecovery:
             return OMITTED, None
         return None, None
 
-    def _array(self, start, depth, pointer):
+    def _array(self, start, depth, pointer, element):
         values = []
+        limited = False
+        first = self._token(start)
+        if first is not None and self.text[first.start()] == "]":
+            return values, _WHITESPACE.match(self.text, first.end()).end(), limited
         while (token := self._token(start)) is not None:
-            if self.text[token.start()] == "]":
-                end = _WHITESPACE.match(self.text, token.end()).end()
-                return values, end
-            value, end = self._value(token.start(), depth, f"{pointer}/{len(values)}", ",]")
+            part = f"{pointer}/{len(values)}"
+            if element and self.text[token.start()] == "{" and self._can_split(depth):
+                value, end, fragment_limited = self._object(token.end(), depth + 1, part, element)
+                limited |= fragment_limited
+            else:
+                value, end = self._value(token.start(), depth, part, ",]")
+                limited |= value is OMITTED
             if end is None:
                 if value is OMITTED:
                     values.append(OMITTED)
                 break
-            values.append(value)
             if self.text[end:end + 1] == "]":
-                return values, _WHITESPACE.match(self.text, end + 1).end()
+                values.append(value)
+                return values, _WHITESPACE.match(self.text, end + 1).end(), limited
             if self.text[end:end + 1] != ",":
                 break
+            values.append(value)
             start = end + 1
-        return values, None
+        return values, None, limited
 
-    def _object(self, start, depth, pointer):
+    def _object(self, start, depth, pointer, scope):
         members = []
+        omitted_fields = set()
+        limited = False
+        end = None
+        arrays = _SELECTED_ARRAYS if scope == "root" else {"content": "part"} if scope == "item" else {}
+        first = self._token(start)
+        if first is not None and self.text[first.start()] == "}":
+            return {}, _WHITESPACE.match(self.text, first.end()).end(), limited
         while (key_token := self._token(start)) is not None and self.text[key_token.start()] == '"':
             try:
                 key = self.decoder.decode(key_token.group())
@@ -124,17 +143,42 @@ class JsonRecovery:
                 break
             start = _WHITESPACE.match(self.text, colon.end()).end()
             field = pointer + "/" + key.replace("~", "~0").replace("/", "~1")
-            if key in _SELECTED_ARRAYS and self.text[start:start + 1] == "[" and self._can_split(depth):
-                value, end = self._array(start + 1, depth + 1, field)
+            if key in arrays and self.text[start:start + 1] == "[" and self._can_split(depth):
+                value, end, fragment_limited = self._array(start + 1, depth + 1, field, arrays[key])
+                limited |= fragment_limited
                 members.append((key, value))
             else:
                 value, end = self._value(start, depth, field, ",}")
-                if end is not None and value is not OMITTED:
+                if value is OMITTED:
+                    omitted_fields.add(key)
+                    limited = True
+                elif end is not None:
                     members.append((key, value))
-            if end is None or self.text[end:end + 1] != ",":
+            if end is None:
+                break
+            if self.text[end:end + 1] == "}":
+                end = _WHITESPACE.match(self.text, end + 1).end()
+                break
+            if self.text[end:end + 1] != ",":
+                end = None
                 break
             start = end + 1
-        return self.decoder.object_pairs_hook(members)
+            end = None
+        value = self.decoder.object_pairs_hook(members)
+        if scope != "root" and limited and (end is None or not self._can_keep(scope, value, omitted_fields)):
+            return OMITTED, end, limited
+        return value, end, limited
+
+    @staticmethod
+    def _can_keep(scope, value, omitted_fields):
+        kind = value.get("type")
+        if scope == "item":
+            message = kind == "message" or (kind is None and "content" in value)
+            return message and not omitted_fields & _MESSAGE_FIELDS
+        if scope == "part" and isinstance(kind, str) and kind in TEXT_PART_TYPES:
+            field = "refusal" if kind == "refusal" else "text"
+            return isinstance(value.get(field), str) and not omitted_fields & {"type", field}
+        return False
 
     def _can_split(self, depth):
         if depth < self.limits["max_depth"] and self.nodes < self.limits["max_json_nodes"]:
@@ -147,4 +191,4 @@ class JsonRecovery:
         if self.text[start:start + 1] != "{":
             return {}
         self._node()
-        return self._object(start + 1, 1, "")
+        return self._object(start + 1, 1, "", "root")[0]

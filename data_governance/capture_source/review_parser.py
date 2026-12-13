@@ -10,14 +10,11 @@ from decimal import Decimal
 
 from data_governance.json_numbers import decimal_number
 
-from .bounded_json import OMITTED, JsonRecovery
+from .bounded_json import OMITTED, TEXT_PART_TYPES, JsonRecovery
 
 
 _JSON_WHITESPACE = re.compile(r"[ \t\r\n]*")
 _MEMBER_SEPARATOR = re.compile(r"[ \t\r\n]*:")
-_TEXT_TYPES = {
-    "input_text", "output_text", "text", "refusal", "summary_text", "reasoning_text",
-}
 _OPAQUE_TYPES = {
     "input_image", "image", "input_audio", "output_audio", "audio", "audio_reference",
     "input_video", "output_video", "video", "input_file", "output_file", "file", "file_reference",
@@ -941,7 +938,9 @@ class ReviewParser:
         result = []
         for index, part in enumerate(value):
             part_pointer = pointer + "/" + str(index)
-            if self._can_part(part_pointer):
+            if part is OMITTED:
+                self._structural_omission("parts")
+            elif self._can_part(part_pointer):
                 result.append(self._content_part(part, part_pointer))
         return result
 
@@ -956,7 +955,7 @@ class ReviewParser:
                 "kind": "opaque", "native_type": part_type, "source": source, "disposition": "opaque",
                 "reference": {key: value for key, value in part.items() if key in _OPAQUE_FIELDS},
             }
-        if part_type not in _TEXT_TYPES:
+        if part_type not in TEXT_PART_TYPES:
             self._diagnostic("unsupported_content", "Content part is outside the represented scope.",
                              pointer, severity="informational")
             return {
