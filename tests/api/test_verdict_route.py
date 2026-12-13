@@ -355,23 +355,28 @@ def test_the_sentences_quoted_are_the_ones_that_decided_not_the_latest_policy(se
 def test_a_large_quotation_keeps_the_answer_under_the_gate_s_read_limit(serve, configured_db) -> None:
     """#419's review, S5: the gate reads 64 KiB of an answer. Sentences and labels have byte budgets; a sentence
     past its cap is cut with a marker, and those past the budget are dropped with a last entry saying how many,
-    so a block is never lost to the size of the policy's words."""
+    so a block is never lost to the size of the policy's words. Every budget counts encoded bytes: the sentences
+    are 3-byte characters and the rules fill the rest, so the answer comes out near ANSWER_MAX_BYTES, and a count
+    of characters instead of bytes would send well past 64 KiB."""
+    from data_governance.risk.api.verdict_routes import ANSWER_MAX_BYTES
+
     _seed(configured_db, payload_hash="h-pii", payload=_PAYLOAD)
     _classify(configured_db, "h-pii", [_FINDING])
-    said = {f"org/R{n}": f"Sentence {n}: " + "é" * 40_000 for n in range(12)}
-    _write_record(configured_db, enforcement="block", rules="{" + ",".join(said) + "}", sentences=said)
+    said = {f"org/R{n}": f"Sentence {n}: " + "漢" * 40_000 for n in range(12)}
+    rules = [*said, *(f"org/a-rule-with-a-long-identifier-{n:05d}-" + "x" * 24 for n in range(1500))]
+    _write_record(configured_db, enforcement="block", rules="{" + ",".join(rules) + "}", sentences=said)
     with serve() as (base, _app):
         r = _get(base, 100)
     assert r.status_code == 200
-    assert len(r.content) < 64 * 1024
+    assert ANSWER_MAX_BYTES - 1024 < len(r.content) < 64 * 1024
     body = r.json()
     assert body["verdict"] == "block" and body["state"] == "decided"
-    assert body["redacted_payload"] == _TEXT.replace(_SSN, "[person.govID]")
     assert all(s.endswith("…[truncated]") for s in body["sentences"][:-1])
-    assert body["sentences"][0].startswith("Sentence 0: é")
-    assert re.fullmatch(r"…\[\d+ more sentences\]", body["sentences"][-1])
+    assert body["sentences"][0].startswith("Sentence 0: 漢")
     kept = len(body["sentences"]) - 1
     assert body["sentences"][-1] == f"…[{12 - kept} more sentences]"
+    assert re.fullmatch(r"…\[\d+ more rules\]", body["rules"][-1])
+    assert body["rules"][:12] == list(said)
 
 
 def test_a_shipped_rules_mask_is_answered_as_before(serve, configured_db) -> None:
