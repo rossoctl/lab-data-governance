@@ -10,12 +10,12 @@ from dataclasses import dataclass
 from data_governance.json_numbers import decimal_number
 
 from .location import Location, location_for
-from .review_parser import DEFAULT_LIMITS, ReviewParser, _reject_constant
+from .review_parser import DEFAULT_LIMITS, ReviewParser, _reject_constant, _reported_members
 from .store import CaptureInput
 
 MAX_BODY_BYTES = 262_144
 SCHEMA_VERSION = 1
-PARSER_VERSION = "responses-7"
+PARSER_VERSION = "responses-8"
 MAPPING_VERSION = "content-1"
 _METADATA_FIELDS = {
     "session_id", "thread_id", "parent_thread_id", "agent_name", "turn_id",
@@ -73,7 +73,7 @@ _REPORTED_JSON = json.JSONDecoder(
 )
 
 
-def _claims(headers: dict, client_metadata: object, parser: ReviewParser) -> tuple[list[dict], dict, dict]:
+def _claims(headers: dict, parser: ReviewParser) -> tuple[list[dict], dict, dict]:
     claims = []
     field_priority: dict[str, int] = {}
     field_claims: dict[str, list[tuple[int, str]]] = {}
@@ -81,9 +81,10 @@ def _claims(headers: dict, client_metadata: object, parser: ReviewParser) -> tup
     def add(
         field: str, value: object, pointer: str, priority: int, *,
         decoded_pointer: str | None = None, decoded_occurrence: int | None = None,
+        claim_source: dict | None = None,
     ) -> None:
         envelope = pointer.startswith("/headers/")
-        source = parser._source(pointer, envelope=envelope)
+        source = dict(claim_source) if claim_source is not None else parser._source(pointer, envelope=envelope)
         source["carrier"] = "capture_envelope" if envelope else "body"
         if decoded_pointer is not None:
             source["decoded_pointer"] = decoded_pointer
@@ -114,7 +115,7 @@ def _claims(headers: dict, client_metadata: object, parser: ReviewParser) -> tup
             for occurrence, (name, field_value) in enumerate(decoded.members):
                 if name in _METADATA_FIELDS:
                     add(name, field_value, pointer, priority, decoded_pointer="/" + name,
-                        decoded_occurrence=occurrence if repeats[name] > 1 else None)
+                        decoded_occurrence=occurrence if repeats[name] > 1 else None, claim_source=source)
             return
 
         field_priority[field] = min(priority, field_priority.get(field, priority))
@@ -131,17 +132,24 @@ def _claims(headers: dict, client_metadata: object, parser: ReviewParser) -> tup
                 partial=False, source=source,
             )
 
-    if isinstance(client_metadata, dict):
-        for key, value in client_metadata.items():
-            pointer = f"/client_metadata/{_pointer_key(key)}"
-            if key == _TURN_KEY:
-                add(key, value, pointer, 0)
-            elif key in _METADATA_FIELDS or key in _METADATA_ALIASES:
-                add(_METADATA_ALIASES.get(key, key), value, pointer, 1)
-    elif client_metadata is not None:
+    client_metadata = parser.client_metadata
+    metadata_claims = parser._stream_metadata_claims
+    if isinstance(client_metadata, dict) and not metadata_claims:
+        for key, value, occurrence in _reported_members(client_metadata):
+            source = parser._source(f"/client_metadata/{_pointer_key(key)}")
+            if occurrence is not None:
+                source["member_occurrence"] = occurrence
+            metadata_claims.append((key, value, source))
+    elif client_metadata is not None and not isinstance(client_metadata, dict):
         parser._diagnostic(
             "invalid_client_metadata", "Client metadata must be an object.", "/client_metadata", partial=False,
         )
+    for key, value, source in metadata_claims:
+        pointer = source["json_pointer"]
+        if key == _TURN_KEY:
+            add(key, value, pointer, 0, claim_source=source)
+        elif key in _METADATA_FIELDS or key in _METADATA_ALIASES:
+            add(_METADATA_ALIASES.get(key, key), value, pointer, 1, claim_source=source)
     for key, values in headers.items():
         field = _METADATA_ALIASES.get(key.lower(), key.lower())
         if field not in _METADATA_FIELDS | {_TURN_KEY}:
@@ -224,7 +232,7 @@ def interpret(
         parser.feed(body)
         parser.finish(transport_ended=ending == "complete")
 
-    claims, reported, identity_state = _claims(metadata.get("headers", {}), parser.client_metadata, parser)
+    claims, reported, identity_state = _claims(metadata.get("headers", {}), parser)
     view = parser.snapshot()
     if conflicts := reported_identity_conflicts(claims):
         view["reported_identity_conflicts"] = conflicts

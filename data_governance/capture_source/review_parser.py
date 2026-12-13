@@ -44,7 +44,33 @@ def _reject_constant(value):
     raise ValueError("Non-JSON numeric constant")
 
 
-_JSON_DECODER = json.JSONDecoder(parse_constant=_reject_constant, parse_float=decimal_number)
+class _RepeatedMembers(dict):
+    """Retain member occurrences while exposing the ordinary JSON object interface."""
+
+    def __init__(self, members):
+        super().__init__(members)
+        self.members = members
+
+
+def _wire_object(members):
+    value = dict(members)
+    return value if len(value) == len(members) else _RepeatedMembers(members)
+
+
+def _reported_members(value):
+    if isinstance(value, _RepeatedMembers):
+        repeats = Counter(key for key, _ in value.members)
+        for index, (key, member) in enumerate(value.members):
+            yield key, member, index if repeats[key] > 1 else None
+    else:
+        for key, member in value.items():
+            yield key, member, None
+
+
+_JSON_DECODER = json.JSONDecoder(
+    parse_constant=_reject_constant, parse_float=decimal_number, object_pairs_hook=_wire_object,
+)
+_LITERAL_DECODER = json.JSONDecoder(parse_constant=_reject_constant, parse_float=decimal_number)
 
 
 def _json(value):
@@ -146,6 +172,7 @@ class ReviewParser:
         self.content_type = content_type
         self.status_code = status_code
         self.client_metadata = {}
+        self._stream_metadata_claims = []
         self._buffer = bytearray()
         self._finished = False
         self._content_parts = 0
@@ -558,7 +585,7 @@ class ReviewParser:
                     self._limited(limit, "Function arguments reached a structural resource limit.", pointer)
                     input_status = "limited"
                 else:
-                    argument_value = _json(value)
+                    argument_value = _LITERAL_DECODER.decode(value)
             except (ValueError, TypeError, RecursionError):
                 input_status = "malformed"
                 self._diagnostic("malformed_function_arguments", "Completed function arguments are not valid JSON.",

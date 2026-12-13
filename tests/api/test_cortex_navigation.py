@@ -343,3 +343,39 @@ def test_response_observations_survive_late_capture_append_and_ready(
         assert {"kind": "stalled", "observed_at": stalled_at.isoformat()} in full
         assert [item["kind"] for item in full].count("stalled") == 2
         assert api.get(review + "/decision").json()["action"] == "allow"
+
+
+def test_duplicate_flat_identity_claims_remain_ambiguous_in_json_and_sse(api_server, configured_db):
+    metadata = b'"client_metadata":{"session_id":"reported-session","thread_id":"first","thread_id":"second"}'
+    with (
+        httpx.Client(base_url=f"http://127.0.0.1:{api_server.port}") as api,
+        _processor(configured_db) as process,
+    ):
+        request = _request(b'{"input":"prompt",' + metadata + b'}')
+        assert api.post(_COLLECTION, json=request).status_code == 201
+        diagnostic = _processed_diagnostic(api, "request-1")
+        identity = api.get(diagnostic["links"]["self"]).json()["data"]
+        ambiguous = {"state": "ambiguous", "ambiguous_fields": ["thread_id"]}
+        assert identity["reported_identity_state"] == ambiguous
+        assert identity["reported_identity"] == {"session_id": "reported-session"}
+        assert "exchange" not in diagnostic["links"]
+
+        request = _request(b'{"input":"prompt","client_metadata":{"session_id":"known","thread_id":"thread"}}')
+        assert api.post(_COLLECTION, json=request | {"id": "paired", "exchange_id": "paired"}).status_code == 201
+        sse = (
+            b'data: {"type":"response.created","response":{' + metadata + b'}}\n\n'
+            b'data: {"type":"response.completed","response":{"client_metadata":{"thread_id":"third"},'
+            b'"output":[{"type":"message","content":"usable reply"}]}}\n\n'
+        )
+        response = _response(sse, content_type="text/event-stream", exchange_id="paired")
+        assert api.post(_COLLECTION, json=response).status_code == 201
+        assert api.post(f"{_COLLECTION}/response-1/ready", json={}).status_code == 200
+        content = api.get(_content_link(api, process, "response-1")).json()["data"]
+        assert content["reported_identity_state"] == ambiguous
+        assert content["items"][0]["content"][0]["text"] == "usable reply"
+        claims = content["reported_identity_conflicts"]["thread_id"]
+        assert [(claim["literal"], claim["source"]["event_index"]) for claim in claims] == [
+            ("first", 0), ("second", 0), ("third", 1),
+        ]
+        assert [claim["source"]["member_occurrence"] for claim in claims[:2]] == [1, 2]
+        assert all(claim["source"]["json_pointer"] == "/response/client_metadata/thread_id" for claim in claims)

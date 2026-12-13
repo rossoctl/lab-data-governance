@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-from .review_parser import _json
+from .review_parser import _json, _reported_members
 
 _LINE_END = re.compile(rb"\r\n|\r|\n")
 _EVENT_TYPE = re.compile(r"[A-Za-z0-9_.-]{1,128}")
@@ -211,7 +211,13 @@ class ResponsesStream:
         self.parser._diagnostic("malformed_sse_event", message, pointer)
 
     def _set_context(self, key, value, pointer):
-        if key in {"client_metadata", "incomplete_details"} and isinstance(value, dict):
+        if key == "client_metadata" and isinstance(value, dict):
+            for member, literal, occurrence in _reported_members(value):
+                source = self.parser._source(pointer + _pointer(member))
+                if occurrence is not None:
+                    source["member_occurrence"] = occurrence
+                self.parser._stream_metadata_claims.append((member, literal, source))
+        if key == "incomplete_details" and isinstance(value, dict):
             previous = self.context.get(key)
             self.context[key] = (previous if isinstance(previous, dict) else {}) | value
             for member in value:
