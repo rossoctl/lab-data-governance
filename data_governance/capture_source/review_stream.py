@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
+from .bounded_json import OMITTED
 from .review_parser import _json
 
 _LINE_END = re.compile(rb"\r\n|\r|\n")
@@ -168,13 +169,17 @@ class ResponsesStream:
             return
         limit = parser._scan_limits(text)
         if limit:
-            parser._omit("events", limit, "SSE event JSON reached a structural resource limit.", "")
-            return
-        try:
-            payload = _json(text)
-        except (ValueError, RecursionError):
-            self._malformed("Completed SSE data is not valid supported JSON.", "")
-            return
+            payload = parser._recover_limited_json(text, limit, stream=True)
+            kind = payload.get("type", name)
+            if not isinstance(kind, str) or kind not in _LIFECYCLE or not isinstance(payload.get("response"), dict):
+                parser._omit("events", limit, "SSE event JSON reached a structural resource limit.", "")
+                return
+        else:
+            try:
+                payload = _json(text)
+            except (ValueError, RecursionError):
+                self._malformed("Completed SSE data is not valid supported JSON.", "")
+                return
         if not isinstance(payload, dict):
             self._malformed("Completed SSE data must be an object.", "")
             return
@@ -239,7 +244,10 @@ class ResponsesStream:
             self._malformed("Selected items must be an array.", "/response/output")
             return
         for index, value in enumerate(output):
-            self._snapshot({"output_index": index, "item": value}, terminal, f"/response/output/{index}")
+            if value is OMITTED:
+                self.parser._structural_omission("items")
+            else:
+                self._snapshot({"output_index": index, "item": value}, terminal, f"/response/output/{index}")
 
     def _item_event(self, family, operation, payload):
         done = operation == "done"
@@ -382,7 +390,10 @@ class ResponsesStream:
             if key in {"content", "summary"}:
                 if isinstance(member, list):
                     for index, part in enumerate(member):
-                        self._merge_part(item, key, index, part, f"{location}/{index}", done)
+                        if part is OMITTED:
+                            self.parser._structural_omission("parts")
+                        else:
+                            self._merge_part(item, key, index, part, f"{location}/{index}", done)
                     item.value.pop(key, None)
                     item.parts.setdefault(key, {})
                 elif isinstance(member, str) and item.value.get("type") != "agent_message":

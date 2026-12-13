@@ -24,6 +24,7 @@ class JsonRecovery:
         self.decoder = decoder
         self.limited = limited
         self.nodes = 0
+        self._require_end = False
 
     def _token(self, start):
         return _TOKEN.match(self.text, _WHITESPACE.match(self.text, start).end())
@@ -68,11 +69,15 @@ class JsonRecovery:
                 issue = self._node()
                 if not issue and first in "-0123456789" and end - token.start() > self.limits["max_number_chars"]:
                     issue = "number_limit"
-            if self.nodes > self.limits["max_json_nodes"]:
-                if limit and limit != "json_node_limit":
+            if self.nodes > self.limits["max_json_nodes"] and limit != "json_node_limit":
+                if limit:
                     self.limited(limit, pointer)
                 self.limited("json_node_limit", pointer)
-                return OMITTED, None
+                if not self._require_end:
+                    return OMITTED, None
+                # A completed SSE event still needs its closing boundary. Scan
+                # through it without decoding any values after exhaustion.
+                limit = "json_node_limit"
             limit = limit or issue
             consumed = True
             if not closers:
@@ -129,21 +134,33 @@ class JsonRecovery:
         omitted_fields = set()
         limited = False
         end = None
-        arrays = _SELECTED_ARRAYS if scope == "root" else {"content": "part"} if scope == "item" else {}
+        arrays = {}
+        if scope in {"root", "response"}:
+            arrays = _SELECTED_ARRAYS
+        elif scope == "item":
+            arrays = {"content": "part"}
         first = self._token(start)
         if first is not None and self.text[first.start()] == "}":
             return {}, _WHITESPACE.match(self.text, first.end()).end(), limited
         while (key_token := self._token(start)) is not None and self.text[key_token.start()] == '"':
-            try:
-                key = self.decoder.decode(key_token.group())
-            except ValueError:
-                break
+            key = None
+            if self.nodes <= self.limits["max_json_nodes"]:
+                try:
+                    key = self.decoder.decode(key_token.group())
+                except ValueError:
+                    break
             colon = self._token(key_token.end())
             if colon is None or self.text[colon.start()] != ":":
                 break
             start = _WHITESPACE.match(self.text, colon.end()).end()
-            field = pointer + "/" + key.replace("~", "~0").replace("/", "~1")
-            if key in arrays and self.text[start:start + 1] == "[" and self._can_split(depth):
+            field = pointer if key is None else pointer + "/" + key.replace("~", "~0").replace("/", "~1")
+            opener = self.text[start:start + 1]
+            if scope == "event" and key == "response" and opener == "{" and self._can_split(depth):
+                value, end, fragment_limited = self._object(start + 1, depth + 1, field, "response")
+                limited |= fragment_limited
+                if end is not None:
+                    members.append((key, value))
+            elif key in arrays and opener == "[" and self._can_split(depth):
                 value, end, fragment_limited = self._array(start + 1, depth + 1, field, arrays[key])
                 limited |= fragment_limited
                 members.append((key, value))
@@ -165,7 +182,7 @@ class JsonRecovery:
             start = end + 1
             end = None
         value = self.decoder.object_pairs_hook(members)
-        if scope != "root" and limited and (end is None or not self._can_keep(scope, value, omitted_fields)):
+        if scope in {"item", "part"} and limited and (end is None or not self._can_keep(scope, value, omitted_fields)):
             return OMITTED, end, limited
         return value, end, limited
 
@@ -186,9 +203,11 @@ class JsonRecovery:
             return True
         return False
 
-    def payload(self):
+    def payload(self, *, stream=False):
+        self._require_end = stream
         start = _WHITESPACE.match(self.text).end()
         if self.text[start:start + 1] != "{":
             return {}
         self._node()
-        return self._object(start + 1, 1, "", "root")[0]
+        value, end, _ = self._object(start + 1, 1, "", "event" if stream else "root")
+        return {} if stream and end != len(self.text) else value

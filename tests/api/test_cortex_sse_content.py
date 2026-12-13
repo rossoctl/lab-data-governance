@@ -323,3 +323,47 @@ def test_malformed_terminal_snapshot_preserves_completed_output(api_server, conf
             ("retained", 0), ("neighbor retained", 1),
         ]
         assert any(diagnostic["code"] == "malformed_sse_event" for diagnostic in view["diagnostics"])
+
+
+def test_terminal_frame_keeps_output_and_provenance_at_nested_guard(api_server, configured_db):
+    nested = b"[" * 65 + b"0" + b"]" * 65
+    response = (
+        b'{"object":"response","status":"completed","id":"provider","output":['
+        b'{"type":"message","content":[{"type":"output_text","text":"first","opaque":' + nested + b'},'
+        b'{"type":"output_text","text":' + b'1' * 257 + b'},{"type":"output_text","text":"third"}]},'
+        b'{"type":"function_call_output","call_id":"over-limit","output":' + nested + b'}],'
+        b'"opaque":' + nested + b'}'
+    )
+    event = b'data: {"type":"response.completed","response":' + response + b'}\n\n'
+    with (
+        httpx.Client(base_url=f"http://127.0.0.1:{api_server.port}") as api,
+        _processor(configured_db) as process,
+    ):
+        views = {}
+        for phase, body, media_type in [
+            ("stream", event, "text/event-stream"), ("json", response, "application/json"),
+        ]:
+            envelope = _envelope(body, id=phase, exchange_id=phase, content_type=media_type)
+            assert api.post(_COLLECTION, json=envelope).status_code == 201
+            assert api.post(f"{_COLLECTION}/{phase}/ready", json={}).status_code == 200
+            view = api.get(_content_link(api, process, phase)).json()["data"]
+            views[phase] = view
+            assert view["status"] == "limited"
+            assert view["provider"]["status"] == "completed"
+            assert view["provider"]["response_id"] == "provider"
+            item, = view["items"]
+            assert [part["text"] for part in item["content"]] == ["first", "third"]
+            assert view["coverage"]["counts"]["items"]["omitted"] == 1
+            assert view["coverage"]["counts"]["parts"]["omitted"] == 1
+            assert "missing_protocol_completion" not in {diagnostic["code"] for diagnostic in view["diagnostics"]}
+        stream = views["stream"]
+        status_source = stream["provider"]["sources"]["status"]
+        assert (status_source["event_index"], status_source["event_type"], status_source["json_pointer"]) == (
+            0, "response.completed", "/response/status",
+        )
+        assert not stream["coverage"].get("events_omitted")
+        parts = stream["items"][0]["content"]
+        assert [(part["source"]["content_index"], part["source"]["json_pointer"]) for part in parts] == [
+            (0, "/response/output/0/content/0"), (2, "/response/output/0/content/2"),
+        ]
+        assert stream["coverage"]["counts"] == views["json"]["coverage"]["counts"]

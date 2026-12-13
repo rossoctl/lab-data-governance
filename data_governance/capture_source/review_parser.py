@@ -325,14 +325,14 @@ class ReviewParser:
                     )
         self._seen_item_ids.clear()
 
-    def _recover_limited_json(self, text, limit):
+    def _recover_limited_json(self, text, limit, *, stream=False):
         def report(code, pointer):
             if self.phase == "request" and pointer in {"/input", "/instructions"}:
                 self._matching_limited = True
             self._diagnostic_limit_once(code, "JSON interpretation reached a structural resource limit.", pointer)
 
-        payload = JsonRecovery(text, self.limits, _JSON_DECODER, report).payload()
-        if self._view["status"] != "limited":
+        payload = JsonRecovery(text, self.limits, _JSON_DECODER, report).payload(stream=stream)
+        if limit not in self._omission_codes:
             report(limit, "")
         return payload
 
