@@ -93,6 +93,12 @@ access to the configured registries and tokenizer source. Registry credentials,
 Kubernetes storage provisioning and optional cluster creation are operator
 prerequisites. No shared app virtualenv is repaired by the installer.
 
+The `namespace` commands run the host's `python3`, standard library only, except that
+`instrument`, `status` and `gate-report` read a namespace's gate configuration as YAML, so
+that python3 needs PyYAML (`python3 -m pip install PyYAML`); without it they refuse before
+reading or writing anything, rather than a re-run losing a gate's settings (an inline
+`deny_on: [block, mask]` list, a block list at any indentation).
+
 Rootless Podman hosts also need enough Linux user key quota for their containers.
 Repeated pod creation across clusters can exhaust it: `runc` then reports
 `unable to join session keyring: ... disk quota exceeded`, even with free disk

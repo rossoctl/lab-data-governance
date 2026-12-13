@@ -137,6 +137,15 @@ require_kubectl() {
         || die "'kubectl' is present but not runnable (kubectl version --client failed)"
 }
 
+# require_pyyaml <verb>: the python3 that reads a namespace's gate configuration
+# (gate_config.py read) parses it as YAML, so every form YAML allows is read (an
+# inline deny_on list, a block list at any indentation). Without PyYAML that read
+# would fail and the gate's settings be lost on a re-run: refuse first.
+require_pyyaml() {
+    python3 -c 'import yaml' >/dev/null 2>&1 \
+        || die "'python3' needs PyYAML to read a namespace's gate configuration (namespace $1); install it (python3 -m pip install PyYAML). Mutating nothing."
+}
+
 # detect_container_tool: echo the chosen container tool, matching
 # build-and-load.sh conventions (explicit CONTAINER_TOOL wins, then docker,
 # then podman). Fails loud if neither is present. Prints only the tool name to
@@ -594,6 +603,7 @@ namespace_status() {
 
     command -v python3 >/dev/null 2>&1 \
         || die "'python3' is required for sidecar detection (namespace status); install it"
+    require_pyyaml status
     load_component_telemetry_settings
 
     # Enumerate up front so a bad <entity> fails loud before any per-entity work.
@@ -1213,6 +1223,7 @@ namespace_instrument() {
     require_kubectl
     command -v python3 >/dev/null 2>&1 \
         || die "'python3' is required for sidecar detection (namespace instrument); install it"
+    require_pyyaml instrument
 
     # Preflight 1: the vendored kit must be intact (refuse, mutate nothing).
     require_vendored_kit
@@ -1628,6 +1639,7 @@ namespace_gate_report() {
     local ns="$1" since="${2:-}"
     require_kubectl
     command -v python3 >/dev/null 2>&1 || die "'python3' is required for gate-report; install it"
+    require_pyyaml gate-report
     local names runtime_json gate targets name pod_json pods pod status=0
     names="$(enumerate_entities "${ns}" status)"
     runtime_json="$(kubectl -n "${ns}" get configmap "${DG_RUNTIME_CONFIGMAP}" -o json)" \

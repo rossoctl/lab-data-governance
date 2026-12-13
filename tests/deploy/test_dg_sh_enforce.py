@@ -1088,3 +1088,37 @@ def test_read_takes_the_gate_s_wait_ms(tmp_path) -> None:
                             capture_output=True, text=True, timeout=30)
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout)["wait_ms"] == 500 and json.loads(result.stdout)["fallback"] == "deny"
+
+
+@pytest.mark.parametrize("gate", [
+    # an inline (flow) list, as an operator may write it
+    "    - name: sentry-gate\n      config:\n        verdict_url: http://v\n        deny_on: [block, mask, 'redact']\n"
+    "        pass_hosts: [h.example]\n        wait_ms: 500\n",
+    # a block list indented under its key, deeper than the installer writes it
+    "    - name: sentry-gate\n      config:\n        verdict_url: http://v\n        deny_on:\n          - block\n"
+    "          - mask\n          - \"redact\"\n        pass_hosts:\n          - h.example\n        wait_ms: 500\n",
+], ids=["inline", "indented-block"])
+def test_read_keeps_a_deny_on_list_in_any_form_yaml_allows(gate) -> None:
+    """#419's review, P2h: the gate config is read as YAML, so a re-run never loses a valid deny_on list (or pass
+    list) written in a form the installer does not write itself."""
+    import subprocess
+
+    config = "pipeline:\n  inbound:\n    plugins:\n    - name: jwt-validation\n  outbound:\n    plugins:\n" + gate
+    result = subprocess.run([sys.executable, str(REPO_ROOT / "deploy" / "gate_config.py"), "read", "--kit-dir",
+                             str(REPO_ROOT / "deploy" / "lineage-attach")], input=json.dumps({"data": {"config.yaml": config}}),
+                            capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stderr
+    read = json.loads(result.stdout)
+    assert read["deny_on"] == ["block", "mask", "redact"]
+    assert read["pass_hosts"] == ["h.example"] and read["wait_ms"] == 500
+
+
+def test_instrument_refuses_without_pyyaml(gated) -> None:
+    """dg.sh reads a namespace's gate with PyYAML: a python3 without it is refused before anything is read or
+    written, rather than a re-run losing the gate's settings."""
+    shim = gated.bindir / "python3"
+    shim.write_text(f"#!/bin/bash\nif [[ \"$*\" == *'import yaml'* ]]; then exit 1; fi\nexec \"{sys.executable}\" \"$@\"\n")
+    shim.chmod(shim.stat().st_mode | stat.S_IEXEC)
+    result = gated.run("namespace", "travel-advisor", "instrument", "--enforce")
+    assert result.returncode != 0 and "PyYAML" in result.stderr, result.stderr
+    assert mutations(gated) == []

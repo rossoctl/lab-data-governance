@@ -31,11 +31,12 @@ the gate refuses; absent is the gate's ``[block]``.
 
 ``read`` gives the gate entry of a runtime ConfigMap: its mode, pass list, wait, fallback, deny_on, the
 number of its ``fail_mode`` rows, the number of its ``sources`` slices and its
-``fail_mode_revision``.
+``fail_mode_revision``. It parses the config as YAML, so it needs PyYAML (``dg.sh`` checks that its
+``python3`` has it before it reads or rewrites a namespace's gate).
 
 ``pass-host-problem <glob>`` says why the gate would refuse a ``--pass-host`` glob.
 
-Standard library only, as ``dg.sh`` is a standalone cluster-management script.
+Standard library only but for ``read``'s PyYAML, as ``dg.sh`` is a standalone cluster-management script.
 """
 
 from __future__ import annotations
@@ -240,39 +241,54 @@ def pipeline_valid_command(args: argparse.Namespace) -> int:
     return 1 if problems else 0
 
 
-def read_command(args: argparse.Namespace) -> int:
-    """The gate entry of a runtime ConfigMap as {"mode", "pass_hosts", "wait_ms", "fallback",
-    "fail_mode_rows", "sources", "fail_mode_revision"}, {} when none; wait_ms, fallback and
-    fail_mode_revision are None when the entry has no such key; sources counts the slices. Each key is read at the indentation of the entry's
-    config keys, so a row's or a slice's wait or fallback is not the gate's."""
-    reconcile = load_reconcile(args.kit_dir)
-    config = (json.load(sys.stdin).get("data") or {}).get("config.yaml") or ""
-    _, entries = reconcile.plugin_entries(config.splitlines(keepends=True), "outbound")
-    for block in entries:
-        if reconcile.plugin_name(block) != GATE_PLUGIN:
+def _text(value) -> str | None:
+    """A scalar as the config's text, ``None`` when absent (BaseLoader gives every scalar
+    as the string written, so a revision YAML would read as a number keeps its digits)."""
+    return value if isinstance(value, str) and value not in ("", "~", "null") else None
+
+
+def _texts(value) -> list[str] | None:
+    """A list of scalars, as written; ``None`` when not a list."""
+    return [v for v in value if isinstance(v, str)] if isinstance(value, list) else None
+
+
+def read_gate(config: str) -> dict:
+    """The gate entry of a runtime config's ``pipeline.outbound.plugins`` as {"mode",
+    "pass_hosts", "wait_ms", "fallback", "deny_on", "fail_mode_rows", "sources",
+    "fail_mode_revision"}, {} when none; wait_ms, fallback, deny_on and fail_mode_revision
+    are None when the entry has no such key; sources counts the slices.
+
+    The config is parsed as YAML (PyYAML's ``BaseLoader``: every scalar the text written),
+    so every form YAML allows is read: an inline ``deny_on: [block, mask]``, a block list
+    at any indentation, a quoted or a plain scalar. Only the gate entry's own ``config``
+    keys are the gate's: a row's or a slice's wait or fallback is not."""
+    import yaml  # noqa: PLC0415 — dg.sh checks python3 has PyYAML first (require_pyyaml)
+
+    document = yaml.load(config, Loader=yaml.BaseLoader) or {}
+    pipeline = document.get("pipeline") if isinstance(document, dict) else None
+    outbound = pipeline.get("outbound") if isinstance(pipeline, dict) else None
+    plugins = outbound.get("plugins") if isinstance(outbound, dict) else None
+    for entry in plugins if isinstance(plugins, list) else []:
+        if not isinstance(entry, dict) or entry.get("name") != GATE_PLUGIN:
             continue
-        text = "".join(block)
-        entry = re.search(r"^( *)config:\s*$", text, re.M)
-        k = re.escape(entry.group(1) + "  ") if entry else "(?!)"
-        hosts = re.search(rf"^{k}pass_hosts:\n((?:{k}- .*\n)*)", text, re.M)
-        wait_ms = re.search(rf"^{k}wait_ms:\s*(\d+)\s*$", text, re.M)
-        fallback = re.search(rf"^{k}fallback:\s*(\S+)\s*$", text, re.M)
-        deny_on = re.search(rf"^{k}deny_on:\n((?:{k}- .*\n)*)", text, re.M)
-        rows = re.search(rf"^{k}fail_mode:\n((?:{k}(?:- |  ).*\n)*)", text, re.M)
-        sources = re.search(rf"^{k}sources:\n((?:{k}  .*\n)*)", text, re.M)
-        revision = re.search(rf"^{k}fail_mode_revision:\s*(\S+)\s*$", text, re.M)
-        json.dump({"mode": "observe" if re.search(r"on_error:\s*observe", text) else "enforce",
-                   "pass_hosts": [h.split("- ", 1)[1].strip().strip("'") for h in hosts.group(1).splitlines()] if hosts else [],
-                   "wait_ms": int(wait_ms.group(1)) if wait_ms else None,
-                   "fallback": fallback.group(1).strip("'\"") if fallback else None,
-                   "deny_on": [v.split("- ", 1)[1].strip().strip("'\"") for v in deny_on.group(1).splitlines()]
-                   if deny_on else None,
-                   "fail_mode_rows": len(re.findall(rf"^{k}- ", rows.group(1), re.M)) if rows else 0,
-                   "sources": len(re.findall(rf"^{k}  \S", sources.group(1), re.M)) if sources else 0,
-                   "fail_mode_revision": revision.group(1).strip("'\"") if revision else None},
-                  sys.stdout)
-        return 0
-    json.dump({}, sys.stdout)
+        gate = entry.get("config") if isinstance(entry.get("config"), dict) else {}
+        wait_ms = gate.get("wait_ms")
+        rows, sources = gate.get("fail_mode"), gate.get("sources")
+        return {"mode": "observe" if entry.get("on_error") == "observe" else "enforce",
+                "pass_hosts": _texts(gate.get("pass_hosts")) or [],
+                "wait_ms": int(wait_ms) if isinstance(wait_ms, str) and wait_ms.isdigit() else None,
+                "fallback": _text(gate.get("fallback")),
+                "deny_on": _texts(gate.get("deny_on")),
+                "fail_mode_rows": len(rows) if isinstance(rows, list) else 0,
+                "sources": len(sources) if isinstance(sources, dict) else 0,
+                "fail_mode_revision": _text(gate.get("fail_mode_revision"))}
+    return {}
+
+
+def read_command(args: argparse.Namespace) -> int:
+    """:func:`read_gate` of the runtime ConfigMap on stdin."""
+    config = (json.load(sys.stdin).get("data") or {}).get("config.yaml") or ""
+    json.dump(read_gate(config), sys.stdout)
     return 0
 
 
