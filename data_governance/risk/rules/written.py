@@ -133,11 +133,37 @@ def write(body: Any, *, scope_kind: str, agent_name: str = "", base_url: str | N
     return new
 
 
+# What every stored row is, in one digest: any write (sentry's upsert sets written_at, and
+# the rows' content is hashed too) changes it.
+_STORE_VERSION_SQL = (
+    "SELECT count(*), coalesce(md5(string_agg(md5(w::text), ',' ORDER BY w.scope_kind, w.agent_name)), '') "
+    "FROM written_rules w"
+)
+_COMPOSED_LOCK = threading.Lock()
+_COMPOSED: tuple[tuple[Any, ...], dict[str, Any]] | None = None
+
+
 def effective_policy() -> dict[str, Any]:
-    """The policy OPA decides with, composed from what is stored (sentry's
-    ``composed()``): the organisation's rules (the catalogue's until one is written) and
-    every agent's, each keyed by its scope. A copy the caller may keep."""
-    return store().composed().policy
+    """The policy OPA decides with, composed from what is stored (sentry's ``composed()``):
+    the organisation's rules (the catalogue's until one is written) and every agent's, each
+    keyed by its scope. Composed (and compiled) only when the store or the catalogue changed
+    since the last call: the key is the stored rows' digest and the catalogue envelope sentry
+    holds (the same object while its file is unchanged). Read it, never change it. Raises
+    what reading the store raises."""
+    global _COMPOSED
+    source = catalog.rules_source()
+    envelope = catalog.load_rules_source()
+    with db.transaction() as tx:
+        version = tuple(tx.fetch_one(_STORE_VERSION_SQL))
+    key = (str(source), version)
+    with _COMPOSED_LOCK:
+        held = _COMPOSED
+    if held is not None and held[0] == key and held[1]["_envelope"] is envelope:
+        return held[1]["policy"]
+    policy = store().composed().policy
+    with _COMPOSED_LOCK:
+        _COMPOSED = (key, {"_envelope": envelope, "policy": policy})
+    return policy
 
 
 def stored(scope_kind: str, agent_name: str = "") -> Write | None:

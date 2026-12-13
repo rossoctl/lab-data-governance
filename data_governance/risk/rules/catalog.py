@@ -39,6 +39,7 @@ __all__ = [
     "bundle_version",
     "effective_rules_source",
     "rules_by_id",
+    "served_source",
     "list_rules",
     "get_rule",
     "category_counts",
@@ -79,16 +80,22 @@ def effective_rules_source() -> dict[str, Any]:
     """The rules dg enforces (module docstring): with written policies off, the catalogue
     file's envelope; with them on, the composed policy's (its ``version`` the composed
     version OPA's decisions carry). Raises what reading the store raises: never the
-    shipped rules in place of written ones."""
+    shipped rules in place of written ones: a store that cannot be read is
+    :class:`CatalogUnavailable` (the API's 503), as a missing catalogue file is."""
     envelope = load_rules_source()  # the missing-file message names dg's setting
     if not config.WRITTEN_POLICIES:
         return envelope
     from data_governance.risk.rules import written  # noqa: PLC0415 — written imports this module
 
-    return written.effective_policy()
+    try:
+        return written.effective_policy()
+    except CatalogUnavailable:
+        raise
+    except Exception as exc:  # noqa: BLE001 — any failure to read the store fails closed
+        raise CatalogUnavailable(f"the written rules could not be read ({type(exc).__name__})") from exc
 
 
-def _served_source() -> _catalog.Source:
+def served_source() -> _catalog.Source:
     """What sentry's catalogue functions read for the rules served: the catalogue file (its
     path, or ``None`` for the shipped one) with written policies off, else the composed
     policy's envelope, in memory (sentry's ``Source`` takes either, s-and-p-team/sentry#23)."""
@@ -98,16 +105,16 @@ def _served_source() -> _catalog.Source:
     return effective_rules_source()
 
 
-def bundle_version() -> str:
+def bundle_version(*, source: _catalog.Source = None) -> str:
     """The ``version`` of the rules served (:func:`effective_rules_source`)."""
-    return _catalog.bundle_version(source=_served_source())
+    return _catalog.bundle_version(source=served_source() if source is None else source)
 
 
-def rules_by_id() -> dict[str, dict[str, Any]]:
+def rules_by_id(*, source: _catalog.Source = None) -> dict[str, dict[str, Any]]:
     """Every rule served, flattened, by ``rule_id``: one read for a caller that looks
     many up (the metrics, the alerts)."""
     found: dict[str, dict[str, Any]] = {}
-    for rule in _catalog.list_rules(source=_served_source()):
+    for rule in _catalog.list_rules(source=served_source() if source is None else source):
         found.setdefault(rule["rule_id"], rule)  # the first of an id, as sentry's get_rule
     return found
 
@@ -120,19 +127,20 @@ def list_rules(
     event_type: str | Iterable[str] | None = None,
     sort_by: str | None = None,
     descending: bool = False,
+    source: _catalog.Source = None,
 ) -> list[dict[str, Any]]:
     """:func:`sentry.data_rules.catalog.list_rules` over the rules served."""
     return _catalog.list_rules(
-        source=_served_source(), risk_level=risk_level, enforcement=enforcement, category=category,
+        source=served_source() if source is None else source, risk_level=risk_level, enforcement=enforcement, category=category,
         event_type=event_type, sort_by=sort_by, descending=descending,
     )
 
 
-def get_rule(rule_id: str) -> dict[str, Any] | None:
+def get_rule(rule_id: str, *, source: _catalog.Source = None) -> dict[str, Any] | None:
     """One flattened rule of the rules served, or ``None``."""
-    return _catalog.get_rule(rule_id, source=_served_source())
+    return _catalog.get_rule(rule_id, source=served_source() if source is None else source)
 
 
-def category_counts() -> dict[str, int]:
+def category_counts(*, source: _catalog.Source = None) -> dict[str, int]:
     """FR-DAS-061: rules per category in the rules served."""
-    return _catalog.category_counts(source=_served_source())
+    return _catalog.category_counts(source=served_source() if source is None else source)

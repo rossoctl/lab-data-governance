@@ -103,3 +103,47 @@ def test_dg_reads_the_served_rules_through_sentry_s_public_catalogue_only() -> N
     import inspect
 
     assert "_catalog._" not in inspect.getsource(catalog)
+
+
+def _count_compositions(monkeypatch) -> list[int]:
+    from data_governance.risk.rules import written
+
+    monkeypatch.setattr(written, "_COMPOSED", None)
+    calls: list[int] = []
+    kind = type(written.store())
+    real = kind.composed
+
+    def composed(self):
+        calls.append(1)
+        return real(self)
+
+    monkeypatch.setattr(kind, "composed", composed)
+    return calls
+
+
+def test_one_request_composes_once_and_an_unchanged_store_not_again(written_policy: str, monkeypatch) -> None:
+    """#419's review, item 5: GET /risk/rules lists the rules and states catalog_version from one composition, and
+    the composed policy is kept while the store and the catalogue are unchanged."""
+    calls = _count_compositions(monkeypatch)
+    client = TestClient(build_app(publish_written_rules=False))
+    first = client.get("/risk/rules").json()
+    assert len(calls) == 1
+    assert client.get("/risk/rules").json() == first and len(calls) == 1
+    with psycopg.connect(written_policy) as conn:
+        conn.execute("UPDATE written_rules SET policy_version = 'v2' WHERE scope_kind = 'organisation'")
+        conn.commit()
+    second = client.get("/risk/rules").json()
+    assert len(calls) == 2
+    assert second["catalog_version"] != first["catalog_version"]
+
+
+def test_a_store_that_cannot_be_read_is_a_503(written_policy: str, monkeypatch) -> None:
+    from data_governance.risk.rules import written
+
+    def unreadable():
+        raise psycopg.OperationalError("the database is gone")
+
+    monkeypatch.setattr(written, "effective_policy", unreadable)
+    response = TestClient(build_app(publish_written_rules=False)).get("/risk/rules")
+    assert response.status_code == 503
+    assert "gone" not in response.text

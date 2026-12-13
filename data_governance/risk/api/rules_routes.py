@@ -82,7 +82,11 @@ async def _rules_list_handler(request: Request) -> Response:
             maximum=config.API_RISK_RULES_MAX_LIMIT,
         )
 
+        # One composition for the whole answer: the rules listed and catalog_version are the
+        # same policy's.
+        served = catalog.served_source()
         rows = catalog.list_rules(
+            source=served,
             category=category,
             risk_level=risk_level,
             sort_by=sort_by,
@@ -98,7 +102,7 @@ async def _rules_list_handler(request: Request) -> Response:
         {
             "items": page.items,
             "next_cursor": page.next_cursor,
-            "catalog_version": catalog.bundle_version(),
+            "catalog_version": catalog.bundle_version(source=served),
         }
     )
 
