@@ -56,7 +56,9 @@ def test_classification_and_readiness_follow_the_current_native_payload(api_serv
         assert api.get(analysis_url.replace("/cortex/", "/foreign/")).status_code == 404
 
 
-def test_scoped_lineage_and_risk_are_superseded_until_correction_is_processed(api_server, configured_db, monkeypatch):
+def test_scoped_lineage_and_risk_are_superseded_until_correction_is_processed(
+    api_server, configured_db, enable_inherited_labels,
+):
     from data_governance.processors.data_lineage import driver as data_lineage
     from data_governance.processors.label_lineage import driver as label_lineage
     from data_governance.processors.leg_ready import driver as readiness
@@ -73,7 +75,6 @@ def test_scoped_lineage_and_risk_are_superseded_until_correction_is_processed(ap
             assert "accessing_user" not in flow
             return OpaDecision("critical", "block", ["redact"], "Fixture Block", ["DG-fixture"], 1.0, "fixture")
 
-    monkeypatch.setenv("RISK_INHERITED_LABELS", "on")
     observer = make_risk_observer(ExternalSharingPolicy())
     with (
         httpx.Client(base_url=f"http://127.0.0.1:{api_server.port}") as api,

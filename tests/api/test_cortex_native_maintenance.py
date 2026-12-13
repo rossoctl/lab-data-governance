@@ -186,7 +186,9 @@ def test_agent_route_keeps_the_surviving_occurrence_and_rebuilds_the_same_legs(a
         assert rebuilt["data"]["legs"][0]["payload_hash"] == payload["payload_hash"]
 
 
-def test_late_request_moves_current_rollups_and_fences_prepared_risk(api_server, configured_db, monkeypatch):
+def test_late_request_moves_current_rollups_and_fences_prepared_risk(
+    api_server, configured_db, enable_inherited_labels,
+):
     from data_governance import db
     from data_governance.processors.classification import driver as classification
     from data_governance.processors.classification.detector import NullDetector
@@ -205,7 +207,6 @@ def test_late_request_moves_current_rollups_and_fences_prepared_risk(api_server,
         def evaluate(self, *, interaction_id, opa_input):
             return OpaDecision("critical", "block", ["redact"], "Test", [self.rule], 1.0, "test")
 
-    monkeypatch.setenv("RISK_INHERITED_LABELS", "on")
     observer = make_risk_observer(Policy("current-rule"))
     with (
         httpx.Client(base_url=f"http://127.0.0.1:{api_server.port}") as api,

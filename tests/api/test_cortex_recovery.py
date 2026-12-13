@@ -77,7 +77,9 @@ def _publish(api, process, phase_id, body):
     return _native(api, phase_id)["links"]
 
 
-def test_failed_classification_is_durable_and_later_payloads_progress(api_server, configured_db, monkeypatch):
+def test_failed_classification_is_durable_and_later_payloads_progress(
+    api_server, configured_db, enable_inherited_labels,
+):
     from data_governance.processors.label_lineage import driver as label_lineage
     from data_governance.processors.leg_ready import driver as readiness
     from data_governance.risk.engine.observer import make_risk_observer
@@ -91,7 +93,6 @@ def test_failed_classification_is_durable_and_later_payloads_progress(api_server
                 return OpaDecision("critical", "block", [], "Fixture failure rule", ["DG-failed"], 1.0, "fixture")
             return OpaDecision("low", "allow", [], "Fixture verdict", ["0000"], 1.0, "fixture")
 
-    monkeypatch.setenv("RISK_INHERITED_LABELS", "on")
     class SelectiveDetector(NullDetector):
         def detect(self, text):
             if "first fixture" in text:

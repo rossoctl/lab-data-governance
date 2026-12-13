@@ -267,14 +267,15 @@ def test_output_only_repeat_keeps_first_report_owner_and_original_caller(api_ser
         assert current["legs"][0]["payload_hash"] == initial["legs"][0]["payload_hash"]
 
 
-def test_cleanup_keeps_conflicts_aliases_and_native_payloads(api_server, configured_db, monkeypatch):
+def test_cleanup_keeps_conflicts_aliases_and_native_payloads(
+    api_server, configured_db, monkeypatch, enable_inherited_labels,
+):
     from uuid import UUID
 
     from data_governance.capture_source import retention
     from tests.api.test_cortex_retention import _drain_analysis
 
     monkeypatch.setenv("DG_CAPTURE_RESPONSE_WINDOW_SECONDS", "0")
-    monkeypatch.setenv("RISK_INHERITED_LABELS", "on")
     with (
         httpx.Client(base_url=f"http://127.0.0.1:{api_server.port}") as api,
         _processor(configured_db) as process,
@@ -325,11 +326,12 @@ def test_cleanup_keeps_conflicts_aliases_and_native_payloads(api_server, configu
         assert current["legs"] == first["legs"]
 
 
-def test_new_tool_outputs_join_retained_native_variants_after_cleanup(api_server, configured_db, monkeypatch):
+def test_new_tool_outputs_join_retained_native_variants_after_cleanup(
+    api_server, configured_db, monkeypatch, enable_inherited_labels,
+):
     from tests.api.test_cortex_retention import _drain_analysis, _operator
 
     monkeypatch.setenv("DG_CAPTURE_RESPONSE_WINDOW_SECONDS", "0")
-    monkeypatch.setenv("RISK_INHERITED_LABELS", "on")
     with (
         httpx.Client(base_url=f"http://127.0.0.1:{api_server.port}") as api,
         _processor(configured_db) as process,
@@ -381,13 +383,14 @@ def test_new_tool_outputs_join_retained_native_variants_after_cleanup(api_server
         assert outputs(api.get(reference).json()["data"]) == {'"B"', '"shared"', "false", '{"C": null}'}
 
 
-def test_legacy_cleanup_keeps_nested_numeric_variants_with_their_reports(api_server, configured_db, monkeypatch):
+def test_legacy_cleanup_keeps_nested_numeric_variants_with_their_reports(
+    api_server, configured_db, monkeypatch, enable_inherited_labels,
+):
     import psycopg
 
     from tests.api.test_cortex_retention import _drain_analysis, _operator
 
     monkeypatch.setenv("DG_CAPTURE_RESPONSE_WINDOW_SECONDS", "0")
-    monkeypatch.setenv("RISK_INHERITED_LABELS", "on")
     with (
         httpx.Client(base_url=f"http://127.0.0.1:{api_server.port}") as api,
         _processor(configured_db) as process,

@@ -260,14 +260,15 @@ def test_coordination_acknowledgment_is_independent_of_the_recipient_message(api
         assert [leg["leg_type"] for leg in inner["data"]["legs"]] == ["request"]
 
 
-def test_new_agent_message_cannot_match_by_a_removed_body(api_server, configured_db, monkeypatch):
+def test_new_agent_message_cannot_match_by_a_removed_body(
+    api_server, configured_db, monkeypatch, enable_inherited_labels,
+):
     from uuid import UUID
 
     from data_governance.capture_source import retention
     from tests.api.test_cortex_retention import _diagnostic, _drain_analysis, _operator
 
     monkeypatch.setenv("DG_CAPTURE_RESPONSE_WINDOW_SECONDS", "0")
-    monkeypatch.setenv("RISK_INHERITED_LABELS", "on")
     with (
         httpx.Client(base_url=f"http://127.0.0.1:{api_server.port}") as api,
         _processor(configured_db) as process,

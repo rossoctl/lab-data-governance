@@ -82,7 +82,9 @@ def _drain_analysis(class_cursor=0, data_cursor=0, label_cursor=0, ready_cursor=
     )
 
 
-def test_cleanup_keeps_replay_and_native_payload_through_late_response(api_server, configured_db, monkeypatch):
+def test_cleanup_keeps_replay_and_native_payload_through_late_response(
+    api_server, configured_db, monkeypatch, enable_inherited_labels,
+):
     from data_governance.capture_source import retention
     from data_governance.processors.classification import driver as classification
     from data_governance.processors.classification.detector import NullDetector
@@ -98,7 +100,6 @@ def test_cleanup_keeps_replay_and_native_payload_through_late_response(api_serve
             return super().detect(text)
 
     monkeypatch.setenv("DG_CAPTURE_RESPONSE_WINDOW_SECONDS", "0")
-    monkeypatch.setenv("RISK_INHERITED_LABELS", "on")
     request = _request(json.dumps({
         "model": "model-fixture", "input": "old captured text",
         "client_metadata": {
@@ -316,13 +317,14 @@ def test_cleanup_and_retraction_serialize_on_the_same_capture(api_server, config
         assert api.get(f"{_COLLECTION}/request-1/decision").json() == _ALLOW
 
 
-def test_fractional_provider_time_survives_cleanup_and_late_pairing(api_server, configured_db, monkeypatch):
+def test_fractional_provider_time_survives_cleanup_and_late_pairing(
+    api_server, configured_db, enable_inherited_labels,
+):
     from decimal import Decimal
 
     from tests.api.test_cortex_native_publication import _native, _source_facts
     from tests.api.test_cortex_response_content import _envelope
 
-    monkeypatch.setenv("RISK_INHERITED_LABELS", "on")
     literal = "1700000000.50000000001"
     response = _envelope(
         b'{"object":"response","created_at":' + literal.encode()
