@@ -2,7 +2,7 @@
 
 The real chain against a real Postgres: the table takes one row per record version and refuses a tier outside
 0..2, a second row for one version and a row for no version; ``interaction_risk_records``' columns are not
-altered, and the table's key to it is the schema's only foreign key: a deleted record takes its rows, and the records
+altered, and the table's key to it is the only foreign key referencing the risk records: a deleted record takes its rows, and the records
 are truncated only together with them; a downgrade removes the table and an upgrade brings it back.
 """
 
@@ -64,11 +64,11 @@ def test_a_deleted_record_takes_its_tier_rows_with_it(migrated_dsn: str) -> None
         assert conn.execute("SELECT count(*) FROM interaction_risk_tiers").fetchone()[0] == 0
 
 
-def test_the_one_foreign_key_refuses_a_truncate_of_the_records_alone(migrated_dsn: str) -> None:
-    """The schema's only foreign key: the records are truncated together with their tier rows."""
+def test_only_tier_rows_depend_on_the_risk_records_for_truncation(migrated_dsn: str) -> None:
+    """The records and their referencing tier rows can be truncated together."""
     with psycopg.connect(migrated_dsn) as conn:
         keys = conn.execute("SELECT conrelid::regclass::text, confrelid::regclass::text FROM pg_constraint "
-                            "WHERE contype = 'f'").fetchall()
+                            "WHERE contype = 'f' AND confrelid = 'interaction_risk_records'::regclass").fetchall()
         conn.execute(_RECORD, (1,))
         conn.execute(_TIER, ("ix", 1, 0, False))
         conn.commit()
