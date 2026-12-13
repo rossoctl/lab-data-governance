@@ -399,6 +399,14 @@ class Installation:
                 raise InstallError("Postgres PVC is not Bound; inspect storage provisioning/events")
             if pvc["metadata"].get("labels", {}).get(OWNER) != self.id:
                 kube.call(["-n", args.namespace, "label", "pvc", pvc_key["name"], f"{OWNER}={self.id}", "--overwrite"])
+            interactions = "data-governance-interactions"
+            if interactions in existing:
+                # Previous interactions workers supplied explicit native stream
+                # sequences. Stop them before the receiver can reseed those streams.
+                kube.call(["-n", args.namespace, "scale", f"deployment/{interactions}",
+                           "--replicas=0", f"--timeout={args.timeout}s"], capture=False)
+                kube.call(["-n", args.namespace, "wait", "--for=delete", "pods",
+                           "-l", f"app.kubernetes.io/name={interactions}", f"--timeout={args.timeout}s"], capture=False)
             deployments = [doc for doc in self.docs if doc["kind"] == "Deployment"]
             receiver = [doc for doc in deployments if doc["metadata"]["name"] == "data-governance-receiver"]
             kube.apply(receiver)

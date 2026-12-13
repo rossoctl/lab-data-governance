@@ -9,8 +9,11 @@ from queue import Queue
 from time import monotonic, sleep
 
 import pytest
+from alembic import command
 
 from data_governance import db, retrieval
+from data_governance.db.migrate import _alembic_config
+from data_governance.processors.entity_ready import driver as entity_ready
 from data_governance.processors.interactions import graph_driver, sidecar
 from data_governance.processors.otlp_receiver.write_span import SpanRow, WriteOutcome, write_span
 
@@ -43,6 +46,42 @@ def _stream_pages(tx: db.Transaction) -> tuple[list[tuple], ...]:
 
 class _RollbackPublication(Exception):
     pass
+
+
+@pytest.mark.parametrize("revision", ["0033_interaction_risk_tiers", "0044_source_live"])
+def test_native_entities_reach_the_cursor_after_the_legacy_writer_stops(
+    pg_dsn: str, monkeypatch: pytest.MonkeyPatch, revision: str,
+) -> None:
+    monkeypatch.setenv("DATABASE_URL", pg_dsn)
+    config = _alembic_config()
+    command.upgrade(config, revision)
+    db.close_pool()
+    db.configure(pg_dsn)
+    delivered: list[entity_ready.Entity] = []
+    try:
+        # The legacy sidecar interactions worker uses the span sequence directly.
+        with db.transaction() as tx:
+            tx.execute(
+                "INSERT INTO entities (id, kind, natural_key, display_name, project_name, "
+                "namespace, detected_from, seq, original_seq) "
+                "VALUES ('legacy-entity', 'agent', 'legacy-agent', 'Legacy agent', NULL, NULL, "
+                "'sidecar lineage span', 500, 500) "
+                "ON CONFLICT (natural_key) DO UPDATE SET display_name = EXCLUDED.display_name, "
+                "namespace = EXCLUDED.namespace, detected_from = EXCLUDED.detected_from"
+            )
+        cursor = entity_ready.drain(0, delivered.append)
+        assert [entity.id for entity in delivered] == ["legacy-entity"]
+
+        command.upgrade(config, "head")
+        trace_id = _load_into_db("travel_agent_I")
+        with db.transaction() as tx:
+            graph_driver.process_span(tx, _read_trace(trace_id)[0])
+
+        delivered.clear()
+        assert entity_ready.drain(cursor, delivered.append) > cursor
+        assert delivered and all(entity.id != "legacy-entity" for entity in delivered)
+    finally:
+        db.close_pool()
 
 
 @pytest.mark.parametrize("rollback", [False, True], ids=["commit", "rollback"])

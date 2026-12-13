@@ -73,6 +73,10 @@ elif args[0] == "apply":
         ns = doc["metadata"].get("namespace")
         doc["metadata"]["generation"] = 1
         kind, name = doc["kind"], doc["metadata"]["name"]
+        if kind == "Deployment" and name == "data-governance-receiver" and os.environ.get("EXPECT_QUIESCED_FOR_MIGRATION"):
+            interactions = state[key("Deployment", "data-governance-interactions", ns)]
+            if interactions["spec"]["replicas"] != 0 or interactions["status"]["readyReplicas"] != 0:
+                fail("migration started while the prior interactions worker was active")
         if kind == "Secret":
             doc["data"] = {name: base64.b64encode(value.encode()).decode() for name, value in doc.pop("stringData", {}).items()}
         if kind in {"Deployment", "StatefulSet"}:
@@ -88,10 +92,21 @@ elif args[0] == "apply":
         state[key(kind, name, ns)] = doc
     save()
 elif args[:2] == ["rollout", "status"]:
-    if os.environ.get("FAIL_ROLLOUT") in {args[2], args[2].split("/")[-1]}:
-        fail("fixture rollout timed out (migration or pod startup failed)")
+    if set(os.environ.get("FAIL_ROLLOUT", "").split(",")) & {args[2], args[2].split("/")[-1]}:
+        fail(f"fixture rollout timed out for {args[2]} (migration or pod startup failed)")
 elif args[:2] == ["rollout", "restart"]:
     pass
+elif args[0] == "scale":
+    kind, name = args[1].split("/")
+    workload = state[key(kind, name)]
+    workload["spec"]["replicas"] = int(args[2].split("=")[1])
+    save()
+elif args[:2] == ["wait", "--for=delete"]:
+    workload = state[key("Deployment", "data-governance-interactions")]
+    if workload["spec"]["replicas"] != 0:
+        fail("interactions pods cannot terminate until the Deployment is scaled to zero")
+    workload["status"]["readyReplicas"] = 0
+    save()
 elif args[0] == "label":
     label, value = args[3].split("=", 1)
     state[key(args[1], args[2])]["metadata"].setdefault("labels", {})[label] = value

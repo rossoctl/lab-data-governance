@@ -26,6 +26,21 @@ and Git LFS credentials/access where required; and a usable storage provisioner.
 The installer reports missing or failed prerequisites and required components
 with a nonzero exit. It never treats a partial deployment as installed.
 
+On reinstall, the installer waits for the existing interactions pods to stop
+before starting the receiver's migration. It applies the desired interactions
+Deployment after the receiver is ready. If migration fails, rerun the install
+to finish the migration and restore interactions processing. The receiver can
+continue to retain telemetry for the worker to process on restart.
+
+For a manual or raw-manifest upgrade through `0045_native_stream_reseed`, stop
+all interactions workers that supply explicit native sequences and wait for
+their processes to exit before running any new migration init container or the
+migration CLI. Start the replacement workers after migration succeeds. The
+reseed keeps future allocations above stored rows and persisted processor
+cursors. If an earlier overlapping rollout already skipped records, replay the
+affected consumer from a known cursor before the overlap. A replay can deliver
+records the consumer already saw.
+
 An existing Python >=3.11 with `deploy/requirements-installer.txt` can be selected
 using `DG_INSTALLER_PYTHON`. Application builds need `uv`, Git LFS model weights
 and access to image registries and the tokenizer source. The installer uses the

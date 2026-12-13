@@ -87,6 +87,25 @@ def test_default_standalone_installs_all_shipped_workloads_and_dependencies(sand
     waits = [call["args"][2] for call in sandbox.calls() if call["args"][:2] == ["rollout", "status"]]
     assert waits[:2] == ["statefulset/data-governance-postgres", "deployment/data-governance-receiver"]
     assert {"deployment/opa", "deployment/dg-otel-collector"} <= set(waits)
+    assert not any(call["args"][0] == "scale" for call in sandbox.calls())
+
+
+def test_reinstall_fences_the_previous_interactions_worker_until_migration_completes(sandbox):
+    sandbox.install()
+    service = "data-governance-interactions"
+    key = f"Deployment/data-governance/{service}"
+    assert sandbox.state()[key]["spec"]["replicas"] == 1
+    failed = sandbox.run("component", "reinstall", "--no-build", EXPECT_QUIESCED_FOR_MIGRATION="1",
+                         FAIL_ROLLOUT="data-governance-interactions,data-governance-receiver")
+    assert failed.returncode != 0
+    assert "fixture rollout timed out for deployment/data-governance-receiver" in failed.stderr
+    assert sandbox.state()[key]["spec"]["replicas"] == 0
+    assert record(sandbox)["state"] == "failed"
+
+    resumed = sandbox.run("component", "reinstall", "--no-build", EXPECT_QUIESCED_FOR_MIGRATION="1")
+    assert resumed.returncode == 0, resumed.stdout + resumed.stderr
+    assert sandbox.state()[key]["status"]["readyReplicas"] == 1
+    assert record(sandbox)["state"] == "ready"
 
 
 @pytest.mark.parametrize("prefix", [True, False])
