@@ -1105,7 +1105,7 @@ async def _native_entity_analysis(request: Request) -> Response:
     direction = request.query_params.get("direction")
     data_source = request.query_params.get("source", "")
     links = {
-        "self": request.url.path + "?" + urlencode(request.query_params),
+        "self": request.url.path,
         "source": _source_link(source_id),
         "entity": f"{_source_link(source_id)}/entities/{entity_id}",
     }
@@ -1113,6 +1113,9 @@ async def _native_entity_analysis(request: Request) -> Response:
         return _metadata_error(scope, links, "not_found", 404)
     if not re.fullmatch(r"[0-9a-f]{32}", analysis_scope) or direction not in {"fanin", "fanout"} or not data_source:
         return _metadata_error(scope, links, "invalid_analysis_scope", 400)
+    links["self"] = links["current"] = native_analysis.entity_lineage_link(
+        source_id, entity_id, analysis_scope, direction=direction, data_source=data_source,
+    )
     data = await asyncio.to_thread(native_analysis.entity, source_id, entity_id, analysis_scope, direction, data_source)
     if data is None:
         return _metadata_error(scope, links, "not_found", 404)

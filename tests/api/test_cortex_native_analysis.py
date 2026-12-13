@@ -106,9 +106,17 @@ def test_scoped_lineage_and_risk_are_superseded_until_correction_is_processed(ap
         caller = api.get(detail["caller"]["links"]["self"]).json()
         caller_facts = caller["source_facts"][caller["data"]["id"]]
         graph_url = caller_facts["evidence"]["items"][0]["links"]["lineage"]
-        graph = api.get(graph_url).json()["data"]
+        graph_read = api.get(graph_url)
+        graph = graph_read.json()["data"]
         assert graph["status"] == "current"
         assert {item["interaction_id"] for item in graph["result"]["legs"]} == {detail["id"]}
+        pinned_graph = api.get(graph_url + "&expected_change_token=" + graph_read.json()["change_token"])
+        assert pinned_graph.status_code == 200
+        assert pinned_graph.json() == graph_read.json()
+        assert api.get(pinned_graph.url, headers={"If-None-Match": graph_read.headers["etag"]}).status_code == 304
+        stale_graph = api.get(graph_url + "&expected_change_token=obsolete")
+        assert stale_graph.status_code == 409
+        assert stale_graph.json()["links"]["current"] == graph_url
         assert api.get(graph_url.replace("/cortex/", "/foreign/")).status_code == 404
 
         assert api.get(f"{_COLLECTION}/request-1/decision").json()["action"] == "allow"
