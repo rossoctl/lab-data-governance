@@ -60,6 +60,7 @@ from collections.abc import Callable
 from sentry.data_rules import labels, opa_input as oi
 from sentry.data_rules.opa import OpaClient, OpaError
 from sentry.data_rules.rego import FALLBACK_RULE_ID
+from sentry.severity import RISK_LEVEL_ORDER
 
 from data_governance import db
 from data_governance.processors.leg_ready import metrics as leg_ready_metrics
@@ -264,18 +265,42 @@ def _opa_inputs(evidence, inherited: labels.Inherited | None, catalogue: destina
     return verified, (None if names is None else _opa_input(evidence, inherited, catalogue, names))
 
 
+def _combined(verified: oi.PolicyDecision, by_host: oi.PolicyDecision) -> Decision:
+    """The two answers of a tier with an unverified callee, as one decision: the stricter
+    enforcement (``oi.strictest``; on a tie the verified answer's), the more severe risk level
+    (``severity_max``, failing closed on an unknown level), and every rule either answer fired,
+    the verified answer's first, with their sentences. The winning answer's explanation,
+    actions and confidence are kept. So a callee's rule that only raises the risk level is
+    recorded, and a rule the verified flow fired (one the callee's exemption would have
+    dropped) is never lost from the record."""
+    winner = oi.strictest([by_host, verified])[0]
+    fired = list(dict.fromkeys([*verified.triggered_rules, *by_host.triggered_rules]))
+    if any(rule != FALLBACK_RULE_ID for rule in fired):
+        fired = [rule for rule in fired if rule != FALLBACK_RULE_ID]
+    return Decision(
+        risk_level=oi.severity_max(verified.risk_level, by_host.risk_level, order=RISK_LEVEL_ORDER),
+        enforcement_type=winner.enforcement_type,
+        allowed_actions=winner.allowed_actions,
+        explanation=winner.explanation,
+        triggered_rules=fired,
+        confidence=winner.confidence,
+        policy_version=winner.policy_version,
+        rule_sentences={**_sentences_of(by_host), **_sentences_of(verified)},
+    )
+
+
 def _ask_inputs(opa_client: OpaClient, interaction_id: str, inputs: _Inputs) -> oi.PolicyDecision:
     """The decision of one tier (#419's review, S2). With no unverified callee, OPA's answer
-    to the flow. With one, the stricter of the answers to the verified flow and to the flow
-    the callee's Service names: that agent's restrictive rules (its blocks) apply to the call,
-    and since an answer is only ever made stricter, never its exemptions or its permissive
-    outcomes, which the verified flow's answer (the callee unknown) bounds. On a tie the
-    verified flow's answer is kept."""
+    to the flow. With one, the answers to the verified flow and to the flow the callee's
+    Service names, combined (:func:`_combined`): that agent's restrictive rules (its blocks,
+    a higher risk level) apply to the call, and since the result is never less strict nor
+    less severe than the verified flow's answer (the callee unknown), and keeps every rule
+    it fired, the callee's exemptions and permissive outcomes never relax it."""
     verified, by_host = inputs
     decision = _ask(opa_client, interaction_id, verified)
     if by_host is None:
         return decision
-    return oi.strictest([_ask(opa_client, interaction_id, by_host), decision])[0]
+    return _combined(decision, _ask(opa_client, interaction_id, by_host))
 
 
 def _fingerprint_agents(evidence) -> tuple[str, ...] | None:

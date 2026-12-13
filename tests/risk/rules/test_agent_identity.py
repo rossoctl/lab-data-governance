@@ -259,3 +259,43 @@ def test_with_its_echo_the_callee_is_verified_and_its_exemption_applies(client, 
     assert evidence.processing_agent_names == ("team1:qa-bot", "team1:reviewer")
     assert evidence.restrictive_agent_names is None
     assert decision.enforcement_type == "allow"
+
+
+# --- the two answers of a held call, combined (#419's last review) ----------------------------------
+
+
+def _rule_at(rule_id: str, text: str, enforcement: str, level: str, **extra) -> dict:
+    return {"rule_id": rule_id, "source_text": text, "data_items": [{"list_of_entities": ["SSN"]}],
+            "rule_decision": {"enforcement_type": enforcement, "risk_level": level, "explanation": text,
+                              "confidence": 1.0}, **extra}
+
+
+def test_the_callee_s_rule_adds_to_the_verified_answer_and_never_drops_it(client, opa_client, configured_db) -> None:
+    """The org's mask/critical R1 exempts the QA bot with the reviewer; the reviewer's own block/medium R2 forbids
+    SSNs. On the held call the verified flow (callee unknown) fires R1, the reviewer's flow fires R2 and is exempt
+    from R1: the record is block, critical, both rules and both sentences, never R2's answer alone."""
+    _write(client, "/risk/rules/written/organisation", {"kind": "organisation"},
+           _rule_at("R1", "SSNs are masked unless the QA bot hands them to the reviewer.", "mask", "critical",
+                    unless={"processing_agents": ["team1/qa-bot", "team1/reviewer"]}))
+    _write(client, "/risk/rules/written/agents/team1/reviewer", {"kind": "agent", "processing_agents": ["team1/reviewer"]},
+           _rule_at("R1", "The reviewer must never receive SSNs.", "block", "medium"))
+    _held_call(configured_db, echo=False)
+    _evidence, decision = _decide_held(opa_client)
+    assert (decision.enforcement_type, decision.risk_level) == ("block", "critical")
+    assert sorted(decision.triggered_rules) == ["agent/team1:reviewer/R1", "org/R1"]
+    assert decision.rule_sentences == {
+        "org/R1": "SSNs are masked unless the QA bot hands them to the reviewer.",
+        "agent/team1:reviewer/R1": "The reviewer must never receive SSNs."}
+
+
+def test_on_a_tie_the_callee_s_higher_risk_is_recorded(client, opa_client, configured_db) -> None:
+    """Both answers mask: the verified one at low (the org's R1), the reviewer's at critical (its own rule too). The
+    record keeps the mask, takes the critical level and names both rules."""
+    _write(client, "/risk/rules/written/organisation", {"kind": "organisation"},
+           _rule_at("R1", "SSNs are masked.", "mask", "low"))
+    _write(client, "/risk/rules/written/agents/team1/reviewer", {"kind": "agent", "processing_agents": ["team1/reviewer"]},
+           _rule_at("R1", "SSNs reaching the reviewer are masked, and it is critical.", "mask", "critical"))
+    _held_call(configured_db, echo=False)
+    _evidence, decision = _decide_held(opa_client)
+    assert (decision.enforcement_type, decision.risk_level) == ("mask", "critical")
+    assert sorted(decision.triggered_rules) == ["agent/team1:reviewer/R1", "org/R1"]
