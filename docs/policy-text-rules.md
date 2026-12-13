@@ -112,8 +112,11 @@ Both parts are optional, and at least one is given. The rule applies to everyone
 - **The rule does not fire on a flow that meets the exception.** It fires when the flow satisfies every field and the
   exception is not met.
 - **People.** `accessing_user_roles` is met when every person the flow names holds at least one of these realm roles,
-  which dg reads from the request span's `lineage.principal.roles` (the validated token's realm roles; the sidecar does
-  not emit them yet, and until it does nobody holds a role).
+  which dg reads from the inbound request span's `lineage.principal.roles` (the validated token's realm roles; the
+  sidecar does not emit them yet, and until it does nobody holds a role). The wire contract puts them on the inbound
+  request only, so an outbound call (an agent sending to GitHub) takes the principal of the inbound request it was made
+  under: in the same trace, recorded by the same pod's sidecar, part of its parent interaction. A principal an outbound
+  span states itself is never read (scenario 38: a tester's request, then the agent's call to GitHub, is allowed).
   A flow names one person today (`accessing_user`); when it names several, each of them must hold one. A flow that
   names no person does not meet it.
 - **Agents.** A flow's processing agents are the agents among the call's caller and callee, each named by the name
