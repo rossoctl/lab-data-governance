@@ -23,6 +23,10 @@ needed. See [CLI reference](../../docs/cli.md) for all options and flag placemen
 Host prerequisites: Kubernetes access with `kubectl`; `uv` for the isolated
 Python 3.11 installer; a usable container runtime for builds/kind loading; registry
 and Git LFS credentials/access where required; and a usable storage provisioner.
+The `dg.sh namespace` commands (`instrument`, `status`, `gate-report`) also need the
+host's `python3` to have PyYAML (`python3 -m pip install PyYAML`): they read a
+namespace's gate configuration as YAML, and refuse before anything is read or written
+without it.
 The installer reports missing or failed prerequisites and required components
 with a nonzero exit. It never treats a partial deployment as installed.
 

@@ -110,7 +110,7 @@ retained data with a new empty database.
 
 Host prerequisites are Kubernetes access (`kubectl`), `uv` for the isolated
 Python 3.11 installer environment, and a usable Docker/Podman runtime when
-building or loading kind images. An existing Python >=3.11 with
+building or loading kind images, and PyYAML for the host's `python3` (below). An existing Python >=3.11 with
 `deploy/requirements-installer.txt` may be selected with `DG_INSTALLER_PYTHON`.
 Application builds need `uv`, Git LFS access to the real model weights and network
 access to the configured registries and tokenizer source. Registry credentials,

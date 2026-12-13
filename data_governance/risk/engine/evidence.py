@@ -23,6 +23,7 @@ from sentry.data_rules import labels, opa_input as oi
 
 from data_governance import db
 from data_governance.risk import config
+from data_governance.risk.rules import agents
 
 __all__ = ["Evidence", "InteractionNotFoundError", "gather_evidence"]
 
@@ -105,10 +106,11 @@ _IN_INTERACTION_SQL = (
     "SELECT 1 FROM interaction_spans WHERE interaction_id = %s AND trace_id = %s AND span_id = %s"
 )
 
-# The caller's and the callee's kind and name (display_name is the entity's
-# own identifier: a pod's lineage.self.id).
+# The caller's and the callee's kind, name and namespace: a pod's entity is its
+# lineage.self.id (display_name) under its lineage.self.namespace; an entity
+# named otherwise (a callee by its peer.host) has no namespace.
 _ENTITY_NAMES_SQL = (
-    "SELECT id, kind, display_name FROM entities WHERE id = ANY(%s)"
+    "SELECT id, kind, display_name, namespace FROM entities WHERE id = ANY(%s)"
 )
 
 _LEGS_SQL = (
@@ -302,17 +304,26 @@ def _fetch_agent_names(
     tx: db.Transaction, caller_entity_id: str | None, callee_entity_id: str | None
 ) -> tuple[str, ...]:
     """The names of the agents among the interaction's caller and callee,
-    caller first: an entity of kind ``agent``, named by its own identifier.
-    A tool host, a user or an LLM endpoint is no processing agent."""
+    caller first: an entity of kind ``agent``, named by its verified workload
+    identity, ``namespace.name`` (:func:`agents.identity`, #419's review S2), so
+    two same-named workloads in two namespaces are two agents. An agent with no
+    verified identity (a callee named by its ``peer.host``, no echo of it seen;
+    a pod whose producer reports no namespace) is :data:`agents.UNKNOWN_AGENT`:
+    no policy names it, so no agent-scoped rule or exemption applies to it,
+    while a rule about any agent does. A tool host, a user or an LLM endpoint
+    is no processing agent."""
     ids = [i for i in (caller_entity_id, callee_entity_id) if i is not None]
     if not ids:
         return ()
-    found = {row[0]: (row[1], row[2]) for row in tx.fetch_all(_ENTITY_NAMES_SQL, (ids,))}
+    found = {row[0]: (row[1], row[2], row[3]) for row in tx.fetch_all(_ENTITY_NAMES_SQL, (ids,))}
     names = []
     for entity_id in ids:
-        kind, name = found.get(entity_id, (None, None))
-        if kind == "agent" and name and name not in names:
-            names.append(name)
+        kind, name, namespace = found.get(entity_id, (None, None, None))
+        if kind != "agent":
+            continue
+        agent = agents.identity(namespace, name)
+        if agent not in names:
+            names.append(agent)
     return tuple(names)
 
 

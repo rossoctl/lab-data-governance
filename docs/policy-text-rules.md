@@ -103,7 +103,7 @@ the rule uses the tag or the category, not a list of entity types.
 ```json
 "unless": {
   "accessing_user_roles": ["tester"],
-  "processing_agents": ["support-bot"]
+  "processing_agents": ["team1/support-bot"]
 }
 ```
 
@@ -119,9 +119,16 @@ Both parts are optional, and at least one is given. The rule applies to everyone
   span states itself is never read (scenario 38: a tester's request, then the agent's call to GitHub, is allowed).
   A flow names one person today (`accessing_user`); when it names several, each of them must hold one. A flow that
   names no person does not meet it.
-- **Agents.** A flow's processing agents are the agents among the call's caller and callee, each named by the name
-  its pod reports (`lineage.self.id`); a tool host, a user or an LLM endpoint is not one. An agent's scope and
-  `unless.processing_agents` name agents the same way. `processing_agents` is met when every processing agent the flow
+- **Agents.** A flow's processing agents are the agents among the call's caller and callee, each named by its pod's
+  verified workload identity, `namespace/name` (the sidecar's `lineage.self.namespace` and `lineage.self.id`), so two
+  same-named workloads in two namespaces are two agents; a tool host, a user or an LLM endpoint is not one. An agent's
+  scope and `unless.processing_agents` name agents the same way: the API takes and answers `namespace/name`, refuses
+  any other form (422), and stores and matches `namespace.name` (a namespace has no dot, so this is unambiguous, and it
+  is the form rule keys carry, `agent/team1.qa-bot/R1`). An agent with no verified identity (a callee named by its
+  host because no echo of it was seen, or a pod whose producer reports no namespace) is an unknown agent: no
+  agent-scoped rule or exemption applies to it, so a call to one never meets an agent exemption, while a rule about
+  any agent still applies. A policy stored before #419 under a bare agent name (`qa-bot`) matches no agent until it
+  is written again as `namespace/name`; the API logs such names once at start. `processing_agents` is met when every processing agent the flow
   names is in the list. A call between two
   agents meets it only when both are listed. A flow that names no agent does not meet it.
 - **Both parts.** The exception is met when either part is met: "everyone except testers, or the support agent".
@@ -156,9 +163,10 @@ The rules of one policy version, for the organisation or for one agent:
 }
 ```
 
-An agent's policy has `"scope": {"kind": "agent", "processing_agents": ["qa-signoff"]}`, one agent per write.
+An agent's policy has `"scope": {"kind": "agent", "processing_agents": ["team1/qa-signoff"]}`, one agent per write,
+the agent named `namespace/name` (section 1, "Agents").
 
-- **Endpoints:** `PUT /risk/rules/written/organisation` and `PUT /risk/rules/written/agents/{agent_name}`, beside the
+- **Endpoints:** `PUT /risk/rules/written/organisation` and `PUT /risk/rules/written/agents/{namespace}/{name}`, beside the
   existing `GET /risk/rules`; `GET` on the same paths returns what is stored. The body's scope must agree with the
   path. A refusal is 422 with every reason (`errors`); OPA not taking the policy is 502. Either way nothing changes.
 - **Who writes.** A write carries its writer's bearer token (`Authorization: Bearer <token>`; Secret
@@ -179,7 +187,7 @@ An agent's policy has `"scope": {"kind": "agent", "processing_agents": ["qa-sign
 - **An agent's scope.** dg adds `{"agent_name": …}` from the scope to every rule's `processing_agents`; a rule that
   names another agent is refused.
 - **Rule ids.** `rule_id` is the writer's, unique within the write. dg keys a written rule as `org/<rule_id>` or
-  `agent/<agent_name>/<rule_id>`, and a decision's `triggered_rules` uses those keys.
+  `agent/<namespace>.<name>/<rule_id>`, and a decision's `triggered_rules` uses those keys.
 - **What is enforced.** The organisation's rules and every agent's rules, combined most restrictive. When no rule
   fires, the fallback (`unknown_behavior_enforcement_type`, `allow`) applies. While no organisation write exists, dg
   enforces the shipped catalogue as today; once one exists, the organisation's rules replace it. A sentence that means
@@ -187,7 +195,7 @@ An agent's policy has `"scope": {"kind": "agent", "processing_agents": ["qa-sign
 - **What is served is what is enforced.** With written policies on, `GET /risk/rules` (and `/risk/rules/categories`,
   `/risk/rules/{rule_id}`), the risk metrics and the alerts read the composed policy, the same one OPA decides with:
   the organisation's written rules in place of the shipped catalogue once one is written, and every agent's, keyed
-  `org/<rule_id>` and `agent/<agent_name>/<rule_id>`; `catalog_version` is the composed version the decisions carry.
+  `org/<rule_id>` and `agent/<namespace>.<name>/<rule_id>`; `catalog_version` is the composed version the decisions carry.
 - **Unclear sentences** are stored with the version and returned by the write and by a `GET` of the scope, for the
   operator to read. They enforce nothing.
 

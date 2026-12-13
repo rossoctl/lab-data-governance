@@ -1,0 +1,131 @@
+"""How dg names an agent in a policy: its verified workload identity, ``namespace/name`` (#419's review, S2).
+
+An agent's policy scope and a rule's ``unless.processing_agents`` name agents; the risk engine names a flow's
+processing agents. Both must name one workload the same way, and two same-named workloads in two namespaces never
+alike: an agent is its pod's verified identity, the sidecar's ``lineage.self.namespace`` and ``lineage.self.id``.
+
+- **Presented** (the write API, its answers, the docs): ``namespace/name``.
+- **Stored and matched** (``written_rules.agent_name``, the composed rules, the engine's ``processing_agents``):
+  ``namespace.name``. A Kubernetes namespace is a DNS label, which has no dot, so the first dot splits it back
+  unambiguously; and the form fits sentry's agent names (letters, digits, ``.``, ``_``, ``-``) and dg's
+  ``agent/<agent>/<rule_id>`` keys, which a ``/`` would break.
+- **An agent with no verified identity** (a callee named by its ``peer.host`` because no echo of it was seen, or a
+  pod whose producer reports no namespace) is :data:`UNKNOWN_AGENT`, a name no policy can write: no agent-scoped
+  rule nor exemption applies to it, while a rule about any agent still does.
+- **A policy stored under a bare agent name** (before #419) names no ``namespace.name`` identity, so it matches no
+  agent until it is written again (it fails closed); :func:`bare_names` finds them for the start-up log.
+"""
+
+from __future__ import annotations
+
+import re
+from typing import Any
+
+__all__ = ["UNKNOWN_AGENT", "AgentNameRefused", "identity", "stored", "presented", "stored_body",
+           "presented_body", "bare_names"]
+
+#: The processing agent a flow names for an agent with no verified identity. Not a name a write can give
+#: (:func:`stored` refuses it), so no policy names it.
+UNKNOWN_AGENT = "(unknown)"
+
+_NAMESPACE = re.compile(r"[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?")
+_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+
+
+class AgentNameRefused(ValueError):
+    """An agent named otherwise than ``namespace/name``."""
+
+
+def identity(namespace: Any, name: Any) -> str:
+    """The stored name of a pod with this verified identity, or :data:`UNKNOWN_AGENT`."""
+    if isinstance(namespace, str) and _NAMESPACE.fullmatch(namespace) and isinstance(name, str) and _NAME.fullmatch(name):
+        return f"{namespace}.{name}"
+    return UNKNOWN_AGENT
+
+
+def stored(agent: Any) -> str:
+    """``namespace/name`` as it is stored, ``namespace.name``; :class:`AgentNameRefused` for anything else."""
+    if isinstance(agent, str) and agent.count("/") == 1:
+        namespace, name = agent.split("/")
+        found = identity(namespace, name)
+        if found != UNKNOWN_AGENT:
+            return found
+    raise AgentNameRefused(
+        f"agent {str(agent)[:200]!r} is not namespace/name (a Kubernetes namespace, '/', the workload's name)")
+
+
+def presented(agent: str) -> str:
+    """A stored name as the API presents it: ``namespace.name`` as ``namespace/name``. A bare name stored before
+    #419 has no dot and is shown as it is."""
+    namespace, dot, name = agent.partition(".")
+    return f"{namespace}/{name}" if dot and _NAMESPACE.fullmatch(namespace) else agent
+
+
+def _map_agents(body: dict[str, Any], to: Any, errors: list[str] | None) -> dict[str, Any]:
+    """*body* (a write, or a stored form) with every agent it names passed through *to*: the scope's
+    ``processing_agents``, and each rule's ``processing_agents[].agent_name`` and ``unless.processing_agents``."""
+
+    def each(value: Any, where: str) -> Any:
+        try:
+            return to(value)
+        except AgentNameRefused as exc:
+            if errors is not None:
+                errors.append(f"{where}: {exc}")
+            return value
+
+    out = dict(body)
+    scope = body.get("scope")
+    if isinstance(scope, dict) and isinstance(scope.get("processing_agents"), list):
+        out["scope"] = {**scope, "processing_agents": [each(a, "scope.processing_agents")
+                                                       for a in scope["processing_agents"]]}
+    rules = body.get("rules")
+    if isinstance(rules, list):
+        mapped = []
+        for i, rule in enumerate(rules):
+            if not isinstance(rule, dict):
+                mapped.append(rule)
+                continue
+            rule = dict(rule)
+            agents = rule.get("processing_agents")
+            if isinstance(agents, list):
+                rule["processing_agents"] = [
+                    {**a, "agent_name": each(a.get("agent_name"), f"rules[{i}].processing_agents")}
+                    if isinstance(a, dict) and "agent_name" in a else a
+                    for a in agents
+                ]
+            unless = rule.get("unless")
+            if isinstance(unless, dict) and isinstance(unless.get("processing_agents"), list):
+                rule["unless"] = {**unless, "processing_agents": [
+                    each(a, f"rules[{i}].unless.processing_agents") for a in unless["processing_agents"]]}
+            mapped.append(rule)
+        out["rules"] = mapped
+    return out
+
+
+def stored_body(body: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
+    """A write's body with each agent it names as stored; the refusals, one per agent not ``namespace/name``."""
+    errors: list[str] = []
+    return _map_agents(body, stored, errors), errors
+
+
+def presented_body(body: dict[str, Any]) -> dict[str, Any]:
+    """A write's answer or stored form with each agent it names as the API presents it."""
+    return _map_agents(body, presented, None)
+
+
+def bare_names(rows: list[tuple[str, str, Any]]) -> list[str]:
+    """The agent names in *rows* (``written_rules``' scope_kind, agent_name, rules) that are no
+    ``namespace.name`` identity: an agent's scope, or a rule's ``unless.processing_agents``, written before #419."""
+    found: list[str] = []
+
+    def bare(name: Any) -> bool:
+        return isinstance(name, str) and presented(name) == name
+
+    for kind, agent_name, rules in rows:
+        if kind == "agent" and bare(agent_name):
+            found.append(agent_name)
+        for rule in rules if isinstance(rules, list) else []:
+            unless = rule.get("unless") if isinstance(rule, dict) else None
+            names = unless.get("processing_agents") if isinstance(unless, dict) else None
+            found.extend(name for name in names or [] if bare(name))
+    return sorted(set(found))

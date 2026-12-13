@@ -2,7 +2,9 @@
 
 Mounted only with ``RISK_WRITTEN_POLICIES=on``:
 
-- ``PUT /risk/rules/written/organisation``, ``PUT /risk/rules/written/agents/{agent}``:
+- ``PUT /risk/rules/written/organisation``, ``PUT /risk/rules/written/agents/{namespace}/{name}``
+  (an agent is its workload identity, ``namespace/name``, :mod:`..rules.agents`; stored
+  ``namespace.name``, and every agent a body names is translated so, or the write refused):
   a policy version's rules for that scope, checked, compiled, published to
   OPA and stored, all or none (422 with every reason when refused, 502 when
   OPA does not take it); ``GET`` of the same path: what is stored.
@@ -36,7 +38,7 @@ from starlette.routing import BaseRoute, Route
 from data_governance import db
 from data_governance.risk import destinations
 from data_governance.risk.api import http, writers
-from data_governance.risk.rules import written
+from data_governance.risk.rules import agents, written
 
 log = logging.getLogger(__name__)
 
@@ -110,6 +112,9 @@ async def _put_rules(request: Request, scope_kind: str, agent_name: str = "") ->
         return _refused(["the body is a write: {policy, scope, rules, unclear}"])
     if "writer" in body and body["writer"] != writer:
         return _forbidden("the body's writer is not the token's: a writer writes as itself")
+    body, errors = agents.stored_body(body)  # namespace/name as stored, namespace.name
+    if errors:
+        return _refused(errors)
     try:
         new = await run_in_threadpool(_write_owned, body, writer=writer, scope_kind=scope_kind,
                                       agent_name=agent_name)
@@ -119,7 +124,7 @@ async def _put_rules(request: Request, scope_kind: str, agent_name: str = "") ->
         return _refused(exc.errors)
     except written.PublishFailed as exc:
         return http.error_response(http.ApiError("publish failed", str(exc), status_code=502))
-    return http.json_ok(new.answer())
+    return http.json_ok(agents.presented_body(new.answer()))
 
 
 async def _get_rules(scope_kind: str, agent_name: str = "") -> Response:
@@ -127,7 +132,7 @@ async def _get_rules(scope_kind: str, agent_name: str = "") -> Response:
     if found is None:
         return http.error_response(http.ApiError("not found", "no policy has been written for this scope",
                                                  status_code=404))
-    return http.json_ok(found.stored_form())
+    return http.json_ok(agents.presented_body(found.stored_form()))
 
 
 async def _organisation_handler(request: Request) -> Response:
@@ -137,7 +142,16 @@ async def _organisation_handler(request: Request) -> Response:
 
 
 async def _agent_handler(request: Request) -> Response:
-    agent = request.path_params["agent_name"]
+    if request.method == "PUT":
+        writer = _writer(request)  # a write without a writer's token is refused before anything is read
+        if isinstance(writer, Response):
+            return writer
+    try:
+        agent = agents.stored(f"{request.path_params['namespace']}/{request.path_params['name']}")
+    except agents.AgentNameRefused as exc:
+        if request.method == "PUT":
+            return _refused([str(exc)])
+        return http.error_response(http.ApiError("bad request", str(exc)))
     if request.method == "PUT":
         return await _put_rules(request, written.AGENT, agent)
     return await _get_rules(written.AGENT, agent)
@@ -192,7 +206,8 @@ def routes() -> list[BaseRoute]:
                   "mounted at %s): every write is refused until one is", writers.tokens_dir())
     return [
         Route("/risk/rules/written/organisation", endpoint=_organisation_handler, methods=["GET", "PUT"]),
-        Route("/risk/rules/written/agents/{agent_name:str}", endpoint=_agent_handler, methods=["GET", "PUT"]),
+        Route("/risk/rules/written/agents/{namespace:str}/{name:str}", endpoint=_agent_handler,
+              methods=["GET", "PUT"]),
         Route("/risk/destinations", endpoint=_destinations_handler, methods=["GET"]),
         Route("/risk/destinations/resolve", endpoint=_resolve_handler, methods=["GET"]),
         Route("/risk/destinations/{source:str}", endpoint=_source_handler, methods=["PUT", "DELETE"]),

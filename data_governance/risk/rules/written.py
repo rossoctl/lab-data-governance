@@ -60,7 +60,7 @@ from sentry.store.postgres import PostgresRuleStore
 
 from data_governance import db
 from data_governance.risk import config
-from data_governance.risk.rules import catalog
+from data_governance.risk.rules import agents, catalog
 
 __all__ = [
     "ORGANISATION",
@@ -184,6 +184,22 @@ def publish_stored(*, base_url: str | None = None) -> str:
         return _publish_stored(store(), opa, policy_id=config.OPA_POLICY_ID).rego
 
 
+_BARE_SQL = "SELECT scope_kind, agent_name, rules FROM written_rules"
+
+
+def log_bare_agent_policies() -> list[str]:
+    """Log, once, the agent names stored before #419 under a bare name rather than a workload
+    identity (:mod:`.agents`): an agent's scope, or a rule's ``unless.processing_agents``. They
+    match no agent (fail closed) until written again as ``namespace/name``. The names found."""
+    with db.transaction() as tx:
+        rows = tx.fetch_all(_BARE_SQL)
+    names = agents.bare_names(rows)
+    if names:
+        log.warning("written rules: %d agent name(s) are stored without a namespace (%s) and match no agent "
+                    "until written again as namespace/name", len(names), ", ".join(n[:64] for n in names[:20]))
+    return names
+
+
 def publish_stored_in_background(*, attempts: int = 30, delay: float = 2.0) -> threading.Thread:
     """:func:`publish_stored` until it succeeds or *attempts* run out: OPA or
     Postgres may come up after this process."""
@@ -193,6 +209,10 @@ def publish_stored_in_background(*, attempts: int = 30, delay: float = 2.0) -> t
             try:
                 publish_stored()
                 log.info("written rules: published the stored policy to OPA")
+                try:
+                    log_bare_agent_policies()
+                except Exception as exc:  # noqa: BLE001 — a log line only
+                    log.warning("written rules: could not look for bare agent names (%s)", type(exc).__name__)
                 return
             except Exception as exc:  # noqa: BLE001 — retried, then logged
                 log.warning("written rules: publish at start failed (%d/%d): %s", n + 1, attempts, exc)

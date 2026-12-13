@@ -120,22 +120,23 @@ def test_gather_non_sidecar_anchor_yields_none(configured_db: str) -> None:
 
 
 def test_gather_names_the_processing_agents_by_their_own_names(configured_db: str) -> None:
-    """A rule's processing_agents names an agent by the name its pod reports
-    (lineage.self.id), never by dg's entity row id; the callee here is a tool
-    host, which is no processing agent."""
+    """A rule's processing_agents names an agent by its pod's verified workload
+    identity, namespace.name (lineage.self.namespace, lineage.self.id; #419's
+    review S2), never by dg's entity row id; the callee here is a tool host,
+    which is no processing agent."""
     with psycopg.connect(configured_db) as conn:
-        for eid, kind, key, name in (("ent-a", "agent", "agent:dam/agent-0a1b", "agent-0a1b"),
-                                     ("ent-b", "tool", "tool:api.githubcopilot.com", "api.githubcopilot.com")):
+        for eid, kind, key, name, ns in (("ent-a", "agent", "agent:dam/agent-0a1b", "agent-0a1b", "dam"),
+                                         ("ent-b", "tool", "tool:api.githubcopilot.com", "api.githubcopilot.com", None)):
             conn.execute(
-                "INSERT INTO entities (id, kind, natural_key, display_name, detected_from, original_seq) "
-                "VALUES (%s, %s, %s, %s, 'test', 1)",
-                (eid, kind, key, name),
+                "INSERT INTO entities (id, kind, natural_key, display_name, namespace, detected_from, original_seq) "
+                "VALUES (%s, %s, %s, %s, %s, 'test', 1)",
+                (eid, kind, key, name, ns),
             )
         _insert_interaction(conn, interaction_id="ix-named")
         conn.commit()
 
     evidence = gather_evidence("ix-named")
-    assert evidence.processing_agent_names == ("agent-0a1b",)
+    assert evidence.processing_agent_names == ("dam.agent-0a1b",)
     payload = oi.build_opa_input(
         legs=[oi.LegEvidence(leg_type="request", payload_hash=None)],
         span_ids=[],
@@ -145,7 +146,7 @@ def test_gather_names_the_processing_agents_by_their_own_names(configured_db: st
         processing_agent_names=evidence.processing_agent_names,
         catalogue=destinations.default_catalogue(),
     )
-    assert payload["flows"]["request"]["processing_agents"] == [{"agent_name": "agent-0a1b"}]
+    assert payload["flows"]["request"]["processing_agents"] == [{"agent_name": "dam.agent-0a1b"}]
 
 
 def test_gather_without_entity_rows_names_no_agent(configured_db: str) -> None:

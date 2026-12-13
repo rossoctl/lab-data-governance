@@ -1,0 +1,153 @@
+"""An agent is its verified workload identity, ``namespace/name`` (#419's review, S2; data_governance/risk/rules/agents.py).
+
+A policy names an agent as ``namespace/name`` (stored ``namespace.name``), and the engine names a flow's processing
+agents from the sidecar's verified identity the same way, so two same-named workloads in two namespaces never share an
+exemption. A callee with no verified identity (named by its ``peer.host``, no echo of it seen) is an unknown agent: no
+agent-scoped exemption applies to it, while a rule about any agent still does. A policy stored under a bare agent name
+matches no agent until it is written again, and the API logs it.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import json
+import logging
+
+import psycopg
+import pytest
+from sentry.classification.verdict import Verdict
+from sentry.data_rules.opa import OpaClient
+from starlette.testclient import TestClient
+
+from data_governance.api import build_app
+from data_governance.processors.interactions.procedure import _interaction_id
+from data_governance.risk import config, destinations
+from data_governance.risk.engine import compute
+from data_governance.risk.engine.evidence import gather_evidence
+from data_governance.risk.rules import agents, written
+
+from .test_inherited_principal import GHOST, TRACE, _derive, _outbound
+
+pytestmark = pytest.mark.opa
+
+_PII = Verdict(sensitivity_level="CONFIDENTIAL", regulatory_tags=["PII"], contains_identity_bundle=False,
+               is_personalized=True, primary_domain="person", findings=[], model_version=1)
+_TEXT = "Personal data never goes to GitHub, except from the QA bot."
+
+
+def _rule(**extra) -> dict:
+    return {"rule_id": "R1", "source_text": _TEXT, "data_items": [{"regulatory_tags": ["PII"]}],
+            "data_destinations": [{"data_destination_types": ["github"]}],
+            "rule_decision": {"enforcement_type": "block", "explanation": _TEXT, "confidence": 1.0}, **extra}
+
+
+def _body(scope=None, **extra) -> dict:
+    return {"policy": {"name": "Security policy", "version": "v1"}, "scope": scope or {"kind": "organisation"},
+            "rules": [_rule(**extra)], "unclear": []}
+
+
+@pytest.fixture()
+def client(configured_db, opa_client, opa_base_url, monkeypatch, writer_tokens) -> TestClient:
+    monkeypatch.setattr(config, "WRITTEN_POLICIES", True)
+    monkeypatch.setattr(config, "OPA_BASE_URL", opa_base_url)
+    return TestClient(build_app(publish_written_rules=False), headers=writer_tokens("sentry"))
+
+
+def _pod(namespace: str, name: str) -> dict:
+    return {"lineage.self.id": name, "lineage.self.namespace": namespace}
+
+
+def _decide(opa_client, exchange: str):
+    evidence = gather_evidence(_interaction_id(TRACE, exchange))
+    evidence = dataclasses.replace(evidence, classifications={"request": _PII})
+    opa_input = compute._opa_input(evidence, None, destinations.default_catalogue())
+    client = OpaClient(http_client=opa_client, decision_path=config.OPA_DECISION_PATH, max_retries=0)
+    return evidence, client.evaluate(interaction_id="s2", opa_input=opa_input)
+
+
+def test_the_names_translate_at_the_boundary() -> None:
+    assert agents.stored("team1/qa-bot") == "team1.qa-bot"
+    assert agents.presented("team1.qa-bot") == "team1/qa-bot"
+    assert agents.presented("qa-bot") == "qa-bot"                       # bare, stored before #419
+    assert agents.identity("team1", "qa.bot") == "team1.qa.bot" and agents.presented("team1.qa.bot") == "team1/qa.bot"
+    for refused in ("qa-bot", "team1.qa-bot", "a/b/c", "Team1/qa-bot", "/qa-bot", agents.UNKNOWN_AGENT, 7):
+        with pytest.raises(agents.AgentNameRefused):
+            agents.stored(refused)
+    assert agents.identity(None, "qa-bot") == agents.identity("team1", None) == agents.UNKNOWN_AGENT
+
+
+def test_an_agent_policy_is_written_and_read_as_namespace_slash_name(client, configured_db) -> None:
+    scope = {"kind": "agent", "processing_agents": ["team1/qa-bot"]}
+    response = client.put("/risk/rules/written/agents/team1/qa-bot", json=_body(scope))
+    assert response.status_code == 200, response.text
+    assert response.json()["scope"] == scope and response.json()["rules"] == ["agent/team1.qa-bot/R1"]
+    with psycopg.connect(configured_db) as conn:
+        assert conn.execute("SELECT agent_name FROM written_rules WHERE scope_kind = 'agent'").fetchone() == (
+            "team1.qa-bot",)
+    stored = client.get("/risk/rules/written/agents/team1/qa-bot").json()
+    assert stored["scope"] == scope
+
+
+@pytest.mark.parametrize("path, scope", [
+    ("/risk/rules/written/agents/team1/qa-bot", {"kind": "agent", "processing_agents": ["qa-bot"]}),
+    ("/risk/rules/written/agents/Team1/qa-bot", {"kind": "agent", "processing_agents": ["Team1/qa-bot"]}),
+])
+def test_an_agent_not_named_namespace_slash_name_is_refused(client, path, scope) -> None:
+    response = client.put(path, json=_body(scope))
+    assert response.status_code == 422, response.text
+    assert "namespace/name" in response.text
+
+
+def test_an_exemption_names_agents_as_namespace_slash_name(client) -> None:
+    assert client.put("/risk/rules/written/organisation",
+                      json=_body(unless={"processing_agents": ["qa-bot"]})).status_code == 422
+    assert client.put("/risk/rules/written/organisation",
+                      json=_body(unless={"processing_agents": ["team1/qa-bot"]})).status_code == 200
+    rule = client.get("/risk/rules/written/organisation").json()["rules"][0]
+    assert rule["unless"] == {"processing_agents": ["team1/qa-bot"]}
+    (composed,) = [r for r in written.effective_policy()["rules"] if r["rule_id"] == "org/R1"]
+    assert composed["unless"] == {"processing_agents": ["team1.qa-bot"]}
+
+
+def test_same_named_agents_in_two_namespaces_do_not_share_an_exemption(client, opa_client, configured_db) -> None:
+    assert client.put("/risk/rules/written/organisation",
+                      json=_body(unless={"processing_agents": ["team1/qa-bot"]})).status_code == 200
+    spans = [
+        _outbound("aaaaaaaaaaaaaaa1", GHOST, "qa-bot", "api.github.com"),
+        _outbound("aaaaaaaaaaaaaaa2", GHOST, "qa-bot", "api.github.com"),
+    ]
+    spans[0][3].update(_pod("team1", "qa-bot"))
+    spans[1][3].update(_pod("team2", "qa-bot"))
+    _derive(configured_db, spans)
+    evidence, decision = _decide(opa_client, "aaaaaaaaaaaaaaa1")
+    assert evidence.processing_agent_names == ("team1.qa-bot",) and decision.enforcement_type == "allow"
+    evidence, decision = _decide(opa_client, "aaaaaaaaaaaaaaa2")
+    assert evidence.processing_agent_names == ("team2.qa-bot",) and decision.enforcement_type == "block"
+
+
+def test_an_unknown_callee_gets_no_agent_exemption_but_rules_about_any_agent_apply(client, opa_client,
+                                                                                   configured_db) -> None:
+    """team1/qa-bot calls an agent over a2a that no echo identifies (named by its peer.host): the flow names an
+    unknown agent beside qa-bot, so the exemption for qa-bot alone is not met and the rule fires."""
+    assert client.put("/risk/rules/written/organisation",
+                      json=_body(unless={"processing_agents": ["team1/qa-bot"]})).status_code == 200
+    span = _outbound("bbbbbbbbbbbbbbb1", GHOST, "qa-bot", "api.github.com", protocol="a2a")
+    span[3].update(_pod("team1", "qa-bot"))
+    _derive(configured_db, [span])
+    evidence, decision = _decide(opa_client, "bbbbbbbbbbbbbbb1")
+    assert evidence.processing_agent_names == ("team1.qa-bot", agents.UNKNOWN_AGENT)
+    assert decision.enforcement_type == "block" and "org/R1" in decision.triggered_rules
+
+
+def test_a_bare_agent_name_stored_before_is_logged_and_matches_nothing(configured_db, caplog) -> None:
+    with psycopg.connect(configured_db) as conn:
+        conn.execute(
+            "INSERT INTO written_rules (scope_kind, agent_name, policy_name, policy_version, writer, rules, unclear) "
+            "VALUES ('agent', 'qa-bot', 'p', 'v1', 'sentry', '[]'::jsonb, '[]'::jsonb), "
+            "('organisation', '', 'p', 'v1', 'sentry', %s::jsonb, '[]'::jsonb)",
+            (json.dumps([_rule(unless={"processing_agents": ["support-bot", "team1.qa-bot"]})]),))
+        conn.commit()
+    with caplog.at_level(logging.WARNING):
+        assert written.log_bare_agent_policies() == ["qa-bot", "support-bot"]
+    assert "match no agent" in caplog.text
+    assert agents.identity("team1", "qa-bot") != "qa-bot"
