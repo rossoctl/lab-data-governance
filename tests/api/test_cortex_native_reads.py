@@ -4,7 +4,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from tests.api.test_cortex_capture import _COLLECTION, _SOURCE, _request, _response
+from tests.api.test_cortex_capture import _ALLOW, _COLLECTION, _SOURCE, _diagnostics, _request, _response
 from tests.api.test_cortex_content import _content_link, _processor
 
 
@@ -111,6 +111,63 @@ def test_source_only_publication_invalidates_old_native_reads(api_server, config
         assert after["items"] == window["items"]
         assert after["change_token"] != window["change_token"]
         assert api.get(window["links"]["entities"]).status_code == 409
+
+
+def test_late_cancel_refreshes_native_phase_and_proposal_evidence(api_server, configured_db):
+    with httpx.Client(base_url=f"http://127.0.0.1:{api_server.port}") as api, _processor(configured_db) as process:
+        _publish(api, process, "request-1", "asked")
+        response = _response(
+            b'{"object":"response","output":[{"type":"function_call","call_id":"call-1",'
+            b'"name":"lookup","arguments":"{}"}]}',
+            exchange_id="request-1", content_type="application/json",
+        )
+        assert api.post(_COLLECTION, json=response).status_code == 201
+        review = f"{_COLLECTION}/response-1"
+        assert api.post(f"{review}/ready", json={}).status_code == 200
+        _content_link(api, process, "response-1")
+
+        catalogue = api.get(_SOURCE + "/interactions").json()
+        exchange = next(item for item in catalogue["items"] if item["summary"] == "LLM exchange")
+        proposal = next(item for item in catalogue["items"] if item["summary"] == "Tool proposal")
+        exchange_url = catalogue["source_facts"][exchange["id"]]["links"]["detail"]
+        proposal_url = catalogue["source_facts"][proposal["id"]]["links"]["detail"]
+
+        def observed(response, record, evidence_kind):
+            items = response.json()["source_facts"][record["id"]]["evidence"]["items"]
+            evidence, = [
+                item for item in items
+                if item["origin_leg"] == "response" and item["evidence_kind"] == evidence_kind
+            ]
+            return evidence if evidence_kind == "captured" else evidence["timing"]["observation"]
+
+        before_exchange = api.get(exchange_url)
+        before_proposal = api.get(proposal_url)
+        phase = observed(before_exchange, exchange, "captured")
+        assert phase["transport_complete"] is True
+        assert phase["cancellation_observed_at"] is None
+        assert observed(before_proposal, proposal, "proposed")["cancellation_observed_at"] is None
+
+        assert api.post(f"{review}/cancel", json={}).status_code == 200
+        assert api.get(f"{review}/decision").json() == _ALLOW
+        cancelled_at = _diagnostics(api)["response-1"]["cancelled_at"]
+        assert cancelled_at is not None
+
+        after_exchange = api.get(exchange_url, headers={"If-None-Match": before_exchange.headers["etag"]})
+        assert after_exchange.status_code == 200
+        token = after_exchange.json()["change_token"]
+        assert token != catalogue["change_token"]
+        assert observed(after_exchange, exchange, "captured") == phase | {"cancellation_observed_at": cancelled_at}
+        assert after_exchange.json()["data"] == exchange
+
+        after_proposal = api.get(proposal_url, headers={"If-None-Match": before_proposal.headers["etag"]})
+        assert after_proposal.status_code == 200
+        assert after_proposal.json()["change_token"] == token
+        assert observed(after_proposal, proposal, "proposed") == (
+            observed(before_proposal, proposal, "proposed") | {"cancellation_observed_at": cancelled_at}
+        )
+        assert after_proposal.json()["data"] == proposal
+        assert api.post(f"{review}/cancel", json={}).status_code == 200
+        assert api.get(exchange_url, headers={"If-None-Match": after_exchange.headers["etag"]}).status_code == 304
 
 
 def test_interaction_window_fits_the_complete_encoded_entity_reply(api_server, configured_db):

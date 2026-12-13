@@ -42,7 +42,7 @@ _MEMBERS = """
 _MESSAGE_STATE = f"""
     SELECT capture.capture_id, capture.phase, capture.raw_available,
            context.session_key, context.thread_key, context.exchange_key,
-           encode(interpretation.fingerprint, 'hex') AS content_token
+           encode(interpretation.fingerprint, 'hex') AS content_token, capture.cancelled_at
     {store._INPUT_WITH_PAIR}
     WHERE capture.source_id = %(source)s
 """
@@ -194,6 +194,9 @@ class Browse:
                     SELECT FROM publications p
                     CROSS JOIN LATERAL jsonb_each(p.evidence->'phases') AS phase(name, facts)
                     WHERE phase.facts->>'capture_id' = replace(m.capture_id::text, '-', '')
+                ) OR EXISTS (
+                    SELECT FROM publications p
+                    WHERE p.evidence #>> '{{proposal,source,capture_id}}' = replace(m.capture_id::text, '-', '')
                 )
             )
             SELECT EXISTS (SELECT FROM capture_inputs WHERE source_id = %(source)s),
@@ -385,9 +388,13 @@ class Browse:
             capture_id = facts.get("capture_id") or source["capture_id"]
             diagnostic = f"/api/sources/{self.source_id}/diagnostics/{capture_id}"
             links = {"diagnostic": diagnostic, "interaction": interaction_link(self.source_id, interaction_id)}
-            phase, available, session, thread, exchange, content_token = by_capture.get(
-                UUID(capture_id), (origin_leg, False, None, None, None, None),
+            phase, available, session, thread, exchange, content_token, cancelled_at = by_capture.get(
+                UUID(capture_id), (origin_leg, False, None, None, None, None, None),
             )
+            # Cancel after Ready records a control fact without remapping the leg.
+            observation = facts.get("timing", {}).get("observation", facts)
+            if cancelled_at is not None and "cancellation_observed_at" in observation:
+                observation["cancellation_observed_at"] = cancelled_at.isoformat()
             if entity_id:
                 links["entity"] = entity_link(self.source_id, entity_id)
             if "role" in facts and (inputs := lineage_inputs.get(interaction_id)):
