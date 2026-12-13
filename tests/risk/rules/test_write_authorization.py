@@ -22,7 +22,7 @@ from data_governance.risk import config as risk_config
 pytestmark = pytest.mark.opa
 
 ORG = "/risk/rules/written/organisation"
-AGENT = "/risk/rules/written/agents/qa-bot"
+AGENT = "/risk/rules/written/agents/team1/qa-bot"
 
 
 @pytest.fixture()
@@ -86,7 +86,7 @@ def test_a_write_without_a_valid_token_is_401(app, writer_tokens, header) -> Non
     writer_tokens("sentry")
     client = TestClient(app, headers={"Authorization": header} if header else {})
     for response in (client.put(ORG, json=_write()), client.put(AGENT, json=_write(
-            {"kind": "agent", "processing_agents": ["qa-bot"]})),
+            {"kind": "agent", "processing_agents": ["team1/qa-bot"]})),
             client.put("/risk/destinations/sentry", json={"entries": [_ENTRY]}),
             client.delete("/risk/destinations/sentry")):
         assert response.status_code == 401, response.text
@@ -107,7 +107,7 @@ def test_the_writer_is_the_token_s_never_the_body_s(app, writer_tokens, configur
 def test_a_writer_replaces_only_the_scopes_it_wrote(app, writer_tokens, configured_db) -> None:
     sentry = TestClient(app, headers=writer_tokens("sentry"))
     tool = TestClient(app, headers=writer_tokens("operator-tool"))
-    agent_scope = {"kind": "agent", "processing_agents": ["qa-bot"]}
+    agent_scope = {"kind": "agent", "processing_agents": ["team1/qa-bot"]}
     assert sentry.put(ORG, json=_write(writer="sentry")).status_code == 200
     assert tool.put(AGENT, json=_write(agent_scope)).status_code == 200
 
@@ -117,7 +117,7 @@ def test_a_writer_replaces_only_the_scopes_it_wrote(app, writer_tokens, configur
     assert sentry.get(ORG).json()["rules"][0]["source_text"] == "Email addresses must never be posted to GitHub."
     assert sentry.put(ORG, json=_write(text="SSNs stay inside.")).status_code == 200
     assert _stored_writer(configured_db) == "sentry"
-    assert _stored_writer(configured_db, "agent", "qa-bot") == "operator-tool"
+    assert _stored_writer(configured_db, "agent", "team1.qa-bot") == "operator-tool"
 
 
 def test_a_writer_writes_and_deletes_only_its_own_destination_source(app, writer_tokens) -> None:
