@@ -117,7 +117,7 @@ def test_a_writer_replaces_only_the_scopes_it_wrote(app, writer_tokens, configur
     assert sentry.get(ORG).json()["rules"][0]["source_text"] == "Email addresses must never be posted to GitHub."
     assert sentry.put(ORG, json=_write(text="SSNs stay inside.")).status_code == 200
     assert _stored_writer(configured_db) == "sentry"
-    assert _stored_writer(configured_db, "agent", "team1.qa-bot") == "operator-tool"
+    assert _stored_writer(configured_db, "agent", "team1:qa-bot") == "operator-tool"
 
 
 def test_a_writer_writes_and_deletes_only_its_own_destination_source(app, writer_tokens) -> None:

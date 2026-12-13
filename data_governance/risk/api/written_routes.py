@@ -4,7 +4,7 @@ Mounted only with ``RISK_WRITTEN_POLICIES=on``:
 
 - ``PUT /risk/rules/written/organisation``, ``PUT /risk/rules/written/agents/{namespace}/{name}``
   (an agent is its workload identity, ``namespace/name``, :mod:`..rules.agents`; stored
-  ``namespace.name``, and every agent a body names is translated so, or the write refused):
+  ``namespace:name``, and every agent a body names is translated so, or the write refused):
   a policy version's rules for that scope, checked, compiled, published to
   OPA and stored, all or none (422 with every reason when refused, 502 when
   OPA does not take it); ``GET`` of the same path: what is stored.
@@ -112,7 +112,7 @@ async def _put_rules(request: Request, scope_kind: str, agent_name: str = "") ->
         return _refused(["the body is a write: {policy, scope, rules, unclear}"])
     if "writer" in body and body["writer"] != writer:
         return _forbidden("the body's writer is not the token's: a writer writes as itself")
-    body, errors = agents.stored_body(body)  # namespace/name as stored, namespace.name
+    body, errors = agents.stored_body(body)  # namespace/name as stored, namespace:name
     if errors:
         return _refused(errors)
     try:

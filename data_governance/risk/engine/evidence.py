@@ -311,7 +311,7 @@ def _fetch_agent_names(
 ) -> tuple[tuple[str, ...], tuple[str, ...] | None]:
     """The names of the agents among the interaction's caller and callee,
     caller first: an entity of kind ``agent``, named by its verified workload
-    identity, ``namespace.name`` (:func:`agents.identity`, #419's review S2), so
+    identity, ``namespace:name`` (:func:`agents.identity`, #419's review S2), so
     two same-named workloads in two namespaces are two agents. An agent with no
     verified identity (a callee named by its ``peer.host``, no echo of it seen;
     a pod whose producer reports no namespace) is :data:`agents.UNKNOWN_AGENT`:

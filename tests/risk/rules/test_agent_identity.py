@@ -1,6 +1,6 @@
 """An agent is its verified workload identity, ``namespace/name`` (#419's review, S2; data_governance/risk/rules/agents.py).
 
-A policy names an agent as ``namespace/name`` (stored ``namespace.name``), and the engine names a flow's processing
+A policy names an agent as ``namespace/name`` (stored ``namespace:name``), and the engine names a flow's processing
 agents from the sidecar's verified identity the same way, so two same-named workloads in two namespaces never share an
 exemption. A callee with no verified identity (named by its ``peer.host``, no echo of it seen) is an unknown agent: no
 agent-scoped exemption applies to it, while a rule about any agent still does. A policy stored under a bare agent name
@@ -66,11 +66,12 @@ def _decide(opa_client, exchange: str):
 
 
 def test_the_names_translate_at_the_boundary() -> None:
-    assert agents.stored("team1/qa-bot") == "team1.qa-bot"
-    assert agents.presented("team1.qa-bot") == "team1/qa-bot"
+    assert agents.stored("team1/qa-bot") == "team1:qa-bot"
+    assert agents.presented("team1:qa-bot") == "team1/qa-bot"
     assert agents.presented("qa-bot") == "qa-bot"                       # bare, stored before #419
-    assert agents.identity("team1", "qa.bot") == "team1.qa.bot" and agents.presented("team1.qa.bot") == "team1/qa.bot"
-    for refused in ("qa-bot", "team1.qa-bot", "a/b/c", "Team1/qa-bot", "/qa-bot", agents.UNKNOWN_AGENT, 7):
+    assert agents.presented("team.bot") == "team.bot"                   # dotted, stored before #419: still bare
+    assert agents.identity("team1", "qa.bot") == "team1:qa.bot" and agents.presented("team1:qa.bot") == "team1/qa.bot"
+    for refused in ("qa-bot", "team1:qa-bot", "a/b/c", "Team1/qa-bot", "/qa-bot", agents.UNKNOWN_AGENT, 7):
         with pytest.raises(agents.AgentNameRefused):
             agents.stored(refused)
     assert agents.identity(None, "qa-bot") == agents.identity("team1", None) == agents.UNKNOWN_AGENT
@@ -80,10 +81,10 @@ def test_an_agent_policy_is_written_and_read_as_namespace_slash_name(client, con
     scope = {"kind": "agent", "processing_agents": ["team1/qa-bot"]}
     response = client.put("/risk/rules/written/agents/team1/qa-bot", json=_body(scope))
     assert response.status_code == 200, response.text
-    assert response.json()["scope"] == scope and response.json()["rules"] == ["agent/team1.qa-bot/R1"]
+    assert response.json()["scope"] == scope and response.json()["rules"] == ["agent/team1:qa-bot/R1"]
     with psycopg.connect(configured_db) as conn:
         assert conn.execute("SELECT agent_name FROM written_rules WHERE scope_kind = 'agent'").fetchone() == (
-            "team1.qa-bot",)
+            "team1:qa-bot",)
     stored = client.get("/risk/rules/written/agents/team1/qa-bot").json()
     assert stored["scope"] == scope
 
@@ -106,7 +107,7 @@ def test_an_exemption_names_agents_as_namespace_slash_name(client) -> None:
     rule = client.get("/risk/rules/written/organisation").json()["rules"][0]
     assert rule["unless"] == {"processing_agents": ["team1/qa-bot"]}
     (composed,) = [r for r in written.effective_policy()["rules"] if r["rule_id"] == "org/R1"]
-    assert composed["unless"] == {"processing_agents": ["team1.qa-bot"]}
+    assert composed["unless"] == {"processing_agents": ["team1:qa-bot"]}
 
 
 def test_same_named_agents_in_two_namespaces_do_not_share_an_exemption(client, opa_client, configured_db) -> None:
@@ -120,9 +121,9 @@ def test_same_named_agents_in_two_namespaces_do_not_share_an_exemption(client, o
     spans[1][3].update(_pod("team2", "qa-bot"))
     _derive(configured_db, spans)
     evidence, decision = _decide(opa_client, "aaaaaaaaaaaaaaa1")
-    assert evidence.processing_agent_names == ("team1.qa-bot",) and decision.enforcement_type == "allow"
+    assert evidence.processing_agent_names == ("team1:qa-bot",) and decision.enforcement_type == "allow"
     evidence, decision = _decide(opa_client, "aaaaaaaaaaaaaaa2")
-    assert evidence.processing_agent_names == ("team2.qa-bot",) and decision.enforcement_type == "block"
+    assert evidence.processing_agent_names == ("team2:qa-bot",) and decision.enforcement_type == "block"
 
 
 def test_an_unknown_callee_gets_no_agent_exemption_but_rules_about_any_agent_apply(client, opa_client,
@@ -135,8 +136,26 @@ def test_an_unknown_callee_gets_no_agent_exemption_but_rules_about_any_agent_app
     span[3].update(_pod("team1", "qa-bot"))
     _derive(configured_db, [span])
     evidence, decision = _decide(opa_client, "bbbbbbbbbbbbbbb1")
-    assert evidence.processing_agent_names == ("team1.qa-bot", agents.UNKNOWN_AGENT)
+    assert evidence.processing_agent_names == ("team1:qa-bot", agents.UNKNOWN_AGENT)
     assert decision.enforcement_type == "block" and "org/R1" in decision.triggered_rules
+
+
+def test_a_dotted_name_stored_before_419_exempts_no_workload(client, opa_client, configured_db) -> None:
+    """A pre-#419 exemption naming "team.bot" never equals the identity of workload bot in namespace team
+    (team:bot): the rule still fires on that workload's call."""
+    with psycopg.connect(configured_db) as conn:
+        conn.execute(
+            "INSERT INTO written_rules (scope_kind, agent_name, policy_name, policy_version, writer, rules, unclear) "
+            "VALUES ('organisation', '', 'p', 'v1', 'sentry', %s::jsonb, '[]'::jsonb)",
+            (json.dumps([_rule(unless={"processing_agents": ["team.bot"]})]),))
+        conn.commit()
+    written.publish_stored()
+    span = _outbound("ddddddddddddddd1", GHOST, "bot", "api.github.com")
+    span[3].update(_pod("team", "bot"))
+    _derive(configured_db, [span])
+    evidence, decision = _decide(opa_client, "ddddddddddddddd1")
+    assert evidence.processing_agent_names == ("team:bot",)
+    assert decision.enforcement_type == "block" and decision.triggered_rules == ["org/R1"]
 
 
 def test_a_bare_agent_name_stored_before_is_logged_and_matches_nothing(configured_db, caplog) -> None:
@@ -145,12 +164,13 @@ def test_a_bare_agent_name_stored_before_is_logged_and_matches_nothing(configure
             "INSERT INTO written_rules (scope_kind, agent_name, policy_name, policy_version, writer, rules, unclear) "
             "VALUES ('agent', 'qa-bot', 'p', 'v1', 'sentry', '[]'::jsonb, '[]'::jsonb), "
             "('organisation', '', 'p', 'v1', 'sentry', %s::jsonb, '[]'::jsonb)",
-            (json.dumps([_rule(unless={"processing_agents": ["support-bot", "team1.qa-bot"]})]),))
+            (json.dumps([_rule(unless={"processing_agents": ["support-bot", "team.bot", "team1:qa-bot"]})]),))
         conn.commit()
     with caplog.at_level(logging.WARNING):
-        assert written.log_bare_agent_policies() == ["qa-bot", "support-bot"]
+        assert written.log_bare_agent_policies() == ["qa-bot", "support-bot", "team.bot"]
     assert "match no agent" in caplog.text
-    assert agents.identity("team1", "qa-bot") != "qa-bot"
+    assert "team.bot" in caplog.text
+    assert agents.identity("team1", "qa-bot") != "qa-bot" and agents.identity("team", "bot") != "team.bot"
 
 
 # --- a callee no echo identified, at the gate (#419's review, S2 follow-up) --------------------------
@@ -206,8 +226,8 @@ def _decide_held(opa_client):
 def test_an_unverified_callee_is_named_by_its_service_for_restrictive_rules_only(configured_db) -> None:
     _held_call(configured_db, echo=False)
     evidence = gather_evidence(_interaction_id(TRACE, _HELD))
-    assert evidence.processing_agent_names == ("team1.qa-bot", agents.UNKNOWN_AGENT)
-    assert evidence.restrictive_agent_names == ("team1.qa-bot", "team1.reviewer")
+    assert evidence.processing_agent_names == ("team1:qa-bot", agents.UNKNOWN_AGENT)
+    assert evidence.restrictive_agent_names == ("team1:qa-bot", "team1:reviewer")
 
 
 def test_a_callee_s_block_rule_fires_on_a_held_call_no_echo_identified(client, opa_client, configured_db) -> None:
@@ -218,7 +238,7 @@ def test_a_callee_s_block_rule_fires_on_a_held_call_no_echo_identified(client, o
     _held_call(configured_db, echo=False)
     _evidence, decision = _decide_held(opa_client)
     assert decision.enforcement_type == "block"
-    assert decision.triggered_rules == ["agent/team1.reviewer/R1"]
+    assert decision.triggered_rules == ["agent/team1:reviewer/R1"]
 
 
 def test_a_callee_s_exemption_does_not_apply_to_a_callee_no_echo_identified(client, opa_client, configured_db) -> None:
@@ -236,6 +256,6 @@ def test_with_its_echo_the_callee_is_verified_and_its_exemption_applies(client, 
                      unless={"processing_agents": ["team1/qa-bot", "team1/reviewer"]}))
     _held_call(configured_db, echo=True)
     evidence, decision = _decide_held(opa_client)
-    assert evidence.processing_agent_names == ("team1.qa-bot", "team1.reviewer")
+    assert evidence.processing_agent_names == ("team1:qa-bot", "team1:reviewer")
     assert evidence.restrictive_agent_names is None
     assert decision.enforcement_type == "allow"

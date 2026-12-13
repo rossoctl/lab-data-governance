@@ -136,7 +136,7 @@ def test_gather_names_the_processing_agents_by_their_own_names(configured_db: st
         conn.commit()
 
     evidence = gather_evidence("ix-named")
-    assert evidence.processing_agent_names == ("dam.agent-0a1b",)
+    assert evidence.processing_agent_names == ("dam:agent-0a1b",)
     payload = oi.build_opa_input(
         legs=[oi.LegEvidence(leg_type="request", payload_hash=None)],
         span_ids=[],
@@ -146,7 +146,7 @@ def test_gather_names_the_processing_agents_by_their_own_names(configured_db: st
         processing_agent_names=evidence.processing_agent_names,
         catalogue=destinations.default_catalogue(),
     )
-    assert payload["flows"]["request"]["processing_agents"] == [{"agent_name": "dam.agent-0a1b"}]
+    assert payload["flows"]["request"]["processing_agents"] == [{"agent_name": "dam:agent-0a1b"}]
 
 
 def test_gather_without_entity_rows_names_no_agent(configured_db: str) -> None:

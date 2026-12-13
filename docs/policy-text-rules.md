@@ -129,8 +129,8 @@ Both parts are optional, and at least one is given. The rule applies to everyone
   verified workload identity, `namespace/name` (the sidecar's `lineage.self.namespace` and `lineage.self.id`), so two
   same-named workloads in two namespaces are two agents; a tool host, a user or an LLM endpoint is not one. An agent's
   scope and `unless.processing_agents` name agents the same way: the API takes and answers `namespace/name`, refuses
-  any other form (422), and stores and matches `namespace.name` (a namespace has no dot, so this is unambiguous, and it
-  is the form rule keys carry, `agent/team1.qa-bot/R1`). An agent with no verified identity (a callee named by its
+  any other form (422), and stores and matches `namespace:name` (the form sentry's agent names take beside a bare
+  name, and the one rule keys carry, `agent/team1:qa-bot/R1`). An agent with no verified identity (a callee named by its
   host because no echo of it was seen, or a pod whose producer reports no namespace) is an unknown agent: no
   exemption applies to it, so a call to one never meets an agent exemption, while a rule about any agent still
   applies. A call held at the gate to an in-cluster Service (`<service>.<namespace>.svc`, or
@@ -138,8 +138,9 @@ Both parts are optional, and at least one is given. The rule applies to everyone
   applies that agent's **restrictive** rules to the call ("the reviewer must never receive SSNs" blocks it), never
   its exemptions or permissive outcomes, since the host is the caller's word, not an identity the callee proved: dg
   decides the call as with the callee unknown and as with that agent, and keeps the stricter answer. A Service
-  named otherwise than its workload is not matched (the call is decided with the callee unknown). A policy stored before #419 under a bare agent name (`qa-bot`) matches no agent until it
-  is written again as `namespace/name`; the API logs such names once at start. `processing_agents` is met when every processing agent the flow
+  named otherwise than its workload is not matched (the call is decided with the callee unknown). A policy stored before #419 names agents without a `:` (`qa-bot`, or a dotted `team.bot`), so it can never equal a
+  workload identity: it matches no agent until it is written again as `namespace/name`, and the API logs such names
+  once at start. `processing_agents` is met when every processing agent the flow
   names is in the list. A call between two
   agents meets it only when both are listed. A flow that names no agent does not meet it.
 - **Both parts.** The exception is met when either part is met: "everyone except testers, or the support agent".
@@ -198,7 +199,7 @@ the agent named `namespace/name` (section 1, "Agents").
 - **An agent's scope.** dg adds `{"agent_name": …}` from the scope to every rule's `processing_agents`; a rule that
   names another agent is refused.
 - **Rule ids.** `rule_id` is the writer's, unique within the write. dg keys a written rule as `org/<rule_id>` or
-  `agent/<namespace>.<name>/<rule_id>`, and a decision's `triggered_rules` uses those keys.
+  `agent/<namespace>:<name>/<rule_id>`, and a decision's `triggered_rules` uses those keys.
 - **What is enforced.** The organisation's rules and every agent's rules, combined most restrictive. When no rule
   fires, the fallback (`unknown_behavior_enforcement_type`, `allow`) applies. While no organisation write exists, dg
   enforces the shipped catalogue as today; once one exists, the organisation's rules replace it. A sentence that means
@@ -206,7 +207,7 @@ the agent named `namespace/name` (section 1, "Agents").
 - **What is served is what is enforced.** With written policies on, `GET /risk/rules` (and `/risk/rules/categories`,
   `/risk/rules/{rule_id}`), the risk metrics and the alerts read the composed policy, the same one OPA decides with:
   the organisation's written rules in place of the shipped catalogue once one is written, and every agent's, keyed
-  `org/<rule_id>` and `agent/<namespace>.<name>/<rule_id>`; `catalog_version` is the composed version the decisions carry.
+  `org/<rule_id>` and `agent/<namespace>:<name>/<rule_id>`; `catalog_version` is the composed version the decisions carry.
 - **Unclear sentences** are stored with the version and returned by the write and by a `GET` of the scope, for the
   operator to read. They enforce nothing.
 

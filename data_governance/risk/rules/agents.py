@@ -6,14 +6,16 @@ alike: an agent is its pod's verified identity, the sidecar's ``lineage.self.nam
 
 - **Presented** (the write API, its answers, the docs): ``namespace/name``.
 - **Stored and matched** (``written_rules.agent_name``, the composed rules, the engine's ``processing_agents``):
-  ``namespace.name``. A Kubernetes namespace is a DNS label, which has no dot, so the first dot splits it back
-  unambiguously; and the form fits sentry's agent names (letters, digits, ``.``, ``_``, ``-``) and dg's
-  ``agent/<agent>/<rule_id>`` keys, which a ``/`` would break.
+  ``namespace:name`` (:data:`SEPARATOR`). sentry's agent names take a bare name or ``<namespace>:<name>``
+  (s-and-p-team/sentry#24), and no bare name ever held a ``:``, so a name stored before #419 (``qa-bot``, or a
+  dotted ``team.bot``) can never equal a workload identity; the form also keeps dg's ``agent/<agent>/<rule_id>``
+  keys, which a ``/`` would break.
 - **An agent with no verified identity** (a callee named by its ``peer.host`` because no echo of it was seen, or a
   pod whose producer reports no namespace) is :data:`UNKNOWN_AGENT`, a name no policy can write: no agent-scoped
   rule nor exemption applies to it, while a rule about any agent still does.
-- **A policy stored under a bare agent name** (before #419) names no ``namespace.name`` identity, so it matches no
-  agent until it is written again (it fails closed); :func:`bare_names` finds them for the start-up log.
+- **A policy stored under a bare agent name** (before #419: any name without a ``:``) names no workload identity,
+  so it matches no agent until it is written again (it fails closed); :func:`bare_names` finds them for the
+  start-up log.
 """
 
 from __future__ import annotations
@@ -25,7 +27,7 @@ __all__ = ["SEPARATOR", "UNKNOWN_AGENT", "AgentNameRefused", "identity", "servic
            "presented", "stored_body", "presented_body", "bare_names"]
 
 #: Between the namespace and the name in a stored agent name. The one place the encoding is chosen.
-SEPARATOR = "."
+SEPARATOR = ":"
 
 #: The processing agent a flow names for an agent with no verified identity. Not a name a write can give
 #: (:func:`stored` refuses it), so no policy names it.
@@ -53,7 +55,7 @@ _SERVICE_HOST = re.compile(
 
 
 def service_identity(host: Any) -> str | None:
-    """The agent an in-cluster destination host names, ``namespace.name`` (the Service's name
+    """The agent an in-cluster destination host names, ``namespace:name`` (the Service's name
     taken as its workload's), or ``None`` for any other host. It is the host the caller sent to,
     not an identity the callee proved: the engine applies only that agent's restrictive rules
     with it, never its exemptions (data_governance/risk/engine/evidence.py)."""
@@ -67,7 +69,7 @@ def service_identity(host: Any) -> str | None:
 
 
 def stored(agent: Any) -> str:
-    """``namespace/name`` as it is stored, ``namespace.name``; :class:`AgentNameRefused` for anything else."""
+    """``namespace/name`` as it is stored, ``namespace:name``; :class:`AgentNameRefused` for anything else."""
     if isinstance(agent, str) and agent.count("/") == 1:
         namespace, name = agent.split("/")
         found = identity(namespace, name)
@@ -78,8 +80,8 @@ def stored(agent: Any) -> str:
 
 
 def presented(agent: str) -> str:
-    """A stored name as the API presents it: ``namespace.name`` as ``namespace/name``. A bare name stored before
-    #419 has no dot and is shown as it is."""
+    """A stored name as the API presents it: ``namespace:name`` as ``namespace/name``. A bare name stored before
+    #419 has no ``:`` and is shown as it is."""
     namespace, dot, name = agent.partition(SEPARATOR)
     return f"{namespace}/{name}" if dot and _NAMESPACE.fullmatch(namespace) else agent
 
@@ -138,11 +140,11 @@ def presented_body(body: dict[str, Any]) -> dict[str, Any]:
 
 def bare_names(rows: list[tuple[str, str, Any]]) -> list[str]:
     """The agent names in *rows* (``written_rules``' scope_kind, agent_name, rules) that are no
-    ``namespace.name`` identity: an agent's scope, or a rule's ``unless.processing_agents``, written before #419."""
+    workload identity (no ``:``): an agent's scope, or a rule's ``unless.processing_agents``, written before #419."""
     found: list[str] = []
 
     def bare(name: Any) -> bool:
-        return isinstance(name, str) and presented(name) == name
+        return isinstance(name, str) and SEPARATOR not in name
 
     for kind, agent_name, rules in rows:
         if kind == "agent" and bare(agent_name):
