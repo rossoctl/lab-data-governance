@@ -202,7 +202,7 @@ class ContentView:
                                 tool_input["literal"], origin)
                 if value["display_shortened"]:
                     tool_input["literal"] = None
-            if field == "arguments" and tool_input.get("status") == "complete":
+            if field == "arguments" and isinstance(stored["input"].get("literal"), str) and tool_input["status"] == "complete":
                 value = preview("input/value", "Parsed arguments", tool_input["value"], origin, "json")
                 if value["display_shortened"]:
                     tool_input["value"] = None

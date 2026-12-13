@@ -15,7 +15,7 @@ from .store import CaptureInput
 
 MAX_BODY_BYTES = 262_144
 SCHEMA_VERSION = 1
-PARSER_VERSION = "responses-8"
+PARSER_VERSION = "responses-9"
 MAPPING_VERSION = "content-1"
 _METADATA_FIELDS = {
     "session_id", "thread_id", "parent_thread_id", "agent_name", "turn_id",

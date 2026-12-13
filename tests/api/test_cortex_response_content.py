@@ -380,3 +380,36 @@ def test_response_first_preserves_pending_then_stored_interpretation(
             assert current["paired_capture_id"] == _diagnostics(api)["request-1"]["id"]
             assert current["interpretation"]["status"] == expected_status
             assert current["input_revision"] == standalone["input_revision"]
+
+
+def test_only_supplied_valid_function_arguments_offer_a_parsed_value(api_server, configured_db):
+    calls = [
+        {"type": "function_call", "name": "lookup", "call_id": "absent"},
+        {"type": "function_call", "name": "lookup", "call_id": "literal-null", "arguments": "null"},
+        {"type": "function_call", "name": "lookup", "call_id": "non-string-null", "arguments": None},
+    ]
+    body = json.dumps({"object": "response", "output": calls}).encode()
+    with (
+        httpx.Client(base_url=f"http://127.0.0.1:{api_server.port}") as api,
+        _processor(configured_db) as process,
+    ):
+        assert api.post(_COLLECTION, json=_envelope(body)).status_code == 201
+        assert api.post(f"{_RESPONSE}/ready", json={}).status_code == 200
+        missing, literal, malformed = api.get(_content_link(api, process, "response-1")).json()["data"]["items"]
+
+        missing_detail = api.get(missing["links"]["self"]).json()
+        assert missing_detail["data"]["input"]["availability"] == "unavailable"
+        assert missing_detail["data"]["values"] == []
+        assert "download" not in missing_detail["links"]
+
+        assert literal["input"]["availability"] == "supplied"
+        assert literal["input"]["literal"] == "null"
+        parsed, = [value for value in literal["values"] if value["label"] == "Parsed arguments"]
+        assert api.get(parsed["links"]["full_value"]).json()["data"]["value"] is None
+        download = api.get(parsed["links"]["download"])
+        assert download.status_code == 200
+        assert download.content == b"null"
+
+        assert malformed["input"]["availability"] == "supplied"
+        assert malformed["input"]["status"] == "malformed"
+        assert malformed["values"] == []

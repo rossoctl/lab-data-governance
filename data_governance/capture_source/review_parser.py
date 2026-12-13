@@ -553,6 +553,7 @@ class ReviewParser:
         custom = value["type"] == "custom_tool_call"
         field = "input" if custom else "arguments"
         item = self._item("tool_call", value, pointer, target)
+        supplied = field in value
         input_pointer = pointer + "/" + field
         input_status = "complete" if input_pointer in self._complete_inputs else item["status"]
         namespace = self._label(value.get("namespace"), pointer + "/namespace")
@@ -564,21 +565,21 @@ class ReviewParser:
                      "name": self._label(value.get("name"), pointer + "/name"),
                      "namespace": namespace},
             "timestamps": self._timestamps(value, pointer),
-            "input": self._tool_input(value.get(field), input_pointer, input_status, custom),
+            "input": self._tool_input(value.get(field), input_pointer, input_status, custom=custom, supplied=supplied),
         })
         if namespace_unusable:
             item["tool"]["namespace_unusable"] = True
-        item["input"]["availability"] = "supplied" if field in value else "unavailable"
-        if field in value:
+        item["input"]["availability"] = "supplied" if supplied else "unavailable"
+        if supplied:
             item["input"]["source"] = self._source(input_pointer) | {"carrier": "body"}
         if not isinstance(item["call_id"], str) or not item["call_id"]:
             self._diagnostic("missing_call_id", "Tool call has no usable call ID.", pointer + "/call_id")
         return item
 
-    def _tool_input(self, value, pointer, status, custom=False):
+    def _tool_input(self, value, pointer, status, *, custom, supplied):
         input_status = status
         argument_value = None
-        if not custom and input_status == "complete" and value is not None:
+        if not custom and input_status == "complete" and supplied:
             try:
                 limit = self._scan_limits(value) if isinstance(value, str) else None
                 if limit:
