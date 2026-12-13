@@ -9,6 +9,16 @@ _TOKEN = re.compile(r'"(?:[^"\\]++|\\[\s\S])*+"|[^ \t\r\n"{}\[\],:]+|[{}\[\],:]'
 _CLOSERS = {"[": "]", "{": "}"}
 _SELECTED_ARRAYS = {"input": "item", "output": "item", "instructions": "item", "tools": None}
 _MESSAGE_FIELDS = {"type", "id", "status", "role", "name", "speaker_id", "channel", "phase", "content"}
+_RESPONSE_FIELDS = _SELECTED_ARRAYS.keys() | {
+    "object", "id", "model", "status", "error", "incomplete_details", "client_metadata",
+    "created_at", "completed_at", "previous_response_id", "conversation",
+}
+_SCOPE_FIELDS = {
+    "root": _RESPONSE_FIELDS, "response": _RESPONSE_FIELDS, "event": {"type", "response"},
+    "item": _MESSAGE_FIELDS, "part": {"type", "text", "refusal"},
+}
+# A relevant member name may be written entirely as Unicode escapes.
+_MAX_FIELD_TOKEN = max(len(field) for fields in _SCOPE_FIELDS.values() for field in fields) * 6 + 2
 TEXT_PART_TYPES = {
     "input_text", "output_text", "text", "refusal", "summary_text", "reasoning_text",
 }
@@ -24,14 +34,14 @@ class JsonRecovery:
         self.decoder = decoder
         self.limited = limited
         self.nodes = 0
-        self._require_end = False
+        self.node_budget = limits["max_json_nodes"]
 
     def _token(self, start):
         return _TOKEN.match(self.text, _WHITESPACE.match(self.text, start).end())
 
     def _node(self):
         self.nodes += 1
-        if self.nodes > self.limits["max_json_nodes"]:
+        if self.nodes > self.node_budget:
             return "json_node_limit"
         return None
 
@@ -69,14 +79,12 @@ class JsonRecovery:
                 issue = self._node()
                 if not issue and first in "-0123456789" and end - token.start() > self.limits["max_number_chars"]:
                     issue = "number_limit"
-            if self.nodes > self.limits["max_json_nodes"] and limit != "json_node_limit":
+            if self.nodes > self.node_budget and limit != "json_node_limit":
                 if limit:
                     self.limited(limit, pointer)
                 self.limited("json_node_limit", pointer)
-                if not self._require_end:
-                    return OMITTED, None
-                # A completed SSE event still needs its closing boundary. Scan
-                # through it without decoding any values after exhaustion.
+                # Finish checking the wire boundary without decoding another
+                # value. A closed enclosing item may hold usable text.
                 limit = "json_node_limit"
             limit = limit or issue
             consumed = True
@@ -110,6 +118,7 @@ class JsonRecovery:
             return values, _WHITESPACE.match(self.text, first.end()).end(), limited
         while (token := self._token(start)) is not None:
             part = f"{pointer}/{len(values)}"
+            record_entry = self.nodes <= self.node_budget
             if element and self.text[token.start()] == "{" and self._can_split(depth):
                 value, end, fragment_limited = self._object(token.end(), depth + 1, part, element)
                 limited |= fragment_limited
@@ -117,18 +126,18 @@ class JsonRecovery:
                 value, end = self._value(token.start(), depth, part, ",]")
                 limited |= value is OMITTED
             if end is None:
-                if value is OMITTED:
+                if value is OMITTED and record_entry:
                     values.append(OMITTED)
                 break
-            if self.text[end:end + 1] == "]":
+            separator = self.text[end:end + 1]
+            if separator not in {"]", ","} and end != len(self.text):
+                break
+            if record_entry:
                 values.append(value)
+            if separator == "]":
                 return values, _WHITESPACE.match(self.text, end + 1).end(), limited
             if end == len(self.text):
-                values.append(value)
                 break
-            if self.text[end:end + 1] != ",":
-                break
-            values.append(value)
             start = end + 1
         return values, None, limited
 
@@ -147,11 +156,14 @@ class JsonRecovery:
             return {}, _WHITESPACE.match(self.text, first.end()).end(), limited
         while (key_token := self._token(start)) is not None and self.text[key_token.start()] == '"':
             key = None
-            if self.nodes <= self.limits["max_json_nodes"]:
+            exhausted = self.nodes >= self.node_budget
+            if not exhausted or key_token.end() - key_token.start() <= _MAX_FIELD_TOKEN:
                 try:
                     key = self.decoder.decode(key_token.group())
                 except ValueError:
                     break
+                if exhausted and key not in _SCOPE_FIELDS[scope]:
+                    key = None
             colon = self._token(key_token.end())
             if colon is None or self.text[colon.start()] != ":":
                 break
@@ -170,9 +182,11 @@ class JsonRecovery:
             else:
                 value, end = self._value(start, depth, field, ",}")
                 if value is OMITTED:
-                    omitted_fields.add(key)
+                    if key in _SCOPE_FIELDS[scope]:
+                        omitted_fields.add(key)
                     limited = True
                 elif end is not None:
+                    omitted_fields.discard(key)
                     members.append((key, value))
             if end is None:
                 break
@@ -184,7 +198,9 @@ class JsonRecovery:
                 break
             start = end + 1
             end = None
-        value = self.decoder.object_pairs_hook(members)
+        value = self.decoder.object_pairs_hook(
+            [(key, member) for key, member in members if key not in omitted_fields or key == "client_metadata"]
+        )
         if scope in {"item", "part"} and limited and (end is None or not self._can_keep(scope, value, omitted_fields)):
             return OMITTED, end, limited
         return value, end, limited
@@ -201,13 +217,12 @@ class JsonRecovery:
         return False
 
     def _can_split(self, depth):
-        if depth < self.limits["max_depth"] and self.nodes < self.limits["max_json_nodes"]:
+        if depth < self.limits["max_depth"] and self.nodes < self.node_budget:
             self._node()
             return True
         return False
 
     def payload(self, *, stream=False):
-        self._require_end = stream
         start = _WHITESPACE.match(self.text).end()
         if self.text[start:start + 1] != "{":
             return {}

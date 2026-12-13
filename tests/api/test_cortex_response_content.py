@@ -449,3 +449,33 @@ def test_ready_and_cancel_keep_closed_provider_values_before_unfinished_field(ap
                     assert view["items"][1]["error"]["code"] == 429
                 elif name == "incomplete":
                     assert view["provider"]["incomplete_reason"] == "max_output_tokens"
+
+
+def test_node_guard_keeps_closed_message_fields_before_array_tail(api_server, configured_db):
+    prefix = (
+        b'{"object":"response","status":"completed","output":[{"type":"message","id":"item",'
+        b'"content":[{"type":"output_text","text":"hello"}],"unrelated":['
+    )
+    with httpx.Client(base_url=f"http://127.0.0.1:{api_server.port}") as api:
+        for phase, size, settings in (
+            ("small-budget", 20, {"CAPTURE_MAX_JSON_NODES": "12"}),
+            ("default-budget", 100_000, {}),
+        ):
+            suffix = b"0," * size + b'0]}]}'
+            with _processor(configured_db, **settings) as process:
+                for case, tail in (("unrelated", suffix), ("repeated-id", suffix[:-3] + br',"\u0069d":"later"}]}')):
+                    phase_id = f"{phase}-{case}"
+                    request = _envelope(prefix + tail, id=phase_id, exchange_id=phase_id)
+                    assert api.post(_COLLECTION, json=request).status_code == 201
+                    assert api.post(f"{_COLLECTION}/{phase_id}/ready", json={}).status_code == 200
+                    view = api.get(_content_link(api, process, phase_id)).json()["data"]
+                    assert view["status"] == "limited"
+                    assert view["coverage"]["inventory"] == "unknown"
+                    assert view["source"]["examined_bytes"] == len(prefix + tail)
+                    assert "json_node_limit" in {diagnostic["code"] for diagnostic in view["diagnostics"]}
+                    if case == "repeated-id":
+                        assert view["items"] == []
+                    else:
+                        item, = view["items"]
+                        assert item["provider_item_id"] == "item"
+                        assert item["content"][0]["text"] == "hello"
