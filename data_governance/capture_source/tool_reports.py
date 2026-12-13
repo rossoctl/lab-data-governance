@@ -391,8 +391,11 @@ def _resolve_key(tx: db.Transaction, source: str, key: str) -> list[str]:
         SELECT r.occurrence_id, r.reference_id, r.owner_interaction_id, r.evidence, r.content,
                p.instance_id, p.exchange_id, p.trace_id
         FROM capture_tool_reports r JOIN capture_publications p ON p.interaction_id = r.owner_interaction_id
+        LEFT JOIN capture_publications reference ON reference.interaction_id = r.reference_id
+        LEFT JOIN capture_inputs capture ON capture.capture_id = (r.evidence #>> '{source,capture_id}')::uuid
         WHERE r.lookup_key = %s AND r.active
-        ORDER BY p.interaction_id, r.occurrence_id
+        ORDER BY r.reference_id, (p.interaction_id IS DISTINCT FROM reference.owner_interaction_id),
+                 capture.created_at, r.occurrence_id
         """,
         (key,),
     ):

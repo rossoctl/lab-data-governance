@@ -245,6 +245,28 @@ def test_compatible_history_and_output_only_repeat_share_unresolved_interaction(
         assert reported["legs"][1]["payload_hash"] == initial["legs"][0]["payload_hash"]
 
 
+def test_output_only_repeat_keeps_first_report_owner_and_original_caller(api_server, configured_db):
+    with (
+        httpx.Client(base_url=f"http://127.0.0.1:{api_server.port}") as api,
+        _processor(configured_db) as process,
+    ):
+        first_exchange = _capture(api, process, "only-output", [_output("same")], thread="first")
+        initial, = _native_tools(api)
+        _, initial_facts, _ = _source_tool(api, initial["id"])
+        assert initial_facts["links"]["exchange_interaction"] == first_exchange
+
+        # This exchange sorts before "only-output" by native ID.
+        _capture(api, process, "reported-input", [_output("same")], thread="second", instance="producer-2")
+        current, = _native_tools(api)
+        _, facts, _ = _source_tool(api, current["id"])
+        assert current["id"] == initial["id"]
+        assert facts["links"]["exchange_interaction"] == first_exchange
+        assert current["caller_entity_id"] == initial["caller_entity_id"]
+        assert facts["caller"]["evidence"]["reason"] == "unknown_original_caller"
+        assert {item["reporter_display_name"] for item in facts["evidence"]["items"]} == {"first", "second"}
+        assert current["legs"][0]["payload_hash"] == initial["legs"][0]["payload_hash"]
+
+
 def test_cleanup_keeps_conflicts_aliases_and_native_payloads(api_server, configured_db, monkeypatch):
     from uuid import UUID
 
