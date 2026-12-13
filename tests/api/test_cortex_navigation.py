@@ -316,13 +316,19 @@ def test_response_observations_survive_late_capture_append_and_ready(
         assert _append(api, review, b"[]}").status_code == 200
         resumed = api.get(response).json()
         assert resumed["data"]["activity"] == "capturing"
-        resumed_content = api.get(resumed["links"]["content"], headers={"If-None-Match": pending.headers["ETag"]})
-        assert resumed_content.status_code == 200
-        assert resumed_content.json()["data"]["status"] == "not_eligible"
-        assert resumed_content.json()["data"]["source"]["body_bytes"] > pending.json()["data"]["source"]["body_bytes"]
+        assert resumed["data"]["body_bytes"] > stalled.json()["data"]["body_bytes"]
+        content_url = resumed["links"]["content"]
+        pinned = {"expected_change_token": pending.json()["change_token"]}
+        unchanged = api.get(content_url, params=pinned)
+        assert unchanged.status_code == 200
+        assert unchanged.json() == pending.json()
+        conditional = api.get(content_url, params=pinned, headers={"If-None-Match": pending.headers["ETag"]})
+        assert conditional.status_code == 304
+        assert api.get(unchanged.json()["links"]["raw"]).content == b'{"output":[]}'
 
         current += timedelta(seconds=stall_window + 1)
         assert api.post(review + "/ready", json={}).status_code == 200
+        assert api.get(content_url, params=pinned).status_code == 409
         ended = api.get(exchange + "?history_limit=1").json()
         assert ended["data"]["response_state"] == "complete"
         latest = ended["data"]["history"]

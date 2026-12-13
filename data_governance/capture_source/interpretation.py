@@ -198,8 +198,13 @@ def interpret(
     parser = ReviewParser(
         capture.phase, metadata.get("content_type", ""), metadata.get("status_code") or 0, limits=limits,
     )
+    open_response = ending == "pending" and capture.phase == "response" and not (
+        capture.completed_at or capture.cancelled_at
+    )
     parser._source_context = {
-        "generated": True, "capture_id": capture.capture_id.hex, "input_revision": capture.input_revision,
+        "generated": True, "capture_id": capture.capture_id.hex,
+        # Only immutable Create-envelope claims are visible before the response ends.
+        "input_revision": 1 if open_response else capture.input_revision,
     }
     provider = parser._view["provider"]
     if provider["http_status"] is not None:
@@ -254,12 +259,12 @@ def interpret(
         "phase": capture.phase,
         "reported_phase_id": capture.phase_id,
         "reported_exchange_id": capture.exchange_id,
-        "input_revision": capture.input_revision,
-        "body_bytes": capture.body_bytes,
         "ending": ending,
         "transport_complete": capture.completed_at is not None if ending == "complete" else False,
         "raw_availability": "retained" if capture.raw_available else "removed",
     })
+    if not open_response:
+        view["source"].update(input_revision=capture.input_revision, body_bytes=capture.body_bytes)
     return Interpreted(
         view,
         location_for(

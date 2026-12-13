@@ -800,11 +800,14 @@ def _content_read(request: Request, view_kind: str) -> Response:
     endpoint = leg + suffix
     overview = f"{leg}/content"
     diagnostic = f"{_source_link(source_id)}/diagnostics/{capture_id.hex}"
+    raw_link = f"{diagnostic}/raw"
+    if (body_bytes := content["source"].get("body_bytes")) is not None:
+        raw_link += f"?prefix_token={capture_id.hex}.{body_bytes}"
     pinned = f"{endpoint}?{urlencode({'expected_change_token': token})}"
     selected = pinned if view_kind in {"item", "value", "download"} else endpoint
     links = {
         "self": selected, "restart": overview, "current": selected, "diagnostic": diagnostic,
-        "raw": f"{diagnostic}/raw?prefix_token={capture_id.hex}.{content['source']['body_bytes']}",
+        "raw": raw_link,
         "items": f"{overview}/items?{urlencode({'expected_change_token': token})}",
     }
     expected = request.query_params.get("expected_change_token")
