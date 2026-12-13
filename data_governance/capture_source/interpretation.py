@@ -15,7 +15,7 @@ from .store import CaptureInput
 
 MAX_BODY_BYTES = 262_144
 SCHEMA_VERSION = 1
-PARSER_VERSION = "responses-6"
+PARSER_VERSION = "responses-7"
 MAPPING_VERSION = "content-1"
 _METADATA_FIELDS = {
     "session_id", "thread_id", "parent_thread_id", "agent_name", "turn_id",
@@ -118,12 +118,12 @@ def _claims(headers: dict, client_metadata: object, parser: ReviewParser) -> tup
             return
 
         field_priority[field] = min(priority, field_priority.get(field, priority))
-        usable = _usable_label(value)
+        representable = _usable_label(value)
         claims.append({
-            "field": field, "literal": value if usable else None, "source": source,
-            "disposition": "represented" if usable else "omitted",
+            "field": field, "literal": value if representable else None, "source": source,
+            "disposition": "represented" if representable else "omitted",
         })
-        if usable:
+        if representable and value.strip():
             field_claims.setdefault(field, []).append((priority, value))
         else:
             parser._diagnostic(
@@ -182,7 +182,7 @@ def reported_identity_conflicts(claims: list[dict]) -> dict[str, list[dict]]:
     by_field: dict[str, list[dict]] = {}
     for claim in claims:
         field, literal = claim["field"], claim.get("literal")
-        if field in _METADATA_FIELDS and _usable_label(literal):
+        if field in _METADATA_FIELDS and _usable_label(literal) and literal.strip():
             by_field.setdefault(field, []).append({"field": field, "literal": literal, "source": claim["source"]})
     return {
         field: candidates for field, candidates in by_field.items()

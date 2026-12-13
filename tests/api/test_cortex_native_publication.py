@@ -12,6 +12,7 @@ from data_governance import db
 from data_governance.processors.native_publication import lock_publication
 from tests.api.test_cortex_capture import _COLLECTION, _SOURCE, _diagnostics, _request, _response
 from tests.api.test_cortex_content import _content_link, _processor
+from tests.api.test_cortex_navigation import _processed_diagnostic
 
 
 def test_response_first_moves_one_native_interaction_when_request_is_paired(api_server, configured_db):
@@ -400,3 +401,35 @@ def test_unrepresentable_jsonb_part_keeps_neighbor_and_raw(api_server, configure
         payload = api.get(leg["links"]["native_payload"]).json()["content"]
         assert [part["text"] for part in payload["items"][0]["content"]] == ["retained"]
         assert api.get(leg["links"]["raw"]).content == body
+
+
+def test_blank_reported_identity_preserves_literals_and_uses_instance_unknown(api_server, configured_db):
+    metadata = br'"client_metadata":{"session_id":" \t","thread_id":"\n "}'
+    with (
+        httpx.Client(base_url=f"http://127.0.0.1:{api_server.port}") as api,
+        _processor(configured_db) as process,
+    ):
+        callers = []
+        for instance, phase_id in (("producer-1", "first"), ("producer-2", "second")):
+            collection = _COLLECTION.replace("producer-1", instance)
+            request = _request(b'{"input":"prompt",' + metadata + b'}')
+            assert api.post(collection, json=request | {"id": phase_id, "exchange_id": phase_id}).status_code == 201
+            diagnostic = _processed_diagnostic(api, phase_id)
+            detail = api.get(diagnostic["links"]["self"]).json()["data"]
+            assert detail["reported_identity_state"] == {"state": "unknown", "ambiguous_fields": []}
+            assert "exchange" not in diagnostic["links"]
+            callers.append(_native(api, phase_id)["data"]["caller"])
+        assert all(caller["display_name"] == "Unknown agent" for caller in callers)
+        assert callers[0]["id"] != callers[1]["id"]
+
+        request = _request(b'{"input":"prompt","client_metadata":{"session_id":"known","thread_id":"thread"}}')
+        assert api.post(_COLLECTION, json=request).status_code == 201
+        response = _response(b'{"object":"response","output":[],' + metadata + b'}', content_type="application/json")
+        assert api.post(_COLLECTION, json=response).status_code == 201
+        assert api.post(f"{_COLLECTION}/response-1/ready", json={}).status_code == 200
+        content = api.get(_content_link(api, process, "response-1")).json()["data"]
+        assert content["reported_identity_state"] == {"state": "unknown", "ambiguous_fields": []}
+        assert [(claim["field"], claim["literal"], claim["disposition"]) for claim in content["reported_metadata"]] == [
+            ("session_id", " \t", "represented"),
+            ("thread_id", "\n ", "represented"),
+        ]
