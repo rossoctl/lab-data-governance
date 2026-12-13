@@ -328,8 +328,8 @@ class _ByTier(_Policy):
 def _decide(monkeypatch, inherited: labels.Inherited, *answers: str | None) -> tuple[str | None, int, str]:
     """``compute._decide`` with the full evidence's decision asked of the policy, no cache."""
     monkeypatch.setattr(destinations, "current", lambda: CATALOGUE)  # no database: the operator's entries
-    monkeypatch.setattr(compute, "_get_or_refresh_decision", lambda *, interaction_id, opa_client, evidence:
-                        compute._ask(opa_client, interaction_id, compute._opa_input(evidence, evidence.inherited, CATALOGUE)))
+    monkeypatch.setattr(compute, "_get_or_refresh_decision", lambda *, interaction_id, opa_client, evidence, catalogue:
+                        compute._ask(opa_client, interaction_id, compute._opa_input(evidence, evidence.inherited, catalogue)))
     decision, tier = compute._decide(interaction_id=_IX, opa_client=_ByTier(*answers),
                                      evidence=_evidence(inherited=inherited))
     return decision.enforcement_type, tier, decision.triggered_rules[0]
@@ -415,8 +415,8 @@ def _unusable_at_lower_tiers(answers: tuple[str, ...]) -> OpaClient:
 ])
 def test_an_unusable_answer_at_a_lower_tier_keeps_a_known_block(monkeypatch, inherited, answers, recorded) -> None:
     monkeypatch.setattr(destinations, "current", lambda: CATALOGUE)  # no database: the operator's entries
-    monkeypatch.setattr(compute, "_get_or_refresh_decision", lambda *, interaction_id, opa_client, evidence:
-                        compute._ask(opa_client, interaction_id, compute._opa_input(evidence, evidence.inherited, CATALOGUE)))
+    monkeypatch.setattr(compute, "_get_or_refresh_decision", lambda *, interaction_id, opa_client, evidence, catalogue:
+                        compute._ask(opa_client, interaction_id, compute._opa_input(evidence, evidence.inherited, catalogue)))
     client = _unusable_at_lower_tiers(answers)
     if recorded is OpaResponseError:
         with pytest.raises(OpaResponseError):
@@ -424,6 +424,28 @@ def test_an_unusable_answer_at_a_lower_tier_keeps_a_known_block(monkeypatch, inh
         return
     decision, tier = compute._decide(interaction_id=_IX, opa_client=client, evidence=_evidence(inherited=inherited))
     assert (decision.enforcement_type, tier, decision.triggered_rules[0]) == recorded
+
+
+def test_every_tier_is_decided_on_one_catalogue(monkeypatch) -> None:
+    """The catalogue is read once per decision and the full evidence's tier gets that same one: a refresh between
+    two reads would decide one interaction against two destination classifications (#419's review, S3)."""
+    reads: list[destinations.Catalogue] = []
+
+    def current() -> destinations.Catalogue:
+        reads.append(destinations.default_catalogue())
+        return reads[-1]
+
+    handed: list[object] = []
+
+    def refresh(*, interaction_id, opa_client, evidence, catalogue=None):
+        handed.append(catalogue)
+        return compute._ask(opa_client, interaction_id, compute._opa_input(evidence, evidence.inherited, catalogue))
+
+    monkeypatch.setattr(destinations, "current", current)
+    monkeypatch.setattr(compute, "_get_or_refresh_decision", refresh)
+    compute._decide(interaction_id=_IX, opa_client=_ByTier("allow", "allow", "allow"), evidence=_evidence(inherited=ON_CROSS))
+    assert len(reads) == 1
+    assert handed == [reads[0]]
 
 
 # --- what a version's tier is when nothing new is written -----------------------------------------------

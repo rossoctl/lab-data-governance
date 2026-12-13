@@ -259,8 +259,12 @@ def _decide(*, interaction_id: str, opa_client: OpaClient, evidence) -> tuple[oi
     (the highest, unless nothing crossed into the leg). Otherwise it is deferred with
     the error, as before: the missing tier could still be stricter."""
     views = labels.tiers(evidence.inherited)
+    # One catalogue for every tier: a refresh between two reads would decide one
+    # interaction against two destination classifications.
     catalogue = destinations.current()
-    top = _get_or_refresh_decision(interaction_id=interaction_id, opa_client=opa_client, evidence=evidence)
+    top = _get_or_refresh_decision(
+        interaction_id=interaction_id, opa_client=opa_client, evidence=evidence, catalogue=catalogue
+    )
     inputs = [_opa_input(evidence, view, catalogue) for view in views]
     decisions: list[oi.PolicyDecision] = []
     try:
