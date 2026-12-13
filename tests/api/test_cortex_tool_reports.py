@@ -325,6 +325,62 @@ def test_cleanup_keeps_conflicts_aliases_and_native_payloads(api_server, configu
         assert current["legs"] == first["legs"]
 
 
+def test_new_tool_outputs_join_retained_native_variants_after_cleanup(api_server, configured_db, monkeypatch):
+    from tests.api.test_cortex_retention import _drain_analysis, _operator
+
+    monkeypatch.setenv("DG_CAPTURE_RESPONSE_WINDOW_SECONDS", "0")
+    monkeypatch.setenv("RISK_INHERITED_LABELS", "on")
+    with (
+        httpx.Client(base_url=f"http://127.0.0.1:{api_server.port}") as api,
+        _processor(configured_db) as process,
+    ):
+        def outputs(interaction):
+            returned, = [leg for leg in interaction["legs"] if leg["leg_type"] == "response"]
+            payload = api.get(f"/api/payloads/{returned['payload_hash']}").json()["content"]
+            values = {json.dumps(value, sort_keys=True) for value in payload["outputs"]}
+            assert len(payload["outputs"]) == len(values)
+            return values
+
+        _capture(api, process, "origin", [_call(item_id="one")], thread="owner", response=True)
+        proposal, = _native_tools(api)
+        _capture(api, process, "old-one", [_output("A"), _output("shared")], thread="old-one")
+        _capture(api, process, "old-two", [_output(False), _output("shared")], thread="old-two")
+        original, facts, _ = _source_tool(api, proposal["id"])
+        assert outputs(original) == {'"A"', '"shared"', "false"}
+        old_reports = [item for item in facts["evidence"]["items"] if item["evidence_kind"] == "reported"]
+        _drain_analysis()
+        captures = _diagnostics(api)
+        for phase in ("old-one-request", "old-two-request"):
+            assert _operator(configured_db, "cleanup", "cortex", captures[phase]["id"])["captures"] == 1
+        for item in old_reports:
+            assert api.get(item["links"]["value"]).status_code == 410
+            assert api.get(item["links"]["raw"]).status_code == 410
+
+        _capture(api, process, "new-one", [_output("B"), _output("shared")], thread="new-one")
+        _capture(api, process, "new-two", [_output({"C": None})], thread="new-two")
+        current, facts, _ = _source_tool(api, proposal["id"])
+        assert outputs(current) == {'"A"', '"B"', '"shared"', "false", '{"C": null}'}
+        reports = [item for item in facts["evidence"]["items"] if item["evidence_kind"] == "reported"]
+        assert sorted((item["reporter_display_name"], item["raw_availability"]) for item in reports) == [
+            ("new-one", "retained"), ("new-one", "retained"), ("new-two", "retained"),
+            ("old-one", "removed"), ("old-one", "removed"), ("old-two", "removed"), ("old-two", "removed"),
+        ]
+        reference = reports[0]["links"]["reference"]
+        assert all(item["links"]["reference"] == reference for item in reports)
+        assert all("raw" not in item["links"] and "value" not in item["links"]
+                   for item in reports if item["raw_availability"] == "removed")
+
+        _capture(api, process, "collision", [_call(item_id="two")], thread="collision", response=True)
+        ambiguous = api.get(reference).json()
+        assert ambiguous["source_facts"][ambiguous["data"]["id"]]["resolution"]["status"] == "ambiguous"
+        assert outputs(ambiguous["data"]) == outputs(current)
+        assert all([leg["leg_type"] for leg in row["legs"]] == ["request"]
+                   for row in _native_tools(api) if row["summary"] == "Tool proposal")
+
+        _operator(configured_db, "retract", "cortex", captures["old-one-request"]["id"])
+        assert outputs(api.get(reference).json()["data"]) == {'"B"', '"shared"', "false", '{"C": null}'}
+
+
 def test_late_request_context_withdraws_instance_match_and_preserves_alias(api_server, configured_db):
     with (
         httpx.Client(base_url=f"http://127.0.0.1:{api_server.port}") as api,

@@ -733,6 +733,7 @@ def publish(tx: db.Transaction, prepared: Snapshot, projection: Projection) -> N
     else:
         retract_native(tx, interaction_id)
     previous_origins = tool_reports.origin_keys(tx, interaction_id)
+    tool_reports.retain_published_variants(tx, previous_origins)
     _publish_proposals(tx, prepared, projection)
     tool_reports.publish(tx, prepared, projection, previous_origins)
     agent_messages.publish(tx, prepared, projection)

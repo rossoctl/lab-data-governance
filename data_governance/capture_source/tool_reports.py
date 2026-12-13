@@ -143,7 +143,7 @@ def _replace_reports(tx: db.Transaction, prepared: Snapshot, projection: Project
         tx.execute(
             """
             UPDATE capture_tool_reports
-            SET evidence = jsonb_set(evidence, '{raw_availability}', '"removed"'), content = NULL
+            SET evidence = jsonb_set(evidence, '{raw_availability}', '"removed"')
             WHERE occurrence_id = ANY(%s)
             """,
             (expired,),
@@ -189,6 +189,56 @@ def _replace_reports(tx: db.Transaction, prepared: Snapshot, projection: Project
     return {key for _, key, _ in old} | {report.lookup_key for report in reports}
 
 
+def retain_published_variants(tx: db.Transaction, keys: set[str]) -> None:
+    """Recover native values from the current legs for reports cleaned by older workers."""
+    if not keys:
+        return
+    legacy = tx.fetch_all(
+        """
+        SELECT occurrence_id, interaction_id, evidence -> 'variant_hashes'
+        FROM capture_tool_reports
+        WHERE lookup_key = ANY(%s) AND active AND content IS NULL AND interaction_id IS NOT NULL
+          AND evidence -> 'variant_hashes' <> '{}'::jsonb
+        """,
+        (sorted(keys),),
+    )
+    if not legacy:
+        return
+    variants: dict[str, dict[tuple[str, str], object]] = defaultdict(dict)
+    for interaction, leg, text in tx.fetch_all(
+        """
+        SELECT l.interaction_id, l.leg_type, payload.content::text
+        FROM interaction_legs l JOIN interaction_payloads payload ON payload.content_hash = l.payload_hash
+        WHERE l.interaction_id = ANY(%s)
+        """,
+        (sorted({interaction for _, interaction, _ in legacy}),),
+    ):
+        payload = load_json(text)
+        if leg == "request":
+            values = {"input": payload.get("inputs", [])}
+            if "proposed" in payload:
+                values["input"].append(payload["proposed"])
+            elif "format" in payload:
+                values["input"].append(payload)
+        else:
+            values = {"output": payload.get("outputs", []), "error": payload.get("errors", [])}
+        for field, items in values.items():
+            for item in items:
+                variants[interaction][field, _hash_payload(_canonical_bytes(item))] = item
+
+    recovered = []
+    for occurrence, interaction, hashes in legacy:
+        known = variants[interaction]
+        content = {field: known[field, hashed] for field, hashed in hashes.items() if (field, hashed) in known}
+        if content:
+            recovered.append((_canonical_bytes(content), occurrence))
+    if recovered:
+        tx.execute_many(
+            "UPDATE capture_tool_reports SET content = %s WHERE occurrence_id = %s",
+            recovered,
+        )
+
+
 @dataclass(frozen=True)
 class Origin:
     id: str
@@ -209,6 +259,7 @@ class Occurrence:
     id: str
     reference_id: str
     owner: str
+    interaction: str | None
     evidence: dict
     content: bytes | None
     instance: str
@@ -220,7 +271,9 @@ class Occurrence:
         return UUID(self.evidence["source"]["capture_id"])
 
 
-def _resolution(reference: str, reports: list[Occurrence], origins: list[Origin], context: dict) -> dict:
+def _resolution(
+    reference: str, reports: list[Occurrence], origins: list[Origin], context: dict, previous: dict,
+) -> dict:
     evidence = reports[0].evidence
     explicit = context["explicit"]
     direct = evidence["direct_item_reference"]
@@ -248,12 +301,15 @@ def _resolution(reference: str, reports: list[Occurrence], origins: list[Origin]
             allowed = intersection or set.union(*corroborated)
             origins = [origin for origin in origins if origin.id in allowed]
     candidates = [origin.id for origin in origins]
-    if all(report.evidence["raw_availability"] != "retained" for report in reports):
-        status, canonical = "unavailable", None
-    elif consistent and len(origins) == 1 and origins[0].available:
-        status, canonical = "resolved", origins[0].id
-    elif consistent and len(origins) == 1:
-        status, canonical = "unavailable", reference
+    if consistent and len(origins) == 1:
+        origin, = origins
+        already_matched = previous.get("canonical_interaction_id") == origin.id and any(
+            report.interaction == origin.id for report in reports
+        )
+        available = origin.available and any(report.evidence["raw_availability"] == "retained" for report in reports)
+        # Retained qualifiers still carry known conflicts. A newly resolved
+        # association needs available evidence, or a matching published association.
+        status, canonical = ("resolved", origin.id) if already_matched or available else ("unavailable", reference)
     else:
         status, canonical = ("ambiguous" if candidates else "unresolved"), reference
     return {"status": status, "canonical_interaction_id": canonical, "candidate_interaction_ids": candidates}
@@ -388,7 +444,7 @@ def _resolve_key(tx: db.Transaction, source: str, key: str) -> list[str]:
     groups: dict[str, list[Occurrence]] = defaultdict(list)
     for row in tx.fetch_all(
         """
-        SELECT r.occurrence_id, r.reference_id, r.owner_interaction_id, r.evidence, r.content,
+        SELECT r.occurrence_id, r.reference_id, r.owner_interaction_id, r.interaction_id, r.evidence, r.content,
                p.instance_id, p.exchange_id, p.trace_id
         FROM capture_tool_reports r JOIN capture_publications p ON p.interaction_id = r.owner_interaction_id
         LEFT JOIN capture_publications reference ON reference.interaction_id = r.reference_id
@@ -421,7 +477,7 @@ def _resolve_key(tx: db.Transaction, source: str, key: str) -> list[str]:
     groups = {
         reference: [
             report if available.get(report.capture_id, False)
-            else replace(report, content=None, evidence=report.evidence | {"raw_availability": "removed"})
+            else replace(report, evidence=report.evidence | {"raw_availability": "removed"})
             for report in reports
         ]
         for reference, reports in groups.items()
@@ -431,30 +487,22 @@ def _resolve_key(tx: db.Transaction, source: str, key: str) -> list[str]:
         "SELECT capture_id, qualifiers FROM capture_tool_report_context WHERE capture_id = ANY(%s::uuid[])",
         (list(context_ids),),
     )) if context_ids else {}
-    # A published association carries independent native evidence. Once its
-    # source bytes are gone, preserve that association and its variants instead
-    # of trying to derive a replacement from an incomplete set of bodies.
+    previous = dict(tx.fetch_all(
+        """
+        SELECT interaction_id, evidence -> 'resolution'
+        FROM capture_publications
+        WHERE kind = 'tool' AND evidence ->> 'provenance' = 'reported' AND evidence ->> 'lookup_key' = %s
+        """,
+        (key,),
+    ))
     removed_origins = {origin.id for origin in origins if not origin.available}
-    retained = {
-        reference: resolution
-        for reference, owner, resolution, withdrawn in tx.fetch_all(
-            """
-            SELECT p.interaction_id, p.owner_interaction_id, p.evidence -> 'resolution',
-                   COALESCE(canonical.evidence ? 'withdrawn', false)
-            FROM capture_publications p LEFT JOIN capture_publications canonical
-                ON canonical.interaction_id = p.evidence #>> '{resolution,canonical_interaction_id}'
-            WHERE p.interaction_id = ANY(%s) AND p.evidence ? 'resolution'
-            """,
-            (list(groups),),
-        )
-        if (not withdrawn and any(report.owner == owner for report in groups[reference])
-            and (resolution["canonical_interaction_id"] in removed_origins
-                 or any(not available.get(report.capture_id, False) for report in groups[reference])))
+    available_groups = {
+        reference for reference, reports in groups.items()
+        if any(report.evidence["raw_availability"] == "retained" for report in reports)
     }
-    protected_payloads = {resolution["canonical_interaction_id"] for resolution in retained.values()}
     resolutions = {
-        reference: _resolution(reference, reports, origins, contexts[reports[0].capture_id])
-        for reference, reports in groups.items() if reference not in retained
+        reference: _resolution(reference, reports, origins, contexts[reports[0].capture_id], previous.get(reference, {}))
+        for reference, reports in groups.items()
     }
     unqualified = native_id("tool-report-reference", key, _EMPTY_REFERENCE_KEY, _EMPTY_REFERENCE_KEY)
     base = resolutions.get(unqualified)
@@ -465,12 +513,12 @@ def _resolve_key(tx: db.Transaction, source: str, key: str) -> list[str]:
             and base["status"] in {"unresolved", "ambiguous"}
             and base["status"] == resolution["status"]
             and base["candidate_interaction_ids"] == resolution["candidate_interaction_ids"]
+            and ({reference, unqualified} <= available_groups
+                 or previous.get(reference, {}).get("canonical_interaction_id") == unqualified)
         ]
         if len(compatible) == 1:
             compatible[0]["canonical_interaction_id"] = unqualified
     matched: dict[str, list[Occurrence]] = defaultdict(list)
-    for reference in retained:
-        _link_occurrences(tx, reference)
     for reference, resolution in resolutions.items():
         reports = groups[reference]
         first = reports[0]
@@ -513,8 +561,9 @@ def _resolve_key(tx: db.Transaction, source: str, key: str) -> list[str]:
         _record_resolution(tx, reference)
         if publication.retract_native(tx, reference):
             withdrawn.append(reference)
+    previously_matched = {resolution["canonical_interaction_id"] for resolution in previous.values()}
     for origin in origins:
-        if origin.available and origin.id not in protected_payloads:
+        if origin.available or origin.id in matched or origin.id in previously_matched:
             reports = matched[origin.id]
             _publish_request(tx, origin, reports)
             _publish_return(tx, origin.id, reports)
@@ -529,6 +578,7 @@ def _resolve_key(tx: db.Transaction, source: str, key: str) -> list[str]:
 
 def retract(tx: db.Transaction, source: str, owner: str) -> list[str]:
     keys = origin_keys(tx, owner)
+    retain_published_variants(tx, keys)
     proposals = tx.fetch_all(
         """
         UPDATE capture_publications SET revision = revision + 1, evidence = evidence || '{"withdrawn":true}'
@@ -547,7 +597,9 @@ def retract(tx: db.Transaction, source: str, owner: str) -> list[str]:
         """,
         (owner,),
     )
-    for key in sorted(keys | {key for (key,) in reports}):
+    report_keys = {key for (key,) in reports}
+    retain_published_variants(tx, report_keys - keys)
+    for key in sorted(keys | report_keys):
         withdrawn.extend(_resolve_key(tx, source, key))
     return withdrawn
 
@@ -557,5 +609,6 @@ def publish(tx: db.Transaction, prepared: Snapshot, projection: Projection, prev
     # locks. Correlation is resolved from committed contributions and this
     # transaction's writes, without a separately prepared dependency snapshot.
     pending = _replace_reports(tx, prepared, projection) | previous_origins | origin_keys(tx, prepared.interaction_id)
+    retain_published_variants(tx, pending - previous_origins)
     for key in sorted(pending):
         _resolve_key(tx, prepared.exchange.source_id, key)

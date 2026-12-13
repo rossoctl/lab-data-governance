@@ -173,10 +173,11 @@ def _remove_body(tx: db.Transaction, owner: str, capture_id: UUID) -> None:
         )
     tx.execute("DELETE FROM capture_chunks WHERE capture_id = %s", (capture_id,))
     tx.execute("UPDATE capture_inputs SET raw_available = FALSE WHERE capture_id = %s", (capture_id,))
+    # Tool reports store the normalized native contribution independently of Raw.
     tx.execute(
         """
         UPDATE capture_tool_reports
-        SET content = NULL, evidence = evidence || '{"raw_availability":"removed"}'
+        SET evidence = evidence || '{"raw_availability":"removed"}'
         WHERE owner_interaction_id = %s AND evidence #>> '{source,capture_id}' = %s
         """,
         (owner, capture_id.hex),
