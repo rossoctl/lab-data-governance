@@ -55,6 +55,12 @@ class Evidence:
     # each agent entity's own name (its pod's lineage.self.id), which a rule's
     # processing_agents names. None: not read, and the entity ids stand in.
     processing_agent_names: tuple[str, ...] | None = None
+    # The same agents with an unverified callee named by the in-cluster Service it
+    # was sent to (agents.service_identity), for that agent's restrictive rules
+    # only: the engine asks the policy with these too and keeps the stricter
+    # answer (compute._decide), so the callee's block rules fire while its
+    # exemptions and permissive outcomes never apply. None: no such callee.
+    restrictive_agent_names: tuple[str, ...] | None = None
 
 
 _INTERACTION_SQL = (
@@ -302,7 +308,7 @@ def _gather_classifications(
 
 def _fetch_agent_names(
     tx: db.Transaction, caller_entity_id: str | None, callee_entity_id: str | None
-) -> tuple[str, ...]:
+) -> tuple[tuple[str, ...], tuple[str, ...] | None]:
     """The names of the agents among the interaction's caller and callee,
     caller first: an entity of kind ``agent``, named by its verified workload
     identity, ``namespace.name`` (:func:`agents.identity`, #419's review S2), so
@@ -311,12 +317,20 @@ def _fetch_agent_names(
     a pod whose producer reports no namespace) is :data:`agents.UNKNOWN_AGENT`:
     no policy names it, so no agent-scoped rule or exemption applies to it,
     while a rule about any agent does. A tool host, a user or an LLM endpoint
-    is no processing agent."""
+    is no processing agent.
+
+    Second, the same names with an unverified callee replaced by the agent its
+    in-cluster destination host names (:func:`agents.service_identity`,
+    ``<service>.<namespace>.svc``), or ``None`` when there is no such callee:
+    a held call to a callee no echo identifies still meets that agent's
+    restrictive rules (see :attr:`Evidence.restrictive_agent_names`)."""
     ids = [i for i in (caller_entity_id, callee_entity_id) if i is not None]
     if not ids:
-        return ()
+        return (), None
     found = {row[0]: (row[1], row[2], row[3]) for row in tx.fetch_all(_ENTITY_NAMES_SQL, (ids,))}
-    names = []
+    names: list[str] = []
+    restrictive: list[str] = []
+    resolved = False
     for entity_id in ids:
         kind, name, namespace = found.get(entity_id, (None, None, None))
         if kind != "agent":
@@ -324,7 +338,14 @@ def _fetch_agent_names(
         agent = agents.identity(namespace, name)
         if agent not in names:
             names.append(agent)
-    return tuple(names)
+        stand_in = agent
+        if agent == agents.UNKNOWN_AGENT and entity_id == callee_entity_id and namespace is None:
+            by_host = agents.service_identity(name)
+            if by_host is not None:
+                stand_in, resolved = by_host, True
+        if stand_in not in restrictive:
+            restrictive.append(stand_in)
+    return tuple(names), (tuple(restrictive) if resolved else None)
 
 
 def gather_evidence(interaction_id: str) -> Evidence:
@@ -342,6 +363,7 @@ def gather_evidence(interaction_id: str) -> Evidence:
                 f"no interaction found for id {interaction_id!r}"
             )
         legs = _fetch_legs(tx, interaction_id)
+        agent_names, restrictive_names = _fetch_agent_names(tx, row[2], row[3])
         return Evidence(
             interaction_id=row[0],
             trace_id=row[1],
@@ -356,5 +378,6 @@ def gather_evidence(interaction_id: str) -> Evidence:
                 _fetch_inherited(tx, interaction_id, legs, mode, config.cross_conversation())
                 if mode != "off" else None
             ),
-            processing_agent_names=_fetch_agent_names(tx, row[2], row[3]),
+            processing_agent_names=agent_names,
+            restrictive_agent_names=restrictive_names,
         )

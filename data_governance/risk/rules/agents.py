@@ -21,8 +21,11 @@ from __future__ import annotations
 import re
 from typing import Any
 
-__all__ = ["UNKNOWN_AGENT", "AgentNameRefused", "identity", "stored", "presented", "stored_body",
-           "presented_body", "bare_names"]
+__all__ = ["SEPARATOR", "UNKNOWN_AGENT", "AgentNameRefused", "identity", "service_identity", "stored",
+           "presented", "stored_body", "presented_body", "bare_names"]
+
+#: Between the namespace and the name in a stored agent name. The one place the encoding is chosen.
+SEPARATOR = "."
 
 #: The processing agent a flow names for an agent with no verified identity. Not a name a write can give
 #: (:func:`stored` refuses it), so no policy names it.
@@ -39,8 +42,28 @@ class AgentNameRefused(ValueError):
 def identity(namespace: Any, name: Any) -> str:
     """The stored name of a pod with this verified identity, or :data:`UNKNOWN_AGENT`."""
     if isinstance(namespace, str) and _NAMESPACE.fullmatch(namespace) and isinstance(name, str) and _NAME.fullmatch(name):
-        return f"{namespace}.{name}"
+        return f"{namespace}{SEPARATOR}{name}"
     return UNKNOWN_AGENT
+
+
+# An in-cluster Service host: <service>.<namespace>.svc, or .svc.cluster.local, with an optional port.
+_SERVICE_HOST = re.compile(
+    r"(?P<service>[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)\.(?P<namespace>[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)"
+    r"\.svc(\.cluster\.local)?\.?(:[0-9]{1,5})?")
+
+
+def service_identity(host: Any) -> str | None:
+    """The agent an in-cluster destination host names, ``namespace.name`` (the Service's name
+    taken as its workload's), or ``None`` for any other host. It is the host the caller sent to,
+    not an identity the callee proved: the engine applies only that agent's restrictive rules
+    with it, never its exemptions (data_governance/risk/engine/evidence.py)."""
+    if not isinstance(host, str):
+        return None
+    found = _SERVICE_HOST.fullmatch(host.strip().lower())
+    if found is None:
+        return None
+    named = identity(found["namespace"], found["service"])
+    return None if named == UNKNOWN_AGENT else named
 
 
 def stored(agent: Any) -> str:
@@ -57,7 +80,7 @@ def stored(agent: Any) -> str:
 def presented(agent: str) -> str:
     """A stored name as the API presents it: ``namespace.name`` as ``namespace/name``. A bare name stored before
     #419 has no dot and is shown as it is."""
-    namespace, dot, name = agent.partition(".")
+    namespace, dot, name = agent.partition(SEPARATOR)
     return f"{namespace}/{name}" if dot and _NAMESPACE.fullmatch(namespace) else agent
 
 

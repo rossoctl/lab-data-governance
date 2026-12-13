@@ -126,8 +126,13 @@ Both parts are optional, and at least one is given. The rule applies to everyone
   any other form (422), and stores and matches `namespace.name` (a namespace has no dot, so this is unambiguous, and it
   is the form rule keys carry, `agent/team1.qa-bot/R1`). An agent with no verified identity (a callee named by its
   host because no echo of it was seen, or a pod whose producer reports no namespace) is an unknown agent: no
-  agent-scoped rule or exemption applies to it, so a call to one never meets an agent exemption, while a rule about
-  any agent still applies. A policy stored before #419 under a bare agent name (`qa-bot`) matches no agent until it
+  exemption applies to it, so a call to one never meets an agent exemption, while a rule about any agent still
+  applies. A call held at the gate to an in-cluster Service (`<service>.<namespace>.svc`, or
+  `.svc.cluster.local`) has no echo yet: dg takes the Service's name as its workload's, `namespace/service`, and
+  applies that agent's **restrictive** rules to the call ("the reviewer must never receive SSNs" blocks it), never
+  its exemptions or permissive outcomes, since the host is the caller's word, not an identity the callee proved: dg
+  decides the call as with the callee unknown and as with that agent, and keeps the stricter answer. A Service
+  named otherwise than its workload is not matched (the call is decided with the callee unknown). A policy stored before #419 under a bare agent name (`qa-bot`) matches no agent until it
   is written again as `namespace/name`; the API logs such names once at start. `processing_agents` is met when every processing agent the flow
   names is in the list. A call between two
   agents meets it only when both are listed. A flow that names no agent does not meet it.

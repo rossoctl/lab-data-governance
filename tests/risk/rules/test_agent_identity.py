@@ -151,3 +151,91 @@ def test_a_bare_agent_name_stored_before_is_logged_and_matches_nothing(configure
         assert written.log_bare_agent_policies() == ["qa-bot", "support-bot"]
     assert "match no agent" in caplog.text
     assert agents.identity("team1", "qa-bot") != "qa-bot"
+
+
+# --- a callee no echo identified, at the gate (#419's review, S2 follow-up) --------------------------
+
+_SSN = Verdict(sensitivity_level="RESTRICTED", regulatory_tags=["PII"], contains_identity_bundle=False,
+               is_personalized=True, primary_domain="person",
+               findings=[{"entity_type": "SSN", "start": 0, "end": 11, "text": "123-45-6789", "domain": "person",
+                          "category": "person.govID", "regulatory_tags": ["PII"], "data_type": "DATA",
+                          "classification_level": "RESTRICTED"}],
+               model_version=1)
+_REVIEWER_HOST = "reviewer.team1.svc.cluster.local:8080"
+_HELD = "ccccccccccccccc1"
+
+
+def _ssn_rule(text: str, **extra) -> dict:
+    return {"rule_id": "R1", "source_text": text, "data_items": [{"list_of_entities": ["SSN"]}],
+            "rule_decision": {"enforcement_type": "block", "explanation": text, "confidence": 1.0}, **extra}
+
+
+def _write(client, path: str, scope: dict, *rules: dict) -> None:
+    body = {"policy": {"name": "Security policy", "version": "v1"}, "scope": scope, "rules": list(rules),
+            "unclear": []}
+    response = client.put(path, json=body)
+    assert response.status_code == 200, response.text
+
+
+def _held_call(dsn: str, *, echo: bool) -> None:
+    """team1/qa-bot sends an SSN to reviewer over a2a, held at its gate: with no echo, dg knows the callee only by
+    the Service host it was sent to."""
+    call = _outbound(_HELD, GHOST, "qa-bot", _REVIEWER_HOST, protocol="a2a")
+    call[3].update(_pod("team1", "qa-bot"))
+    spans = [call]
+    if echo:
+        spans.append(("ccccccccccccccc2", _HELD, "SERVER", {
+            "lineage.role": "request", "lineage.direction": "inbound", "lineage.protocol": "a2a",
+            "lineage.exchange.id": "ccccccccccccccc2", **_pod("team1", "reviewer"), "a2a.method": "message/send",
+            "input.value": "123-45-6789"}))
+    _derive(dsn, spans)
+
+
+def _decide_held(opa_client):
+    evidence = dataclasses.replace(gather_evidence(_interaction_id(TRACE, _HELD)), classifications={"request": _SSN})
+    client = OpaClient(http_client=opa_client, decision_path=config.OPA_DECISION_PATH, max_retries=0)
+    catalogue = destinations.default_catalogue(["*.svc.cluster.local"])
+    import unittest.mock as mock
+
+    with mock.patch.object(destinations, "current", lambda: catalogue):
+        decision, _tier = compute._decide(interaction_id=_interaction_id(TRACE, _HELD), opa_client=client,
+                                          evidence=evidence)
+    return evidence, decision
+
+
+def test_an_unverified_callee_is_named_by_its_service_for_restrictive_rules_only(configured_db) -> None:
+    _held_call(configured_db, echo=False)
+    evidence = gather_evidence(_interaction_id(TRACE, _HELD))
+    assert evidence.processing_agent_names == ("team1.qa-bot", agents.UNKNOWN_AGENT)
+    assert evidence.restrictive_agent_names == ("team1.qa-bot", "team1.reviewer")
+
+
+def test_a_callee_s_block_rule_fires_on_a_held_call_no_echo_identified(client, opa_client, configured_db) -> None:
+    """"The reviewer must never receive SSNs": the call to reviewer's Service is blocked by reviewer's rule."""
+    _write(client, "/risk/rules/written/organisation", {"kind": "organisation"})
+    _write(client, "/risk/rules/written/agents/team1/reviewer", {"kind": "agent", "processing_agents": ["team1/reviewer"]},
+           _ssn_rule("The reviewer must never receive SSNs."))
+    _held_call(configured_db, echo=False)
+    _evidence, decision = _decide_held(opa_client)
+    assert decision.enforcement_type == "block"
+    assert decision.triggered_rules == ["agent/team1.reviewer/R1"]
+
+
+def test_a_callee_s_exemption_does_not_apply_to_a_callee_no_echo_identified(client, opa_client, configured_db) -> None:
+    _write(client, "/risk/rules/written/organisation", {"kind": "organisation"},
+           _ssn_rule("SSNs stay with the QA bot and the reviewer.",
+                     unless={"processing_agents": ["team1/qa-bot", "team1/reviewer"]}))
+    _held_call(configured_db, echo=False)
+    _evidence, decision = _decide_held(opa_client)
+    assert decision.enforcement_type == "block" and decision.triggered_rules == ["org/R1"]
+
+
+def test_with_its_echo_the_callee_is_verified_and_its_exemption_applies(client, opa_client, configured_db) -> None:
+    _write(client, "/risk/rules/written/organisation", {"kind": "organisation"},
+           _ssn_rule("SSNs stay with the QA bot and the reviewer.",
+                     unless={"processing_agents": ["team1/qa-bot", "team1/reviewer"]}))
+    _held_call(configured_db, echo=True)
+    evidence, decision = _decide_held(opa_client)
+    assert evidence.processing_agent_names == ("team1.qa-bot", "team1.reviewer")
+    assert evidence.restrictive_agent_names is None
+    assert decision.enforcement_type == "allow"

@@ -234,9 +234,11 @@ def _cached_decision(
     return stored.decision if stored.evidence_fingerprint == fingerprint else None
 
 
-def _opa_input(evidence, inherited: labels.Inherited | None, catalogue: destinations.Catalogue) -> dict:
+def _opa_input(evidence, inherited: labels.Inherited | None, catalogue: destinations.Catalogue,
+               agent_names: tuple[str, ...] | None = None) -> dict:
     """OPA's input for *evidence* at one tier (*inherited*), its destinations resolved
-    through *catalogue*: sentry's builder requires one, so every path passes it."""
+    through *catalogue*: sentry's builder requires one, so every path passes it. Its
+    processing agents are *agent_names*, else the evidence's."""
     return oi.build_opa_input(
         legs=evidence.legs,
         span_ids=evidence.span_ids,
@@ -246,8 +248,44 @@ def _opa_input(evidence, inherited: labels.Inherited | None, catalogue: destinat
         anchor=evidence.anchor,
         inherited=inherited,
         catalogue=catalogue,
-        processing_agent_names=evidence.processing_agent_names,
+        processing_agent_names=evidence.processing_agent_names if agent_names is None else agent_names,
     )
+
+
+# OPA's inputs for one tier: the flow as verified, and, when the callee is an agent no
+# echo identified but its in-cluster destination host names, the same flow with that
+# agent standing for the callee (or None).
+_Inputs = tuple[dict, "dict | None"]
+
+
+def _opa_inputs(evidence, inherited: labels.Inherited | None, catalogue: destinations.Catalogue) -> _Inputs:
+    verified = _opa_input(evidence, inherited, catalogue)
+    names = getattr(evidence, "restrictive_agent_names", None)
+    return verified, (None if names is None else _opa_input(evidence, inherited, catalogue, names))
+
+
+def _ask_inputs(opa_client: OpaClient, interaction_id: str, inputs: _Inputs) -> oi.PolicyDecision:
+    """The decision of one tier (#419's review, S2). With no unverified callee, OPA's answer
+    to the flow. With one, the stricter of the answers to the verified flow and to the flow
+    the callee's Service names: that agent's restrictive rules (its blocks) apply to the call,
+    and since an answer is only ever made stricter, never its exemptions or its permissive
+    outcomes, which the verified flow's answer (the callee unknown) bounds. On a tie the
+    verified flow's answer is kept."""
+    verified, by_host = inputs
+    decision = _ask(opa_client, interaction_id, verified)
+    if by_host is None:
+        return decision
+    return oi.strictest([_ask(opa_client, interaction_id, by_host), decision])[0]
+
+
+def _fingerprint_agents(evidence) -> tuple[str, ...] | None:
+    """The agents the decision cache keys on: the verified names, and the stand-ins after a
+    marker no agent name can be, so a resolved callee asks again."""
+    names = evidence.processing_agent_names
+    restrictive = getattr(evidence, "restrictive_agent_names", None)
+    if restrictive is None or names is None:
+        return names
+    return (*names, "|restrictive|", *restrictive)
 
 
 def _ask(opa_client: OpaClient, interaction_id: str, opa_input: dict) -> Decision:
@@ -288,7 +326,7 @@ def _decide(*, interaction_id: str, opa_client: OpaClient, evidence) -> tuple[oi
     top = _get_or_refresh_decision(
         interaction_id=interaction_id, opa_client=opa_client, evidence=evidence, catalogue=catalogue
     )
-    inputs = [_opa_input(evidence, view, catalogue) for view in views]
+    inputs = [_opa_inputs(evidence, view, catalogue) for view in views]
     decisions: list[oi.PolicyDecision] = []
     try:
         for k, opa_input in enumerate(inputs[:-1]):
@@ -297,7 +335,7 @@ def _decide(*, interaction_id: str, opa_client: OpaClient, evidence) -> tuple[oi
             elif k and opa_input == inputs[k - 1]:
                 decisions.append(decisions[k - 1])
             else:
-                decisions.append(_ask(opa_client, interaction_id, opa_input))
+                decisions.append(_ask_inputs(opa_client, interaction_id, opa_input))
     except OpaError:
         decision, tier = oi.strictest(decisions + [top])
         if decision.enforcement_type != "block":
@@ -341,7 +379,7 @@ def _get_or_refresh_decision(
         caller_entity_id=evidence.caller_entity_id,
         callee_entity_id=evidence.callee_entity_id,
         catalogue=catalogue,
-        processing_agent_names=evidence.processing_agent_names,
+        processing_agent_names=_fingerprint_agents(evidence),
     )
 
     with db.transaction() as tx:
@@ -349,7 +387,7 @@ def _get_or_refresh_decision(
     if cached is not None:
         return cached
 
-    decision = _ask(opa_client, interaction_id, _opa_input(evidence, evidence.inherited, catalogue))
+    decision = _ask_inputs(opa_client, interaction_id, _opa_inputs(evidence, evidence.inherited, catalogue))
     with db.transaction() as tx:
         tx.execute(_LOCK_SQL, (_lock_key(interaction_id),))
         cached = _cached_decision(tx, interaction_id, fingerprint)
@@ -560,7 +598,7 @@ def prepare_early_block(interaction_id: str, *, opa_client: OpaClient) -> Record
     write. The write returns whether it inserted. Raises what
     :func:`prepare_interaction_risk` raises."""
     evidence = gather_evidence(interaction_id)
-    decision = _ask(opa_client, interaction_id, _opa_input(evidence, None, destinations.current()))
+    decision = _ask_inputs(opa_client, interaction_id, _opa_inputs(evidence, None, destinations.current()))
     if decision.enforcement_type != "block":
         return None
     params, _ = _record_params(
