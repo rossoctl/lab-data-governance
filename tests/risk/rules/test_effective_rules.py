@@ -87,3 +87,19 @@ def test_with_the_switch_off_the_catalogue_is_served(written_policy: str, monkey
     monkeypatch.setattr(risk_config, "WRITTEN_POLICIES", False)
     assert catalog.get_rule("org/R1") is None
     assert catalog.get_rule("DG-001") is not None
+
+
+def test_the_composed_policy_is_filtered_and_sorted_as_the_catalogue_is(written_policy: str) -> None:
+    """sentry's own list_rules reads the composed envelope (s-and-p-team/sentry#23): its filters and orders apply."""
+    client = TestClient(build_app(publish_written_rules=False))
+    items = client.get("/risk/rules", params={"category": "pii_exposure"}).json()["items"]
+    assert [r["rule_id"] for r in items] == ["agent/qa-bot/R2"]
+    ordered = client.get("/risk/rules", params={"sort": "risk_level_desc"}).json()["items"]
+    assert [r["risk_level"] for r in ordered] == ["critical", "high"]
+    assert catalog.category_counts() == {"data_exfiltration": 1, "pii_exposure": 1}
+
+
+def test_dg_reads_the_served_rules_through_sentry_s_public_catalogue_only() -> None:
+    import inspect
+
+    assert "_catalog._" not in inspect.getsource(catalog)

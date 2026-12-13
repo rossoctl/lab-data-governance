@@ -88,20 +88,26 @@ def effective_rules_source() -> dict[str, Any]:
     return written.effective_policy()
 
 
-def _flattened(envelope: dict[str, Any]) -> list[dict[str, Any]]:
-    return [_catalog._flatten_rule(rule) for rule in envelope.get("rules") or []]
+def _served_source() -> _catalog.Source:
+    """What sentry's catalogue functions read for the rules served: the catalogue file (its
+    path, or ``None`` for the shipped one) with written policies off, else the composed
+    policy's envelope, in memory (sentry's ``Source`` takes either, s-and-p-team/sentry#23)."""
+    if not config.WRITTEN_POLICIES:
+        load_rules_source()  # the missing-file message names dg's setting
+        return rules_source()
+    return effective_rules_source()
 
 
 def bundle_version() -> str:
     """The ``version`` of the rules served (:func:`effective_rules_source`)."""
-    return effective_rules_source().get("version", "")
+    return _catalog.bundle_version(source=_served_source())
 
 
 def rules_by_id() -> dict[str, dict[str, Any]]:
     """Every rule served, flattened, by ``rule_id``: one read for a caller that looks
     many up (the metrics, the alerts)."""
     found: dict[str, dict[str, Any]] = {}
-    for rule in _flattened(effective_rules_source()):
+    for rule in _catalog.list_rules(source=_served_source()):
         found.setdefault(rule["rule_id"], rule)  # the first of an id, as sentry's get_rule
     return found
 
@@ -115,42 +121,18 @@ def list_rules(
     sort_by: str | None = None,
     descending: bool = False,
 ) -> list[dict[str, Any]]:
-    """:func:`sentry.data_rules.catalog.list_rules` over the rules served
-    (:func:`effective_rules_source`): the same flattening, filters and order."""
-    envelope = effective_rules_source()
-    if not config.WRITTEN_POLICIES:
-        return _catalog.list_rules(
-            source=rules_source(), risk_level=risk_level, enforcement=enforcement, category=category,
-            event_type=event_type, sort_by=sort_by, descending=descending,
-        )
-    if sort_by is not None and sort_by not in SORT_KEYS:
-        raise ValueError(f"sort_by must be one of {sorted(SORT_KEYS)}, got {sort_by!r}")
-    risk_level, enforcement = _catalog._criterion(risk_level), _catalog._criterion(enforcement)
-    category, event_type = _catalog._criterion(category), _catalog._criterion(event_type)
-    rules = [
-        rule
-        for rule in _flattened(envelope)
-        if _catalog._accepts(rule["risk_level"], risk_level)
-        and _catalog._accepts(rule["enforcement"], enforcement)
-        and _catalog._accepts(rule["event_type"], event_type)
-        and (category is None or any(_catalog._accepts(c, category) for c in rule["categories"]))
-    ]
-    if sort_by is not None:
-        key = _catalog._sort_key(sort_by)
-        present = sorted((rule for rule in rules if key(rule) is not None), key=key, reverse=descending)
-        rules = present + [rule for rule in rules if key(rule) is None]
-    return rules
+    """:func:`sentry.data_rules.catalog.list_rules` over the rules served."""
+    return _catalog.list_rules(
+        source=_served_source(), risk_level=risk_level, enforcement=enforcement, category=category,
+        event_type=event_type, sort_by=sort_by, descending=descending,
+    )
 
 
 def get_rule(rule_id: str) -> dict[str, Any] | None:
     """One flattened rule of the rules served, or ``None``."""
-    return rules_by_id().get(rule_id)
+    return _catalog.get_rule(rule_id, source=_served_source())
 
 
 def category_counts() -> dict[str, int]:
     """FR-DAS-061: rules per category in the rules served."""
-    counts: dict[str, int] = {}
-    for rule in list_rules():
-        for name in {c for c in rule["categories"] if _catalog._hashable(c)}:
-            counts[name] = counts.get(name, 0) + 1
-    return dict(sorted(counts.items()))
+    return _catalog.category_counts(source=_served_source())
