@@ -117,6 +117,12 @@ Both parts are optional, and at least one is given. The rule applies to everyone
   request only, so an outbound call (an agent sending to GitHub) takes the principal of the inbound request it was made
   under: in the same trace, recorded by the same pod's sidecar, part of its parent interaction. A principal an outbound
   span states itself is never read (scenario 38: a tester's request, then the agent's call to GitHub, is allowed).
+  **Residual risk.** The link from an outbound call to its inbound request is the trace's parent chain, which the
+  application sets: an app that controls the `traceparent` of its outbound requests can parent a call under an
+  earlier inbound request of its own pod (in the same trace) and so borrow that request's principal and roles. dg
+  also trusts a span as the sidecar's by its attributes (`lineage.role`, `lineage.direction`, its exchange id), not
+  by a signature. Until the sidecar stamps the validated principal on the outbound span itself, a role-based
+  exemption ("only testers may…") is as strong as the agent's honesty about which request a call serves.
   A flow names one person today (`accessing_user`); when it names several, each of them must hold one. A flow that
   names no person does not meet it.
 - **Agents.** A flow's processing agents are the agents among the call's caller and callee, each named by its pod's
