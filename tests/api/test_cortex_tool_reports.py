@@ -381,6 +381,82 @@ def test_new_tool_outputs_join_retained_native_variants_after_cleanup(api_server
         assert outputs(api.get(reference).json()["data"]) == {'"B"', '"shared"', "false", '{"C": null}'}
 
 
+def test_legacy_cleanup_keeps_nested_numeric_variants_with_their_reports(api_server, configured_db, monkeypatch):
+    import psycopg
+
+    from tests.api.test_cortex_retention import _drain_analysis, _operator
+
+    monkeypatch.setenv("DG_CAPTURE_RESPONSE_WINDOW_SECONDS", "0")
+    monkeypatch.setenv("RISK_INHERITED_LABELS", "on")
+    with (
+        httpx.Client(base_url=f"http://127.0.0.1:{api_server.port}") as api,
+        _processor(configured_db) as process,
+    ):
+        def outputs(interaction):
+            returned, = [leg for leg in interaction["legs"] if leg["leg_type"] == "response"]
+            content = api.get(f"/api/payloads/{returned['payload_hash']}").json()["content"]
+            return sorted(json.dumps(value, sort_keys=True) for value in content["outputs"])
+
+        _capture(api, process, "origin", [_call(item_id="one")], thread="owner", response=True)
+        origin, = _native_tools(api)
+        # JSONB expands exponent notation for native numbers. Nearby ignored
+        # items mean the reporting projection's item offsets can differ.
+        _capture(api, process, "old-first", [
+            {"type": "future_item"},
+            _output({"nested": [1e20, {"n": -2e22, "exact": 100000000000000000001}]}),
+            _output({"unrepresentable": "\x00"}),
+            _output([3e21, 4e22]),
+        ], thread="old-first")
+        _capture(api, process, "old-second", [_output([5e20, 6e21])], thread="old-second")
+        old, old_facts, _ = _source_tool(api, origin["id"])
+        archived = [
+            item for item in old_facts["evidence"]["items"] if item["evidence_kind"] == "reported"
+        ]
+        expected = [
+            {"nested": [10**20, {"n": -2 * 10**22, "exact": 10**20 + 1}]},
+            [3 * 10**21, 4 * 10**22],
+            [5 * 10**20, 6 * 10**21],
+        ]
+        assert outputs(old) == sorted(json.dumps(value, sort_keys=True) for value in expected)
+        _drain_analysis()
+        captures = _diagnostics(api)
+        for phase in ("old-first-request", "old-second-request"):
+            assert _operator(configured_db, "cleanup", "cortex", captures[phase]["id"])["captures"] == 1
+        # Older cleanup persisted this state after deleting the original
+        # bytes and parsed view through the same operator interface.
+        with psycopg.connect(configured_db) as fixture:
+            fixture.execute(
+                """UPDATE capture_tool_reports SET content = NULL
+                   WHERE evidence->>'raw_availability' = 'removed'"""
+            )
+        for item in archived:
+            assert api.get(item["links"]["value"]).status_code == 410
+            assert api.get(item["links"]["raw"]).status_code == 410
+
+        _capture(api, process, "new-output", [_output("B"), _output([5e20, 6e21])], thread="new")
+        current, facts, _ = _source_tool(api, origin["id"])
+        all_outputs = sorted(json.dumps(value, sort_keys=True) for value in [*expected, "B"])
+        assert outputs(current) == all_outputs
+        retained = [item for item in facts["evidence"]["items"] if item["raw_availability"] == "removed"]
+        assert {item["id"]: item["variant_hashes"] for item in retained} == {
+            item["id"]: item["variant_hashes"] for item in archived
+        }
+        assert all("raw" not in item["links"] and "value" not in item["links"] for item in retained)
+        reference = retained[0]["links"]["reference"]
+
+        _capture(api, process, "collision", [_call(item_id="two")], thread="collision", response=True)
+        ambiguous = api.get(reference).json()
+        assert ambiguous["source_facts"][ambiguous["data"]["id"]]["resolution"]["status"] == "ambiguous"
+        assert outputs(ambiguous["data"]) == all_outputs
+        _operator(configured_db, "retract", "cortex", captures["old-first-request"]["id"])
+        remaining = api.get(reference).json()["data"]
+        assert outputs(remaining) == sorted(json.dumps(value) for value in [expected[-1], "B"])
+        _capture(api, process, "after-withdrawal", [_output("C")], thread="new")
+        assert outputs(api.get(reference).json()["data"]) == sorted(
+            json.dumps(value) for value in [expected[-1], "B", "C"]
+        )
+
+
 def test_late_request_context_withdraws_instance_match_and_preserves_alias(api_server, configured_db):
     with (
         httpx.Client(base_url=f"http://127.0.0.1:{api_server.port}") as api,

@@ -189,16 +189,107 @@ def _replace_reports(tx: db.Transaction, prepared: Snapshot, projection: Project
     return {key for _, key, _ in old} | {report.lookup_key for report in reports}
 
 
+def _report_item_group(evidence: dict) -> tuple[str | None, str, str | None, str | None]:
+    source = evidence["source"]
+    pointer = source["json_pointer"]
+    kind = "tool_call" if evidence["native_leg"] == "request" else "tool_output"
+    if evidence["capture_phase"] == "request":
+        section = "items"
+    elif pointer.startswith(("/instructions/", "/response/instructions/")):
+        section = "context"
+    elif kind == "tool_output" and (
+        pointer == "/item" or pointer.startswith(("/output/", "/response/output/"))
+    ):
+        section = "items"
+    else:
+        section = None
+    return section, kind, evidence["call_id"], evidence["provider_item_id"]
+
+
+def _reporting_leg_values(tx: db.Transaction, owners: set[str], occurrences: set[str]) -> dict[str, dict]:
+    """Recover selected values only from a provable correspondence to the reporting leg."""
+    if not occurrences:
+        return {}
+    # Include every occurrence from a reporting phase. Projection strips
+    # item order and may omit unrepresentable items, but preserves relative
+    # order within a complete identity group.
+    reports = defaultdict(list)
+    uncertain = set()
+    for occurrence, owner, evidence in tx.fetch_all(
+        """
+        SELECT occurrence_id, owner_interaction_id, evidence FROM capture_tool_reports
+        WHERE active AND owner_interaction_id = ANY(%s)
+        """,
+        (sorted(owners),),
+    ):
+        if any(evidence.get(field) == "native_json_unrepresentable"
+               for field in ("value_availability", "error_availability")):
+            # The reporting projection necessarily omitted this entire item.
+            continue
+        group = _report_item_group(evidence)
+        source = evidence["source"]
+        phase = owner, source["capture_id"], source["input_revision"]
+        if group[0] is None:
+            uncertain.add((phase, group[1:]))
+        else:
+            reports[phase, group].append((occurrence, evidence))
+
+    recovered = {}
+    for owner, capture, revision, content in tx.fetch_all(
+        """
+        SELECT p.interaction_id, phase.facts->>'capture_id',
+               (phase.facts->>'input_revision')::bigint, payload.content::text
+        FROM capture_publications p
+        JOIN interaction_legs leg USING (interaction_id)
+        JOIN interaction_payloads payload ON payload.content_hash = leg.payload_hash
+        CROSS JOIN LATERAL jsonb_each(p.evidence->'phases') phase(name, facts)
+        WHERE p.interaction_id = ANY(%s) AND p.kind = 'llm' AND NOT (p.evidence ? 'retracted')
+          AND phase.name = leg.leg_type::text AND phase.facts->>'projection' = 'available'
+        """,
+        (sorted(owners),),
+    ):
+        groups = defaultdict(list)
+        for section, items in load_json(content).items():
+            if section not in {"items", "context"}:
+                continue
+            for item in items:
+                if item["kind"] in {"tool_call", "tool_output"}:
+                    group = section, item["kind"], item["call_id"], item["provider_item_id"]
+                    groups[group].append(item)
+        for group, items in groups.items():
+            phase = owner, capture, revision
+            if (phase, group[1:]) in uncertain:
+                continue
+            represented = reports.get((phase, group), [])
+            orders = {evidence["order"] for _, evidence in represented}
+            if len(represented) != len(items) or len(orders) != len(items):
+                continue
+            ordered = sorted(represented, key=lambda report: report[1]["order"])
+            for (occurrence, evidence), item in zip(ordered, items, strict=True):
+                if occurrence not in occurrences:
+                    continue
+                if item["kind"] == "tool_call":
+                    selected = {"input": item["input"]}
+                else:
+                    selected = {"output": item["output"]["literal"]}
+                    if "tool_error" in item:
+                        selected["error"] = item["tool_error"]
+                recovered[occurrence] = {
+                    field: selected[field] for field in evidence["variant_hashes"] if field in selected
+                }
+    return recovered
+
+
 def retain_published_variants(tx: db.Transaction, keys: set[str]) -> None:
     """Recover native values from the current legs for reports cleaned by older workers."""
     if not keys:
         return
     legacy = tx.fetch_all(
         """
-        SELECT occurrence_id, interaction_id, evidence -> 'variant_hashes'
+        SELECT occurrence_id, interaction_id, owner_interaction_id, evidence -> 'variant_hashes'
         FROM capture_tool_reports
-        WHERE lookup_key = ANY(%s) AND active AND content IS NULL AND interaction_id IS NOT NULL
-          AND evidence -> 'variant_hashes' <> '{}'::jsonb
+        WHERE lookup_key = ANY(%s) AND active AND content IS NULL
+          AND evidence->>'raw_availability' = 'removed' AND evidence -> 'variant_hashes' <> '{}'::jsonb
         """,
         (sorted(keys),),
     )
@@ -211,7 +302,7 @@ def retain_published_variants(tx: db.Transaction, keys: set[str]) -> None:
         FROM interaction_legs l JOIN interaction_payloads payload ON payload.content_hash = l.payload_hash
         WHERE l.interaction_id = ANY(%s)
         """,
-        (sorted({interaction for _, interaction, _ in legacy}),),
+        (sorted({interaction for _, interaction, _, _ in legacy if interaction is not None}),),
     ):
         payload = load_json(text)
         if leg == "request":
@@ -226,17 +317,21 @@ def retain_published_variants(tx: db.Transaction, keys: set[str]) -> None:
             for item in items:
                 variants[interaction][field, _hash_payload(_canonical_bytes(item))] = item
 
-    recovered = []
-    for occurrence, interaction, hashes in legacy:
+    recovered = {}
+    pending = {}
+    for occurrence, interaction, owner, hashes in legacy:
         known = variants[interaction]
         content = {field: known[field, hashed] for field, hashed in hashes.items() if (field, hashed) in known}
-        if content:
-            recovered.append((_canonical_bytes(content), occurrence))
-    if recovered:
-        tx.execute_many(
-            "UPDATE capture_tool_reports SET content = %s WHERE occurrence_id = %s",
-            recovered,
-        )
+        recovered[occurrence] = content
+        if content.keys() != hashes.keys():
+            pending[occurrence] = owner
+
+    # JSONB can change the spelling of numbers, making their wire hashes
+    # unverifiable. The reporting leg can independently identify the value.
+    for occurrence, values in _reporting_leg_values(tx, set(pending.values()), set(pending)).items():
+        recovered[occurrence] = values | recovered[occurrence]
+    if values := [(_canonical_bytes(content), occurrence) for occurrence, content in recovered.items() if content]:
+        tx.execute_many("UPDATE capture_tool_reports SET content = %s WHERE occurrence_id = %s", values)
 
 
 @dataclass(frozen=True)
@@ -317,12 +412,14 @@ def _resolution(
 
 def _variant_payload(reports: list[Occurrence], fields: dict[str, str]) -> tuple[str, bytes] | None:
     variants = {field: {} for field in fields}
+    hashes = {field: set() for field in fields}
     for report in reports:
         if not report.content:
             continue
         for field, value in load_json(report.content).items():
-            if field in variants:
+            if field in variants and (digest := report.evidence["variant_hashes"][field]) not in hashes[field]:
                 variants[field].setdefault(_canonical_bytes(value), value)
+                hashes[field].add(digest)
     value = {
         fields[field]: [values[key] for key in sorted(values)]
         for field, values in variants.items() if values
