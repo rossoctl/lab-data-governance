@@ -109,10 +109,10 @@ def _array_prefix(text, start):
 def _object_prefix(text):
     """Read closed members and closed array entries present in a JSON prefix."""
     start = _JSON_WHITESPACE.match(text).end()
-    payload = {}
+    members = []
     pointer = ""
     if text[start:start + 1] != "{":
-        return payload, pointer
+        return {}, pointer
     start += 1
     while start < len(text):
         start = _JSON_WHITESPACE.match(text, start).end()
@@ -132,15 +132,15 @@ def _object_prefix(text):
         except (ValueError, RecursionError):
             if key in {"output", "instructions", "tools"} and text[start:start + 1] == "[":
                 values = _array_prefix(text, start + 1)
-                payload[key] = values
+                members.append((key, values))
                 pointer += "/" + str(len(values))
             break
-        payload[key] = value
+        members.append((key, value))
         if text[end:end + 1] != ",":
             break
         pointer = ""
         start = end + 1
-    return payload, pointer
+    return _wire_object(members), pointer
 
 
 def empty_view(phase, status_code=0):
@@ -173,8 +173,7 @@ class ReviewParser:
         self.phase = phase
         self.content_type = content_type
         self.status_code = status_code
-        self.client_metadata = {}
-        self._stream_metadata_claims = []
+        self._metadata_claims = []
         self._buffer = bytearray()
         self._finished = False
         self._content_parts = 0
@@ -263,9 +262,9 @@ class ReviewParser:
             bool(request_keys & payload.keys()) if self.phase == "request"
             else "output" in payload or payload.get("object") == "response" or payload.get("error") is not None
         )
+        if isinstance(payload, dict):
+            self._capture_metadata(payload, "")
         if not responses_shape:
-            if isinstance(payload, dict):
-                self.client_metadata = payload.get("client_metadata")
             if limit or (not transport_ended and self._inventory_unknown):
                 return
             self._view["status"] = "unsupported"
@@ -277,8 +276,25 @@ class ReviewParser:
             self._view["status"] = "complete"
         self._interpret_payload(payload, transport_ended=transport_ended)
 
+    def _capture_metadata(self, payload, pointer):
+        metadata_pointer = pointer + "/client_metadata"
+        for key, metadata, container_occurrence in _reported_members(payload):
+            if key != "client_metadata" or metadata is None:
+                continue
+            if not isinstance(metadata, dict):
+                self._diagnostic(
+                    "invalid_client_metadata", "Client metadata must be an object.", metadata_pointer, partial=False,
+                )
+                continue
+            for member, literal, occurrence in _reported_members(metadata):
+                source = self._source(metadata_pointer + "/" + member.replace("~", "~0").replace("/", "~1"))
+                if container_occurrence is not None:
+                    source["container_occurrence"] = container_occurrence
+                if occurrence is not None:
+                    source["member_occurrence"] = occurrence
+                self._metadata_claims.append((member, literal, source))
+
     def _interpret_payload(self, payload, *, transport_ended, stream=False):
-        self.client_metadata = payload.get("client_metadata")
         self._view["model"] = self._label(payload.get("model"), "/model") or ""
         has_error = self.phase == "response" and payload.get("error") is not None
         if has_error and not stream and "output" not in payload and payload.get("object") != "response":

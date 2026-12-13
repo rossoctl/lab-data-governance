@@ -10,12 +10,12 @@ from dataclasses import dataclass
 from data_governance.json_numbers import decimal_number
 
 from .location import Location, location_for
-from .review_parser import DEFAULT_LIMITS, ReviewParser, _reject_constant, _reported_members
+from .review_parser import DEFAULT_LIMITS, ReviewParser, _reject_constant
 from .store import CaptureInput
 
 MAX_BODY_BYTES = 262_144
 SCHEMA_VERSION = 1
-PARSER_VERSION = "responses-10"
+PARSER_VERSION = "responses-11"
 MAPPING_VERSION = "content-1"
 _METADATA_FIELDS = {
     "session_id", "thread_id", "parent_thread_id", "agent_name", "turn_id",
@@ -132,19 +132,7 @@ def _claims(headers: dict, parser: ReviewParser) -> tuple[list[dict], dict, dict
                 partial=False, source=source,
             )
 
-    client_metadata = parser.client_metadata
-    metadata_claims = parser._stream_metadata_claims
-    if isinstance(client_metadata, dict) and not metadata_claims:
-        for key, value, occurrence in _reported_members(client_metadata):
-            source = parser._source(f"/client_metadata/{_pointer_key(key)}")
-            if occurrence is not None:
-                source["member_occurrence"] = occurrence
-            metadata_claims.append((key, value, source))
-    elif client_metadata is not None and not isinstance(client_metadata, dict):
-        parser._diagnostic(
-            "invalid_client_metadata", "Client metadata must be an object.", "/client_metadata", partial=False,
-        )
-    for key, value, source in metadata_claims:
+    for key, value, source in parser._metadata_claims:
         pointer = source["json_pointer"]
         if key == _TURN_KEY:
             add(key, value, pointer, 0, claim_source=source)

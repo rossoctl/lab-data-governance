@@ -113,7 +113,7 @@ class JsonRecovery:
         return values, None
 
     def _object(self, start, depth, pointer):
-        payload = {}
+        members = []
         while (key_token := self._token(start)) is not None and self.text[key_token.start()] == '"':
             try:
                 key = self.decoder.decode(key_token.group())
@@ -126,17 +126,15 @@ class JsonRecovery:
             field = pointer + "/" + key.replace("~", "~0").replace("/", "~1")
             if key in _SELECTED_ARRAYS and self.text[start:start + 1] == "[" and self._can_split(depth):
                 value, end = self._array(start + 1, depth + 1, field)
-                payload[key] = value
+                members.append((key, value))
             else:
                 value, end = self._value(start, depth, field, ",}")
                 if end is not None and value is not OMITTED:
-                    payload[key] = value
-                elif value is OMITTED:
-                    payload.pop(key, None)
+                    members.append((key, value))
             if end is None or self.text[end:end + 1] != ",":
                 break
             start = end + 1
-        return payload
+        return self.decoder.object_pairs_hook(members)
 
     def _can_split(self, depth):
         if depth < self.limits["max_depth"] and self.nodes < self.limits["max_json_nodes"]:

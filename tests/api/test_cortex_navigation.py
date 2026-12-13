@@ -379,3 +379,36 @@ def test_duplicate_flat_identity_claims_remain_ambiguous_in_json_and_sse(api_ser
         ]
         assert [claim["source"]["member_occurrence"] for claim in claims[:2]] == [1, 2]
         assert all(claim["source"]["json_pointer"] == "/response/client_metadata/thread_id" for claim in claims)
+
+
+def test_repeated_metadata_objects_preserve_identity_claims_across_capture_formats(api_server, configured_db):
+    metadata = (
+        b'"client_metadata":{"session_id":"captured","thread_id":"first"},'
+        b'"client_metadata":{"session_id":"captured","thread_id":"second"}'
+    )
+    prefix = b'{"object":"response","output":[{"type":"message","content":"reply"}],' + metadata
+    endings = [
+        ("json", "application/json", prefix + b'}', "ready"),
+        ("limited", "application/json", prefix + b',"other":' + b'[' * 65 + b'0' + b']' * 65 + b'}', "ready"),
+        ("cancelled", "application/json", prefix + b',"other":{', "cancel"),
+        ("stream", "text/event-stream", b'data: {"type":"response.completed","response":' + prefix + b'}}\n\n', "ready"),
+    ]
+    with (
+        httpx.Client(base_url=f"http://127.0.0.1:{api_server.port}") as api,
+        _processor(configured_db) as process,
+    ):
+        for phase, media_type, body, ending in endings:
+            request = _request(b'{"input":"paired","client_metadata":{"session_id":"known","thread_id":"thread"}}')
+            assert api.post(_COLLECTION, json=request | {"id": f"pair-{phase}", "exchange_id": phase}).status_code == 201
+            response = _response(body, content_type=media_type, id=phase, exchange_id=phase)
+            assert api.post(_COLLECTION, json=response).status_code == 201
+            control = {"reason": "downstream disconnected"} if ending == "cancel" else {}
+            assert api.post(f"{_COLLECTION}/{phase}/{ending}", json=control).status_code == 200
+            view = api.get(_content_link(api, process, phase)).json()["data"]
+            assert view["reported_identity_state"] == {"state": "ambiguous", "ambiguous_fields": ["thread_id"]}
+            assert view["reported_identity"] == {"session_id": "captured"}
+            claims = view["reported_identity_conflicts"]["thread_id"]
+            assert [claim["literal"] for claim in claims] == ["first", "second"]
+            assert [claim["source"]["container_occurrence"] for claim in claims] == [2, 3]
+            path = "/response/client_metadata/thread_id" if phase == "stream" else "/client_metadata/thread_id"
+            assert [claim["source"]["json_pointer"] for claim in claims] == [path, path]
