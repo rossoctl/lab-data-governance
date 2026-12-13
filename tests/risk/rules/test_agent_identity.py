@@ -299,3 +299,29 @@ def test_on_a_tie_the_callee_s_higher_risk_is_recorded(client, opa_client, confi
     _evidence, decision = _decide_held(opa_client)
     assert (decision.enforcement_type, decision.risk_level) == ("mask", "critical")
     assert sorted(decision.triggered_rules) == ["agent/team1:reviewer/R1", "org/R1"]
+
+
+class _Counting:
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def evaluate(self, *, interaction_id: str, opa_input: dict):
+        from sentry.data_rules.opa import OpaDecision
+
+        self.calls += 1
+        return OpaDecision(risk_level="low", enforcement_type="allow", allowed_actions=[], explanation=None,
+                           triggered_rules=["0000"], confidence=1.0, policy_version="1")
+
+
+def test_two_calls_differing_only_in_the_callee_s_stand_in_never_share_a_cached_decision(configured_db) -> None:
+    _held_call(configured_db, echo=False)
+    first = dataclasses.replace(gather_evidence(_interaction_id(TRACE, _HELD)), classifications={"request": _SSN})
+    other = dataclasses.replace(first, restrictive_agent_names=("team1:qa-bot", "team1:auditor"))
+    assert first.processing_agent_names == other.processing_agent_names
+    assert compute._fingerprint_agents(first) != compute._fingerprint_agents(other)
+    opa = _Counting()
+    catalogue = destinations.default_catalogue(["*.svc.cluster.local"])
+    for evidence in (first, first, other):
+        compute._get_or_refresh_decision(interaction_id=_interaction_id(TRACE, _HELD), opa_client=opa,
+                                         evidence=evidence, catalogue=catalogue)
+    assert opa.calls == 4          # two answers for the first stand-in, cached once, two for the other
