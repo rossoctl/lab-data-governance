@@ -367,3 +367,43 @@ def test_terminal_frame_keeps_output_and_provenance_at_nested_guard(api_server, 
             (0, "/response/output/0/content/0"), (2, "/response/output/0/content/2"),
         ]
         assert stream["coverage"]["counts"] == views["json"]["coverage"]["counts"]
+
+
+def test_structural_guards_recover_item_part_delta_and_error_events(api_server, configured_db):
+    nested = b"[" * 65 + b"0" + b"]" * 65
+    body = b"".join([
+        b'data: {"type":"response.output_item.done","output_index":0,"item":'
+        b'{"type":"message","id":"message","content":"hello","extra":' + nested + b'}}\n\n',
+        _event("response.output_item.added", output_index=1, item={"type": "message", "id": "parts"}),
+        b'data: {"type":"response.content_part.done","item_id":"parts","content_index":2,'
+        b'"part":{"type":"output_text","text":"part","extra":' + nested + b'}}\n\n',
+        b'data: {"type":"response.output_text.delta","item_id":"parts","content_index":3,'
+        b'"delta":"delta","extra":' + nested + b'}\n\n',
+        b'data: {"type":"response.output_text.done","item_id":"parts","content_index":'
+        + b'1' * 257 + b',"text":"invalid index cannot overwrite other parts"}\n\n',
+        _event("response.output_item.added", output_index=2,
+               item={"type": "function_call", "id": "call", "call_id": "call", "name": "lookup"}),
+        b'data: {"type":"response.function_call_arguments.done","item_id":"call","arguments":' + nested + b'}\n\n',
+        b'data: {"type":"error","error":{"code":429,"message":"rate limited"},"extra":' + nested + b'}\n\n',
+    ])
+    phase = "guarded-events"
+    with (
+        httpx.Client(base_url=f"http://127.0.0.1:{api_server.port}") as api,
+        _processor(configured_db) as process,
+    ):
+        assert api.post(_COLLECTION, json=_sse(body, phase)).status_code == 201
+        assert api.post(f"{_COLLECTION}/{phase}/ready", json={}).status_code == 200
+        view = api.get(_content_link(api, process, phase)).json()["data"]
+        assert view["status"] == "limited"
+        assert view["coverage"]["inventory"] == "unknown"
+        assert view["coverage"]["events_omitted"] == 2
+        snapshot, selected, call, error = view["items"]
+        assert snapshot["status"] == "complete"
+        assert snapshot["content"][0]["text"] == "hello"
+        assert snapshot["source"]["event_index"] == 0
+        assert [(part["text"], part["source"]["content_index"], part["source"]["event_index"])
+                for part in selected["content"]] == [("part", 2, 2), ("delta", 3, 3)]
+        assert call["input"]["availability"] == "unavailable"
+        assert call["input"]["status"] != "complete"
+        assert error["error"]["code"] == view["provider"]["error"]["code"] == 429
+        assert view["provider"]["status"] == "failed"

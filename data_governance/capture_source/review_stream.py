@@ -170,8 +170,7 @@ class ResponsesStream:
         limit = parser._scan_limits(text)
         if limit:
             payload = parser._recover_limited_json(text, limit, stream=True)
-            kind = payload.get("type", name)
-            if not isinstance(kind, str) or kind not in _LIFECYCLE or not isinstance(payload.get("response"), dict):
+            if not payload:
                 parser._omit("events", limit, "SSE event JSON reached a structural resource limit.", "")
                 return
         else:

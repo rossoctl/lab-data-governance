@@ -8,13 +8,18 @@ _WHITESPACE = re.compile(r"[ \t\r\n]*")
 _TOKEN = re.compile(r'"(?:[^"\\]++|\\[\s\S])*+"|[^ \t\r\n"{}\[\],:]+|[{}\[\],:]')
 _CLOSERS = {"[": "]", "{": "}"}
 _SELECTED_ARRAYS = {"input": "item", "output": "item", "instructions": "item", "tools": None}
-_MESSAGE_FIELDS = {"type", "id", "status", "role", "name", "speaker_id", "channel", "phase", "content"}
+_MESSAGE_FIELDS = {"type", "id", "status", "role", "name", "speaker_id", "channel", "phase", "content", "call_id"}
 _RESPONSE_FIELDS = _SELECTED_ARRAYS.keys() | {
     "object", "id", "model", "status", "error", "incomplete_details", "client_metadata",
     "created_at", "completed_at", "previous_response_id", "conversation",
 }
+_EVENT_OBJECTS = {"response": "response", "item": "item", "part": "part"}
+_EVENT_FIELDS = _EVENT_OBJECTS.keys() | {
+    "type", "output_index", "item_id", "call_id", "content_index", "summary_index",
+    "delta", "text", "refusal", "arguments", "input", "error", "code", "message", "param",
+}
 _SCOPE_FIELDS = {
-    "root": _RESPONSE_FIELDS, "response": _RESPONSE_FIELDS, "event": {"type", "response"},
+    "root": _RESPONSE_FIELDS, "response": _RESPONSE_FIELDS, "event": _EVENT_FIELDS,
     "item": _MESSAGE_FIELDS, "part": {"type", "text", "refusal"},
 }
 # A relevant member name may be written entirely as Unicode escapes.
@@ -170,10 +175,13 @@ class JsonRecovery:
             start = _WHITESPACE.match(self.text, colon.end()).end()
             field = pointer if key is None else pointer + "/" + key.replace("~", "~0").replace("/", "~1")
             opener = self.text[start:start + 1]
-            if scope == "event" and key == "response" and opener == "{" and self._can_split(depth):
-                value, end, fragment_limited = self._object(start + 1, depth + 1, field, "response")
+            if scope == "event" and key in _EVENT_OBJECTS and opener == "{" and self._can_split(depth):
+                value, end, fragment_limited = self._object(start + 1, depth + 1, field, _EVENT_OBJECTS[key])
                 limited |= fragment_limited
-                if end is not None:
+                if value is OMITTED:
+                    omitted_fields.add(key)
+                elif end is not None:
+                    omitted_fields.discard(key)
                     members.append((key, value))
             elif key in arrays and opener == "[" and self._can_split(depth):
                 value, end, fragment_limited = self._array(start + 1, depth + 1, field, arrays[key])
@@ -201,6 +209,10 @@ class JsonRecovery:
         value = self.decoder.object_pairs_hook(
             [(key, member) for key, member in members if key not in omitted_fields or key == "client_metadata"]
         )
+        if scope == "event" and omitted_fields:
+            # Losing a supplied selector, value, or control field is different
+            # from a sender omitting it. Do not dispatch that event.
+            return OMITTED, end, limited
         if scope in {"item", "part"} and limited and (end is None or not self._can_keep(scope, value, omitted_fields)):
             return OMITTED, end, limited
         return value, end, limited
@@ -228,4 +240,4 @@ class JsonRecovery:
             return {}
         self._node()
         value, end, _ = self._object(start + 1, 1, "", "event" if stream else "root")
-        return {} if stream and end != len(self.text) else value
+        return {} if stream and (end != len(self.text) or value is OMITTED) else value
