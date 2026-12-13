@@ -47,6 +47,11 @@ def test_raw_ranges_stay_with_the_selected_prefix_while_capture_grows(api_server
         beyond = api.get(nested, headers={"Range": "bytes=5-"})
         assert beyond.status_code == 416
         assert beyond.headers["Content-Range"] == "bytes */5"
+        error = beyond.json()
+        assert error["error"] == {"code": "range_not_satisfiable", "message": "The byte range is outside the selected Raw prefix."}
+        assert error["scope"]["exchange_id"] and error["scope"]["phase"] == "response"
+        assert error["change_token"] == snapshot.headers["X-Raw-Prefix-Token"]
+        assert api.get(error["links"]["current"]).content == snapshot.content
         current = api.get(raw, headers={"Range": "bytes=5-"})
         assert current.status_code == 206
         assert current.content == b"later"
@@ -61,6 +66,8 @@ def test_raw_rejects_a_prefix_from_another_capture_incarnation(api_server):
         empty = api.get(first["links"]["raw"], headers={"Range": "bytes=0-0"})
         assert empty.status_code == 416
         assert empty.headers["Content-Range"] == "bytes */0"
+        assert empty.json()["scope"]["diagnostic_id"] == first["id"]
+        assert empty.json()["change_token"] == empty.headers["X-Raw-Prefix-Token"]
 
         assert api.post(_COLLECTION, json=_response(b"", id="response-2", exchange_id="exchange-2")).status_code == 201
         second = _diagnostics(api)["response-2"]

@@ -210,6 +210,7 @@ def _metadata_error(scope: dict, links: dict, code: str, status: int, *, token=N
         "read_changed": "The scoped read has changed.",
         "invalid_page": "The requested page parameters are invalid.",
         "view_too_large": "The view exceeds the reply limit.",
+        "range_not_satisfiable": "The byte range is outside the selected Raw prefix.",
         "content_removed": "The selected capture content was removed.",
         "invalid_analysis_scope": "The requested analysis scope is invalid.",
     }
@@ -581,7 +582,11 @@ def _raw_reply(
     if requested_range is not None:
         selected_range = _byte_range(requested_range, size)
         if selected_range is None:
-            return Response(status_code=416, headers=headers | {"Content-Range": f"bytes */{size}"})
+            prefix = headers["X-Raw-Prefix-Token"]
+            pinned = request.url.path + "?" + urlencode({"prefix_token": prefix})
+            error = _metadata_error(scope, links | {"current": pinned}, "range_not_satisfiable", 416, token=prefix)
+            error.headers.update(headers | {"Content-Range": f"bytes */{size}"})
+            return error
         start, stop = selected_range
         headers["Content-Range"] = f"bytes {start}-{stop - 1}/{size}"
         status = 206
