@@ -356,6 +356,19 @@ Where it is tested:
   re-run keeps it, and without it the gate keeps its `[block]` (which refuses written rules' outcomes, above).
 - The gate's own wording of the refusal is tested where the gate is built.
 
+## Upgrading to the written-policy settings (#419)
+
+- `RISK_WRITTEN_POLICIES` is read from ConfigMap `dg-risk-settings` (`deploy/k8s/38-risk-settings.yaml`) by the API,
+  the engine and the alerts. If it was set on the API with `kubectl set env`, remove it before applying
+  (`kubectl -n data-governance set env deploy/data-governance-ui RISK_WRITTEN_POLICIES-`), then set it in the
+  ConfigMap.
+- `dg.sh component install` (a reinstall too) applies the shipped `dg-risk-settings`, written policies off: set the
+  switch, and any whitelist change, again after it.
+- A destination source is its writer's own name: entries stored under another source name are changed or removed
+  only by a writer whose key in `dg-writer-tokens` has that name.
+- Agent policies stored before name agents without a `:` and match no agent until written again (section 1,
+  "Agents").
+
 ## 5. The scenario fixtures
 
 `tests/risk/rules/fixtures/policy_text/scenarios.json` holds the 46 reviewed scenarios. Its `environment` holds the

@@ -73,6 +73,12 @@ policies it wrote and only its own destination source (`/risk/destinations/<writ
 without a valid token is refused (401). With no token in the Secret, or no Secret, every write is
 refused (403) and the API logs why; reads need no token.
 
+Upgrading: `RISK_WRITTEN_POLICIES` now lives in ConfigMap `dg-risk-settings`. If it was set with
+`kubectl set env`, remove it first (`kubectl -n data-governance set env deploy/data-governance-ui
+RISK_WRITTEN_POLICIES-`). A reinstall resets `dg-risk-settings` to its shipped values (written policies
+off), and destination entries stored under a source name need a writer key of that name in
+`dg-writer-tokens` to be changed ([policy-text-rules.md](policy-text-rules.md)).
+
 To change a recorded shared collector or Gateway target, first uninstall with
 `--for-rossoctl --keep-data` using the original targets. Then reinstall with the
 new target options. This removes the old tee and route before replacing their
