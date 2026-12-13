@@ -11,7 +11,7 @@ import httpx
 
 from data_governance.processors.classification import driver as classification
 from data_governance.processors.classification.detector import NullDetector
-from tests.api.test_cortex_capture import _COLLECTION, _SOURCE, _request
+from tests.api.test_cortex_capture import _COLLECTION, _SOURCE, _request, _response
 from tests.api.test_cortex_content import _content_link, _processor
 from tests.api.test_cortex_native_publication import _native
 
@@ -133,6 +133,48 @@ def test_failed_classification_is_durable_and_later_payloads_progress(api_server
         recovered = api.get(first["classification"]).json()["data"]["legs"]["request"]
         assert recovered["status"] == "current"
         assert recovered["last_failure"] == failed["failure"]
+
+
+def test_labels_remain_available_when_classification_fails_on_the_other_leg(api_server, configured_db):
+    from data_governance.processors.label_lineage import driver as label_lineage
+
+    value = "123-45-6789"
+
+    class SelectiveDetector:
+        def detect(self, text):
+            if "failed response" in text:
+                raise RuntimeError("synthetic inference error")
+            start = text.index(value)
+            return [(start, start + len(value), "SSN")]
+
+    with (
+        httpx.Client(base_url=f"http://127.0.0.1:{api_server.port}") as api,
+        _processor(configured_db) as process,
+    ):
+        links = _publish(api, process, "request-1", b'{"model":"fixture","input":"Account 123-45-6789"}')
+        response = _response(
+            b'{"object":"response","model":"fixture","output":[{"type":"message","content":"failed response"}]}',
+            exchange_id="exchange-1",
+        )
+        assert api.post(_COLLECTION, json=response).status_code == 201
+        assert api.post(f"{_COLLECTION}/response-1/ready", json={}).status_code == 200
+        _content_link(api, process, "response-1")
+
+        classification.drain(0, detector=SelectiveDetector())
+        label_lineage.drain(0)
+
+        read = _classification_read(api, links)
+        assert read["legs"]["request"]["status"] == "current"
+        failed = read["legs"]["response"]
+        assert failed["status"] == "failed"
+        labels = api.get(links["labels"]).json()["data"]
+        assert labels["status"] == "current"
+        legs = {leg["leg_type"]: leg for leg in labels["result"]["legs"]}
+        assert [(label["entity_type"], label["text"]) for label in legs["request"]["labels"]] == [("SSN", value)]
+        assert legs["response"]["found"] is None
+
+        assert api.post(failed["links"]["reprocess"], json=_retry_input(read, failed)).status_code == 202
+        assert api.get(links["labels"]).json()["data"]["status"] == "superseded"
 
 
 def test_capture_worker_loss_keeps_queued_work_and_requires_explicit_reprocess(api_server, configured_db):

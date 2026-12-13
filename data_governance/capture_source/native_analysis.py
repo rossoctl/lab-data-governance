@@ -114,13 +114,16 @@ def _lineage(tx: db.Transaction, trace_id: str, interaction_id: str, kind: str) 
             "SELECT 1 FROM leg_inherited_labels WHERE interaction_id = %s LIMIT 1",
             (interaction_id,),
         ) is not None
-        ready = all(leg.found is not None for leg in result.legs) and tx.fetch_one(
+        ready = tx.fetch_one(
             """
             SELECT NOT EXISTS (
                 SELECT 1 FROM interaction_legs l
                 LEFT JOIN leg_inherited_labels m USING (interaction_id, leg_type)
+                LEFT JOIN payload_classifications c ON c.content_hash = l.payload_hash
+                LEFT JOIN payload_classification_failures f ON f.content_hash = l.payload_hash
                 WHERE l.interaction_id = %s AND l.payload_hash IS NOT NULL
-                  AND (m.payload_hash IS DISTINCT FROM l.payload_hash OR m.trace_id IS DISTINCT FROM %s)
+                  AND (m.payload_hash IS DISTINCT FROM l.payload_hash OR m.trace_id IS DISTINCT FROM %s
+                       OR (c.content_hash IS NULL AND f.content_hash IS NULL))
             )
             """,
             (interaction_id, trace_id),
