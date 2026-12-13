@@ -394,10 +394,11 @@ def get_summary(
             workflows_row = (0, 0)
 
     rule_ids = [row[0] for row in rule_id_rows]
+    served = catalog.rules_by_id()
     critical_rule_count = sum(
         1
         for rule_id in set(rule_ids)
-        if (rule := catalog.get_rule(rule_id)) is not None
+        if (rule := served.get(rule_id)) is not None
         and rule.get("risk_level") == "critical"
     )
 
@@ -484,8 +485,9 @@ def get_top_rules(
         )
 
     items = []
+    served = catalog.rules_by_id()
     for rule_id, entry in per_rule.items():
-        rule = catalog.get_rule(rule_id)
+        rule = served.get(rule_id)
         items.append(
             TopRuleView(
                 rule_id=rule_id,
@@ -585,11 +587,8 @@ def get_risk_by_category(
         rows = tx.fetch_all(sql, params)
 
     rule_ids = {rule_id for _interaction_id, rule_id in rows}
-    rules_by_id = {
-        rule_id: rule
-        for rule_id in rule_ids
-        if (rule := catalog.get_rule(rule_id)) is not None
-    }
+    served = catalog.rules_by_id()
+    rules_by_id = {rule_id: served[rule_id] for rule_id in rule_ids if rule_id in served}
 
     categories_by_interaction: dict[str, set[str]] = {}
     for interaction_id, rule_id in rows:

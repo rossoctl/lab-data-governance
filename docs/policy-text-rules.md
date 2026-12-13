@@ -178,6 +178,10 @@ An agent's policy has `"scope": {"kind": "agent", "processing_agents": ["qa-sign
   fires, the fallback (`unknown_behavior_enforcement_type`, `allow`) applies. While no organisation write exists, dg
   enforces the shipped catalogue as today; once one exists, the organisation's rules replace it. A sentence that means
   a catalogue rule writes that rule's fields, as in scenarios 1 to 4.
+- **What is served is what is enforced.** With written policies on, `GET /risk/rules` (and `/risk/rules/categories`,
+  `/risk/rules/{rule_id}`), the risk metrics and the alerts read the composed policy, the same one OPA decides with:
+  the organisation's written rules in place of the shipped catalogue once one is written, and every agent's, keyed
+  `org/<rule_id>` and `agent/<agent_name>/<rule_id>`; `catalog_version` is the composed version the decisions carry.
 - **Unclear sentences** are stored with the version and returned by the write and by a `GET` of the scope, for the
   operator to read. They enforce nothing.
 

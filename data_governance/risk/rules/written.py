@@ -75,6 +75,7 @@ __all__ = [
     "store",
     "write",
     "stored",
+    "effective_policy",
     "quoted",
     "is_written",
     "publish_stored",
@@ -130,6 +131,13 @@ def write(body: Any, *, scope_kind: str, agent_name: str = "", base_url: str | N
     new = composed.stored(scope_kind, agent_name)
     assert new is not None
     return new
+
+
+def effective_policy() -> dict[str, Any]:
+    """The policy OPA decides with, composed from what is stored (sentry's
+    ``composed()``): the organisation's rules (the catalogue's until one is written) and
+    every agent's, each keyed by its scope. A copy the caller may keep."""
+    return store().composed().policy
 
 
 def stored(scope_kind: str, agent_name: str = "") -> Write | None:

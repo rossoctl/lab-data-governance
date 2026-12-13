@@ -230,7 +230,8 @@ def _involved_entities(tx: db.Transaction, trace_id: str) -> list[dict[str, str]
 def _ranked_rules(rule_ids: list[str]) -> list[dict]:
     """Catalog entries for *rule_ids* (an id-only stub for unknown ids),
     most severe catalog risk level first, ties by rule id."""
-    rules = [catalog.get_rule(rule_id) or {"rule_id": rule_id} for rule_id in rule_ids]
+    served = catalog.rules_by_id()  # the rules enforced: the composed policy with written policies on
+    rules = [served.get(rule_id) or {"rule_id": rule_id} for rule_id in rule_ids]
     return sorted(rules, key=lambda r: (_severity_rank(r.get("risk_level")), r["rule_id"]))
 
 

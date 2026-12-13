@@ -1,0 +1,89 @@
+"""The rules served are the rules enforced (#419's review, S6).
+
+With written policies on, OPA decides with the composed policy: once an organisation policy is written its rules
+replace the shipped catalogue's, and every agent's rules are added. ``GET /risk/rules``, the risk metrics and the
+alerts read that policy, not ``RISK_RULES_SOURCE`` alone; with the switch off they read the catalogue as before.
+"""
+
+from __future__ import annotations
+
+import json
+
+import psycopg
+import pytest
+from starlette.testclient import TestClient
+
+from data_governance.api import build_app
+from data_governance.risk import config as risk_config
+from data_governance.risk.alerts import generate
+from data_governance.risk.metrics import aggregate
+from data_governance.risk.rules import catalog
+
+
+def _rule(rule_id: str, text: str, *, level: str = "critical", category: str = "data_exfiltration",
+          agent: str | None = None) -> dict:
+    rule = {
+        "rule_id": rule_id, "rule_name": f"written_{rule_id}", "rule_categories": [category],
+        "rule_sources": [{"document_name": "Security policy", "version": "v1"}], "source_text": text,
+        "data_items": [{"regulatory_tags": ["PII"]}], "data_destinations": [{"data_destination_types": ["github"]}],
+        "rule_decision": {"risk_level": level, "enforcement_type": "block", "allowed_actions": [],
+                          "explanation": text, "confidence": 1.0},
+    }
+    if agent is not None:
+        rule["processing_agents"] = [{"agent_name": agent}]
+    return rule
+
+
+@pytest.fixture()
+def written_policy(configured_db: str, monkeypatch) -> str:
+    """An organisation policy and one agent's, as stored (what a write leaves)."""
+    monkeypatch.setattr(risk_config, "WRITTEN_POLICIES", True)
+    with psycopg.connect(configured_db) as conn:
+        conn.execute(
+            "INSERT INTO written_rules (scope_kind, agent_name, policy_name, policy_version, writer, rules, unclear) "
+            "VALUES ('organisation', '', 'Security policy', 'v1', 'sentry', %s::jsonb, '[]'::jsonb), "
+            "('agent', 'qa-bot', 'QA policy', 'v1', 'sentry', %s::jsonb, '[]'::jsonb)",
+            (json.dumps([_rule("R1", "Personal data never goes to GitHub.")]),
+             json.dumps([_rule("R2", "The QA bot sends no personal data to GitHub.", level="high",
+                               category="pii_exposure", agent="qa-bot")])),
+        )
+        conn.commit()
+    return configured_db
+
+
+def _record(dsn: str, iid: str, rules: list[str]) -> None:
+    with psycopg.connect(dsn) as conn:
+        conn.execute(
+            "INSERT INTO interaction_risk_records (interaction_id, trace_id, caller_entity_id, callee_entity_id, "
+            "version, computed_at, risk_level, enforcement_type, policy_event_count, triggered_rule_ids, "
+            "legs_evidenced) VALUES (%s, 't-1', 'a', 'b', 1, now(), 'critical', 'block', 1, %s, '{request}')",
+            (iid, rules),
+        )
+        conn.commit()
+
+
+def test_get_risk_rules_serves_the_composed_policy(written_policy: str) -> None:
+    client = TestClient(build_app(publish_written_rules=False))
+    body = client.get("/risk/rules").json()
+    assert [r["rule_id"] for r in body["items"]] == ["agent/qa-bot/R2", "org/R1"]
+    assert "DG-001" not in json.dumps(body)
+    assert body["catalog_version"].startswith("Security policy@v1")
+    assert {i["category"] for i in client.get("/risk/rules/categories").json()["items"]} == {
+        "data_exfiltration", "pii_exposure"}
+
+
+def test_the_metrics_and_the_alerts_name_the_written_rules(written_policy: str) -> None:
+    _record(written_policy, "ix-1", ["org/R1", "agent/qa-bot/R2"])
+    top = {r.rule_id: r for r in aggregate.get_top_rules()}
+    assert top["org/R1"].rule_name == "written_R1" and top["org/R1"].risk_level == "critical"
+    assert top["agent/qa-bot/R2"].risk_level == "high"
+    assert {c.category for c in aggregate.get_risk_by_category()} == {"data_exfiltration", "pii_exposure"}
+    assert aggregate.get_summary().rules_fired.critical == 1
+    assert [r["rule_id"] for r in generate._ranked_rules(["agent/qa-bot/R2", "org/R1"])] == [
+        "org/R1", "agent/qa-bot/R2"]
+
+
+def test_with_the_switch_off_the_catalogue_is_served(written_policy: str, monkeypatch) -> None:
+    monkeypatch.setattr(risk_config, "WRITTEN_POLICIES", False)
+    assert catalog.get_rule("org/R1") is None
+    assert catalog.get_rule("DG-001") is not None
