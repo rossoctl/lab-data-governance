@@ -62,7 +62,7 @@ from data_governance.processors.leg_ready import metrics as leg_ready_metrics
 from data_governance.risk.engine import labels, utils
 from data_governance.risk.engine.evidence import gather_evidence
 from data_governance.risk.engine.opa import OpaClient, OpaError
-from data_governance.risk.rules.rego import CLASSIFICATION_FAILURE_RULE_ID, FALLBACK_RULE_ID
+from data_governance.risk.rules.rego import FALLBACK_RULE_ID
 
 __all__ = ["RecordWrite", "compute_interaction_risk", "prepare_early_block", "prepare_interaction_risk"]
 
@@ -229,10 +229,11 @@ def _ask(opa_client: OpaClient, interaction_id: str, opa_input: dict) -> utils.P
     opa_decision = opa_client.evaluate(interaction_id=interaction_id, opa_input=opa_input)
     catalog_rule_ids = opa_decision.catalog_rule_ids
     if catalog_rule_ids is None:
-        # Older bundles expose only the mixed list and its original sentinels.
+        # The client resolves ambiguous classification failures when the
+        # historical bundle exposes its authored rule set.
         catalog_rule_ids = [
             rule_id for rule_id in opa_decision.triggered_rules
-            if rule_id not in {FALLBACK_RULE_ID, CLASSIFICATION_FAILURE_RULE_ID}
+            if rule_id != FALLBACK_RULE_ID
         ]
     return utils.PolicyDecision(
         risk_level=opa_decision.risk_level,

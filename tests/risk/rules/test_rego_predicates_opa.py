@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import json
 
 import httpx
 import psycopg
@@ -229,22 +230,38 @@ def test_classification_failure_default_preserves_existing_catalog_rule(opa_clie
     assert len(denied.triggered_rules) == 2
 
 
+@pytest.mark.parametrize("bundle", ["merge-base", "capture", "capture-fallback-only", "current", "custom"])
 @pytest.mark.parametrize("classification_fails", [False, True], ids=["success", "failure"])
 def test_risk_records_keep_authored_ids_when_the_fallback_name_collides(
-    opa_client: httpx.Client, configured_db: str, classification_fails: bool,
+    opa_client: httpx.Client, configured_db: str, classification_fails: bool, bundle: str,
 ) -> None:
-    rule_id = "classification_failure_default"
+    authored = ["classification_failure_default", "classification_failure_default_1", "custom-ordinary"]
     policy = copy.deepcopy(catalog.load_rules_source())
     rule = policy["rules"][0]
     rule.pop("event_type")
     rule.pop("data_items")
     rule.pop("data_destinations")
-    rule["rule_id"] = rule_id
     rule["rule_decision"].update(risk_level="low", enforcement_type="allow")
-    policy["rules"] = [rule]
-    response = opa_client.put("/v1/policies/data_governance", content=compile_policy(policy))
+    if bundle == "capture-fallback-only":
+        rule["requested_actions"] = ["redact"]
+    policy["rules"] = [dict(rule, rule_id=rule_id) for rule_id in authored]
+    rego = compile_policy(policy)
+    if bundle != "current":
+        # The old decision contracts returned only the combined IDs. Both
+        # exposed the authored findings through the sibling Rego set.
+        rego = rego.replace(', "catalog_rule_ids": []', "").replace(
+            '        "catalog_rule_ids": sort(triggered_rules),\n', "",
+        )
+    if bundle == "merge-base":
+        # Before capture, the decision used only the authored rule set.
+        rego = rego.replace("_firing_rule_ids := triggered_rules | _failure_rule_ids",
+                            "_firing_rule_ids := triggered_rules")
+    if bundle == "custom":
+        # A custom decision can expose only its own output, with no sibling set.
+        decision = {"risk_level": "low", "enforcement_type": "allow", "triggered_rules": authored}
+        rego = f"package data_governance\npolicy_decision := {json.dumps(decision)}\n"
+    response = opa_client.put("/v1/policies/data_governance", content=rego)
     assert response.status_code == 200, response.text
-    opa = OpaClient(http_client=opa_client, decision_path=OPA_DECISION_PATH, max_retries=0)
 
     with psycopg.connect(configured_db) as conn:
         conn.execute("INSERT INTO interactions (id, trace_id, caller_entity_id, callee_entity_id, summary) "
@@ -261,13 +278,21 @@ def test_risk_records_keep_authored_ids_when_the_fallback_name_collides(
             return super().detect(text)
 
     classification.drain(0, detector=Detector())
-    compute_interaction_risk("ix-1", opa_client=opa)
+    requests: list[httpx.Request] = []
+    with httpx.Client(base_url=opa_client.base_url, event_hooks={"request": [requests.append]}) as client:
+        opa = OpaClient(http_client=client, decision_path=OPA_DECISION_PATH, max_retries=0)
+        compute_interaction_risk("ix-1", opa_client=opa)
 
-    record = retrieval.get_interaction_risk("ix-1")
-    assert record is not None
-    assert record.enforcement_type == ("block" if classification_fails else "allow")
-    assert record.triggered_rule_ids == [rule_id]
-    assert record.policy_event_count == 1
+        record = retrieval.get_interaction_risk("ix-1")
+        assert record is not None
+        fails_closed = classification_fails and bundle in {"capture", "capture-fallback-only", "current"}
+        assert record.enforcement_type == ("block" if fails_closed else "allow")
+        expected_rules = [] if bundle == "capture-fallback-only" else authored
+        assert record.triggered_rule_ids == expected_rules
+        assert record.policy_event_count == int(bool(expected_rules))
+        expected_requests = 2 if classification_fails and bundle != "current" else 1
+        assert len(requests) == expected_requests
 
-    compute_interaction_risk("ix-1", opa_client=opa)
-    assert retrieval.get_interaction_risk("ix-1") == record
+        compute_interaction_risk("ix-1", opa_client=opa)
+        assert retrieval.get_interaction_risk("ix-1") == record
+        assert len(requests) == expected_requests

@@ -119,7 +119,8 @@ flowchart TB
    keys immediately, while old summary-only keys refresh once.
 4. **Risk record write.** Compiled policy decisions identify authored firings
    in `catalog_rule_ids`. The decision cache and risk records use those IDs.
-   With older OPA bundles the engine recognizes the legacy fallback IDs. A new
+   For older compiled bundles, the client reads the policy's authored rule
+   set when a classification failure can make a rule ID ambiguous. A new
    `interaction_risk_records` version is written only if the record differs
    from the latest stored version, atomically with advancing the leg-ready
    cursor.

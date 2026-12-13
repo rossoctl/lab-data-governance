@@ -1,10 +1,8 @@
 """Synchronous OPA client for the interaction risk computation engine (issue #101).
 
-Calls OPA once per **interaction**, not per span: the issue text's "call OPA
-for any span not yet evaluated" is read as "any *interaction* not yet
-evaluated" (see the module docstring on migration 0013 for the full
-reasoning). The interaction's span set feeds *into* the request body rather
-than fanning out into per-span calls.
+Each policy decision evaluates an interaction's span set together. A legacy
+bundle with an ambiguous classification failure ID also needs a read of its
+authored rule set.
 
 Built on ``httpx`` (a runtime dependency as of this issue — previously
 dev-only). Retries on request failure (timeout, connection error, non-2xx)
@@ -18,12 +16,14 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import re
 from collections.abc import Callable
 from typing import Any
 
 import httpx
 
 from data_governance.risk import config
+from data_governance.risk.rules.rego import CLASSIFICATION_FAILURE_RULE_ID
 
 
 class OpaError(Exception):
@@ -85,6 +85,7 @@ def _is_text(value: Any) -> bool:
 # fails the record insert after its decision is already cached, and every
 # re-delivery reuses that decision. The cap keeps them far from the limit.
 _MAX_IDENTIFIER = 256
+_LEGACY_FAILURE_ID = re.compile(rf"{CLASSIFICATION_FAILURE_RULE_ID}(?:_[1-9][0-9]*)?")
 
 
 def _is_identifier(value: Any) -> bool:
@@ -191,7 +192,7 @@ class OpaClient:
         interaction_id: str,
         opa_input: dict[str, Any],
     ) -> OpaDecision:
-        """Call OPA once for this interaction and return the parsed decision.
+        """Evaluate the interaction and return the parsed decision.
 
         *opa_input* is the schema-conformant payload built by
         :func:`data_governance.risk.engine.utils.build_opa_input` — this
@@ -214,12 +215,34 @@ class OpaClient:
             }
         }
 
+        decision = _parse_decision(self._post(self._decision_path, payload))
+        if (
+            decision.catalog_rule_ids is None
+            and self._decision_path.lstrip("/").startswith("v1/data/")
+            and any(_LEGACY_FAILURE_ID.fullmatch(rule_id) for rule_id in decision.triggered_rules)
+            and any(flow.get("classification_failure_reason") for flow in opa_input.get("flows", {}).values())
+        ):
+            # Older generated bundles expose the authored set independently
+            # from the decision, where one of these IDs may be synthetic.
+            package_path = self._decision_path.rstrip("/").rsplit("/", 1)[0]
+            body = self._post(f"{package_path}/triggered_rules", payload)
+            if isinstance(body, dict) and "result" not in body:
+                return decision  # A custom policy may omit the sibling rule.
+            rule_ids = body.get("result") if isinstance(body, dict) else None
+            if not isinstance(rule_ids, list) or not all(_is_identifier(rule_id) for rule_id in rule_ids):
+                raise OpaResponseError("OPA triggered_rules must be a list of rule IDs")
+            if not set(rule_ids).issubset(decision.triggered_rules):
+                raise OpaResponseError("OPA authored rules disagree with the policy decision")
+            return dataclasses.replace(decision, catalog_rule_ids=sorted(rule_ids))
+        return decision
+
+    def _post(self, path: str, payload: dict[str, Any]) -> Any:
         last_timeout: httpx.TimeoutException | None = None
         last_request_error: Exception | None = None
         attempts = self._max_retries + 1
-        for attempt in range(attempts):
+        for _ in range(attempts):
             try:
-                response = self._http_client.post(self._decision_path, json=payload)
+                response = self._http_client.post(path, json=payload)
             except httpx.TimeoutException as exc:
                 last_timeout = exc
                 continue
@@ -234,13 +257,11 @@ class OpaClient:
                 continue
 
             try:
-                body = response.json()
+                return response.json()
             except (json.JSONDecodeError, ValueError, RecursionError) as exc:
                 raise OpaResponseError(
                     f"OPA response was not valid JSON: {exc}"
                 ) from exc
-            return _parse_decision(body)
-
         if last_timeout is not None:
             raise OpaTimeoutError(
                 f"OPA did not respond after {attempts} attempt(s)"
