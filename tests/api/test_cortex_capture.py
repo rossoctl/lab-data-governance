@@ -29,6 +29,32 @@ _ALLOW = {
 }
 
 
+def test_missing_source_resources_return_scoped_read_errors(api_server):
+    identifier = "0" * 32
+    with httpx.Client(base_url=f"http://127.0.0.1:{api_server.port}") as api:
+        for source, path, scope in (
+            ("cortex", f"diagnostics/{identifier}", {"diagnostic_id": identifier, "view": "diagnostics"}),
+            ("cortex", "diagnostics/bad-id", {"diagnostic_id": "bad-id", "view": "diagnostics"}),
+            ("foreign", f"diagnostics/{identifier}", {"diagnostic_id": identifier, "view": "diagnostics"}),
+            ("foreign", f"entities/{identifier}/analysis/lineage", {"entity_id": identifier, "view": "entity_analysis"}),
+        ):
+            url = f"/api/sources/{source}/{path}"
+            response = api.get(url)
+            assert response.status_code == 404
+            body = response.json()
+            assert body["error"]["code"] == "not_found"
+            assert body["error"]["message"]
+            assert body["scope"] == {"source_id": source, **scope}
+            assert body["change_token"] is None
+            assert body["links"]["self"] == url
+            assert body["links"]["sources"] == "/api/sources"
+
+        # The producer wire contract has its own error envelope.
+        missing_decision = api.get(f"{_COLLECTION}/absent/decision")
+        assert missing_decision.status_code == 404
+        assert missing_decision.json() == {"error": "capture_not_found"}
+
+
 def _request(body: bytes = b"{malformed\xff") -> dict:
     return {
         "id": "request-1",

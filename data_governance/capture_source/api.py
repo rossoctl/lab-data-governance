@@ -12,7 +12,7 @@ import re
 import time
 from collections.abc import Awaitable, Callable
 from datetime import datetime
-from functools import wraps
+from functools import partial, wraps
 from urllib.parse import urlencode
 from uuid import UUID
 
@@ -53,19 +53,32 @@ class _ReadJSON(JSONResponse):
         return json_numbers.dumps(content).encode("ascii")
 
 
-def _capture_endpoint(handler: Callable[[Request], Awaitable[Response]]) -> Callable:
+def _capture_endpoint(handler: Callable[[Request], Awaitable[Response]], *, read_view: str | None = None) -> Callable:
     @wraps(handler)
     async def wrapped(request: Request) -> Response:
         try:
             return await handler(request)
         except CaptureError as exc:
-            return JSONResponse({"error": exc.code}, status_code=exc.status)
+            code, status = exc.code, exc.status
         except psycopg.Error:
             # Database exception detail may contain application payload values.
             _LOG.warning("Cortex capture storage unavailable")
-            return JSONResponse({"error": "capture_storage_unavailable"}, status_code=503)
+            code, status = "capture_storage_unavailable", 503
+        if read_view is None:
+            return JSONResponse({"error": code}, status_code=status)
+        if code in {"capture_not_found", "source_not_found"}:
+            code = "not_found"
+        scope = dict(request.path_params) | {"view": read_view}
+        links = {"self": request.url.path, "sources": "/api/sources"}
+        if source := scope.get("source_id"):
+            links["source"] = _source_link(source)
+        return _metadata_error(scope, links, code, status)
 
     return wrapped
+
+
+def _source_read(view: str):
+    return partial(_capture_endpoint, read_view=view)
 
 
 def _producer_ids(request: Request) -> tuple[str, str]:
@@ -189,6 +202,7 @@ def _page(limit: int, returned: int, next_cursor: str | None = None) -> dict:
 
 def _metadata_error(scope: dict, links: dict, code: str, status: int, *, token=None) -> Response:
     messages = {
+        "capture_storage_unavailable": "Capture storage is unavailable.",
         "not_found": "The requested resource is unavailable in this scope.",
         "response_not_observed": "A response has not been observed for this exchange.",
         "request_not_observed": "A request has not been observed for this exchange.",
@@ -380,7 +394,7 @@ def _catalogue(request: Request, kind: str, *, detail=False) -> Response:
 
 
 def _catalogue_endpoint(kind: str, *, detail=False):
-    @_capture_endpoint
+    @_source_read("catalogue" if kind == "sources" else kind)
     async def endpoint(request: Request) -> Response:
         return await asyncio.to_thread(_catalogue, request, kind, detail=detail)
     return endpoint
@@ -474,7 +488,7 @@ def _diagnostic_catalogue(request: Request) -> Response:
                                      "scope": scope, "links": links}, token)
 
 
-@_capture_endpoint
+@_source_read("diagnostics")
 async def _diagnostics(request: Request) -> Response:
     return await asyncio.to_thread(_diagnostic_catalogue, request)
 
@@ -486,7 +500,7 @@ def _diagnostic_id(request: Request) -> UUID:
         raise CaptureError("capture_not_found", 404) from None
 
 
-@_capture_endpoint
+@_source_read("diagnostics")
 async def _diagnostic(request: Request) -> Response:
     source_id, diagnostic_id = _source_id(request), _diagnostic_id(request)
     capture, reported, observed_at = await asyncio.to_thread(store.diagnostic, source_id, diagnostic_id)
@@ -520,7 +534,7 @@ def _diagnostic_raw(request: Request) -> Response:
         return _metadata_error(scope, links, "not_found", 404)
 
 
-@_capture_endpoint
+@_source_read("raw")
 async def _raw(request: Request) -> Response:
     return await asyncio.to_thread(_diagnostic_raw, request)
 
@@ -673,12 +687,12 @@ def _exchange_view(request: Request, *, raw=False) -> Response:
     return _history_reply(request, current_scope, links, data, history)
 
 
-@_capture_endpoint
+@_source_read("exchange")
 async def _exchange_metadata(request: Request) -> Response:
     return await asyncio.to_thread(_exchange_view, request)
 
 
-@_capture_endpoint
+@_source_read("raw")
 async def _exchange_raw(request: Request) -> Response:
     return await asyncio.to_thread(_exchange_view, request, raw=True)
 
@@ -827,7 +841,7 @@ def _content_read(request: Request, view_kind: str) -> Response:
 
 
 def _content_endpoint(view_kind: str):
-    @_capture_endpoint
+    @_source_read("content")
     async def content(request: Request) -> Response:
         return await asyncio.to_thread(_content_read, request, view_kind)
     return content
@@ -944,7 +958,7 @@ def _native_list(request: Request, plural: str) -> Response:
 
 
 def _native_list_endpoint(plural: str):
-    @_capture_endpoint
+    @_source_read("native")
     async def endpoint(request: Request) -> Response:
         return await asyncio.to_thread(_native_list, request, plural)
     return endpoint
@@ -1008,13 +1022,13 @@ def _native_detail_read(request: Request, kind: str) -> Response:
 
 
 def _native_detail_endpoint(kind: str):
-    @_capture_endpoint
+    @_source_read("native")
     async def endpoint(request: Request) -> Response:
         return await asyncio.to_thread(_native_detail_read, request, kind)
     return endpoint
 
 
-@_capture_endpoint
+@_source_read("interaction_analysis")
 async def _native_analysis(request: Request) -> Response:
     source_id = _source_id(request)
     object_id = request.path_params["interaction_id"]
@@ -1096,7 +1110,7 @@ async def _native_reprocess(request: Request) -> Response:
     return _ReadJSON({"status": "queued", "attempt_id": attempt.hex}, status_code=202)
 
 
-@_capture_endpoint
+@_source_read("entity_analysis")
 async def _native_entity_analysis(request: Request) -> Response:
     source_id = _source_id(request)
     entity_id = request.path_params["entity_id"]
@@ -1122,7 +1136,7 @@ async def _native_entity_analysis(request: Request) -> Response:
     return _metadata_reply(request, {"data": data, "scope": scope, "links": links}, _token(scope, data, links))
 
 
-@_capture_endpoint
+@_source_read("source")
 async def _catalogue_events(request: Request) -> Response:
     source = _source_id(request) if "source_id" in request.path_params else None
     scope = {"view": "source", "source_id": source} if source else {"view": "sources"}
@@ -1154,7 +1168,7 @@ def _invalidation(scope: dict, links: dict, tokens: dict) -> dict:
     }
 
 
-@_capture_endpoint
+@_source_read("exchange")
 async def _exchange_events(request: Request) -> Response:
     source = _source_id(request)
     _, location, _ = _leg_location(request)
