@@ -413,3 +413,39 @@ def test_only_supplied_valid_function_arguments_offer_a_parsed_value(api_server,
         assert malformed["input"]["availability"] == "supplied"
         assert malformed["input"]["status"] == "malformed"
         assert malformed["values"] == []
+
+
+def test_ready_and_cancel_keep_closed_provider_values_before_unfinished_field(api_server, configured_db):
+    prefix = b'{"object":"response","output":[{"type":"message","content":"complete neighbor"}]'
+    outcomes = {
+        "error": (b',"error":{"code":429,"message":"rate limited"}', "failed"),
+        "incomplete": (b',"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"}', "incomplete"),
+        "without_status": (b"", "unknown"),
+    }
+    with (
+        httpx.Client(base_url=f"http://127.0.0.1:{api_server.port}") as api,
+        _processor(configured_db) as process,
+    ):
+        for name, (metadata, provider_status) in outcomes.items():
+            for ending in ("ready", "cancel"):
+                phase = f"{name}-{ending}"
+                body = prefix + metadata + b',"unrelated":{"unfinished":'
+                assert api.post(_COLLECTION, json=_envelope(body, id=phase, exchange_id=phase)).status_code == 201
+                eof = ending == "ready"
+                control = {} if eof else {"reason": "client disconnected"}
+                assert api.post(f"{_COLLECTION}/{phase}/{ending}", json=control).status_code == 200
+                view = api.get(_content_link(api, process, phase)).json()["data"]
+                assert view["status"] == ("failed" if eof else "partial")
+                assert view["source"]["transport_complete"] is eof
+                assert view["coverage"]["inventory"] == "unknown"
+                assert view["provider"]["status"] == provider_status
+                assert view["items"][0]["content"][0]["text"] == "complete neighbor"
+                codes = {diagnostic["code"] for diagnostic in view["diagnostics"]}
+                assert ("malformed_json" in codes) is eof
+                assert ("incomplete_json" in codes) is not eof
+                assert ("missing_protocol_completion" in codes) is (eof and name == "without_status")
+                if name == "error":
+                    assert view["provider"]["error"]["code"] == 429
+                    assert view["items"][1]["error"]["code"] == 429
+                elif name == "incomplete":
+                    assert view["provider"]["incomplete_reason"] == "max_output_tokens"

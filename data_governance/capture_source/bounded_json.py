@@ -123,6 +123,9 @@ class JsonRecovery:
             if self.text[end:end + 1] == "]":
                 values.append(value)
                 return values, _WHITESPACE.match(self.text, end + 1).end(), limited
+            if end == len(self.text):
+                values.append(value)
+                break
             if self.text[end:end + 1] != ",":
                 break
             values.append(value)
