@@ -668,8 +668,8 @@ def fingerprint(
     policy-only changes with unchanged input still need a separate trigger.
     """
     normalized = _normalize_for_fingerprint(legs, classifications, anchor, inherited)
-    # Older cached decisions may have attributed legacy fallback IDs incorrectly.
-    normalized["policy_decision_rule_ids"] = "catalog-v2"
+    # Refresh cache rows that could combine answers from separate policy revisions.
+    normalized["policy_decision_rule_ids"] = "catalog-v3"
     normalized["opa_input"] = build_opa_input(
         legs=legs,
         span_ids=[],

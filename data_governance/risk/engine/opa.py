@@ -1,8 +1,8 @@
 """Synchronous OPA client for the interaction risk computation engine (issue #101).
 
 Each policy decision evaluates an interaction's span set together. A legacy
-bundle with an ambiguous classification failure ID also needs a read of its
-authored rule set.
+bundle with an ambiguous classification failure ID also needs a package
+evaluation to read its decision and authored rule set together.
 
 Built on ``httpx`` (a runtime dependency as of this issue — previously
 dev-only). Retries on request failure (timeout, connection error, non-2xx)
@@ -19,6 +19,7 @@ import json
 import re
 from collections.abc import Callable
 from typing import Any
+from urllib.parse import unquote, urlsplit
 
 import httpx
 
@@ -222,13 +223,17 @@ class OpaClient:
             and any(_LEGACY_FAILURE_ID.fullmatch(rule_id) for rule_id in decision.triggered_rules)
             and any(flow.get("classification_failure_reason") for flow in opa_input.get("flows", {}).values())
         ):
-            # Older generated bundles expose the authored set independently
-            # from the decision, where one of these IDs may be synthetic.
-            package_path = self._decision_path.rstrip("/").rsplit("/", 1)[0]
-            body = self._post(f"{package_path}/triggered_rules", payload)
-            if isinstance(body, dict) and "result" not in body:
-                return decision  # A custom policy may omit the sibling rule.
-            rule_ids = body.get("result") if isinstance(body, dict) else None
+            # Evaluate both documents together so they share one OPA policy revision.
+            endpoint = urlsplit(self._decision_path)
+            package_path, decision_name = endpoint.path.rstrip("/").rsplit("/", 1)
+            body = self._post(endpoint._replace(path=package_path).geturl(), payload)
+            package = body.get("result") if isinstance(body, dict) else None
+            if not isinstance(package, dict):
+                raise OpaResponseError("OPA response missing policy package")
+            decision = _parse_decision({"result": package.get(unquote(decision_name))})
+            if decision.catalog_rule_ids is not None or "triggered_rules" not in package:
+                return decision  # A current or custom policy may supply only its own decision.
+            rule_ids = package["triggered_rules"]
             if not isinstance(rule_ids, list) or not all(_is_identifier(rule_id) for rule_id in rule_ids):
                 raise OpaResponseError("OPA triggered_rules must be a list of rule IDs")
             if not set(rule_ids).issubset(decision.triggered_rules):

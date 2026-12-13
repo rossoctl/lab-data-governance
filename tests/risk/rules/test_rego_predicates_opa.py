@@ -230,6 +230,24 @@ def test_classification_failure_default_preserves_existing_catalog_rule(opa_clie
     assert len(denied.triggered_rules) == 2
 
 
+def _classify_risk_fixture(configured_db: str, *, classification_fails: bool) -> None:
+    with psycopg.connect(configured_db) as conn:
+        conn.execute("INSERT INTO interactions (id, trace_id, caller_entity_id, callee_entity_id, summary) "
+                     "VALUES ('ix-1', 'trace-1', 'caller', 'callee', 'Fixture interaction')")
+        conn.execute("INSERT INTO interaction_payloads (content_hash, content, byte_size) "
+                     "VALUES ('test-hash', '\"Fixture payload\"', 17)")
+        conn.execute("INSERT INTO interaction_legs (interaction_id, leg_type, payload_hash) "
+                     "VALUES ('ix-1', 'request', 'test-hash')")
+
+    class Detector(NullDetector):
+        def detect(self, text):
+            if classification_fails:
+                raise RuntimeError("synthetic inference error")
+            return super().detect(text)
+
+    classification.drain(0, detector=Detector())
+
+
 @pytest.mark.parametrize("bundle", ["merge-base", "capture", "capture-fallback-only", "current", "custom"])
 @pytest.mark.parametrize("classification_fails", [False, True], ids=["success", "failure"])
 def test_risk_records_keep_authored_ids_when_the_fallback_name_collides(
@@ -263,21 +281,7 @@ def test_risk_records_keep_authored_ids_when_the_fallback_name_collides(
     response = opa_client.put("/v1/policies/data_governance", content=rego)
     assert response.status_code == 200, response.text
 
-    with psycopg.connect(configured_db) as conn:
-        conn.execute("INSERT INTO interactions (id, trace_id, caller_entity_id, callee_entity_id, summary) "
-                     "VALUES ('ix-1', 'trace-1', 'caller', 'callee', 'Fixture interaction')")
-        conn.execute("INSERT INTO interaction_payloads (content_hash, content, byte_size) "
-                     "VALUES ('test-hash', '\"Fixture payload\"', 17)")
-        conn.execute("INSERT INTO interaction_legs (interaction_id, leg_type, payload_hash) "
-                     "VALUES ('ix-1', 'request', 'test-hash')")
-
-    class Detector(NullDetector):
-        def detect(self, text):
-            if classification_fails:
-                raise RuntimeError("synthetic inference error")
-            return super().detect(text)
-
-    classification.drain(0, detector=Detector())
+    _classify_risk_fixture(configured_db, classification_fails=classification_fails)
     requests: list[httpx.Request] = []
     with httpx.Client(base_url=opa_client.base_url, event_hooks={"request": [requests.append]}) as client:
         opa = OpaClient(http_client=client, decision_path=OPA_DECISION_PATH, max_retries=0)
@@ -296,3 +300,49 @@ def test_risk_records_keep_authored_ids_when_the_fallback_name_collides(
         compute_interaction_risk("ix-1", opa_client=opa)
         assert retrieval.get_interaction_risk("ix-1") == record
         assert len(requests) == expected_requests
+
+
+@pytest.mark.parametrize("replacement_rules", [[], ["replacement"]], ids=["remove", "replace"])
+def test_legacy_risk_uses_one_policy_revision_when_opa_reloads(
+    opa_client: httpx.Client, configured_db: str, replacement_rules: list[str],
+) -> None:
+    _classify_risk_fixture(configured_db, classification_fails=True)
+
+    def load_policy(*, authored: list[str], risk: str, enforcement: str, version: str) -> None:
+        decision = {
+            "risk_level": risk,
+            "enforcement_type": enforcement,
+            "triggered_rules": [*authored, "classification_failure_default"],
+            "policy_version": version,
+        }
+        rego = (
+            "package data_governance\n"
+            f"triggered_rules := {json.dumps(authored)}\n"
+            f"policy_decision := {json.dumps(decision)}\n"
+        )
+        response = opa_client.put("/v1/policies/data_governance", content=rego)
+        assert response.status_code == 200, response.text
+
+    load_policy(authored=["ordinary"], risk="high", enforcement="block", version="1")
+    responses: list[httpx.Response] = []
+
+    def reload_after_first_response(response: httpx.Response) -> None:
+        responses.append(response)
+        if len(responses) == 1:
+            load_policy(authored=replacement_rules, risk="low", enforcement="allow", version="2")
+
+    with httpx.Client(base_url=opa_client.base_url, event_hooks={"response": [reload_after_first_response]}) as client:
+        opa = OpaClient(http_client=client, decision_path=OPA_DECISION_PATH, max_retries=0)
+        compute_interaction_risk("ix-1", opa_client=opa)
+
+        record = retrieval.get_interaction_risk("ix-1")
+        assert record is not None
+        assert record.risk_level == "low"
+        assert record.enforcement_type == "allow"
+        assert record.triggered_rule_ids == replacement_rules
+        assert record.policy_event_count == int(bool(replacement_rules))
+        assert record.opa_policy_versions_used == ["2"]
+
+        compute_interaction_risk("ix-1", opa_client=opa)
+        assert retrieval.get_interaction_risk("ix-1") == record
+        assert len(responses) == 2
