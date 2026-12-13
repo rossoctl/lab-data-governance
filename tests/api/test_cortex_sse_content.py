@@ -407,3 +407,64 @@ def test_structural_guards_recover_item_part_delta_and_error_events(api_server, 
         assert call["input"]["status"] != "complete"
         assert error["error"]["code"] == view["provider"]["error"]["code"] == 429
         assert view["provider"]["status"] == "failed"
+
+
+def test_guarded_json_boundaries_keep_valid_values_and_reject_malformed_frames(api_server, configured_db):
+    depth = b"[" * 65 + b"0" + b"]" * 65
+    number = b"1" * 257
+    nodes = b"[0," + b"0," * 40
+    cases = [
+        ("nesting", "nesting_limit", {}, depth, b"[" * 65 + b"0," + b"]" * 65),
+        ("number", "number_limit", {}, number, b'{"big":' + number + b' "missing-comma":0}'),
+        ("nodes", "json_node_limit", {"CAPTURE_MAX_JSON_NODES": "32"}, nodes + b"0]", nodes + br'"bad\q"]'),
+    ]
+    original = b'{"type":"message","id":"item","content":"original"}'
+    replacement = b'{"type":"message","id":"item","content":"replacement"}'
+    first = b'data: {"type":"response.output_item.done","output_index":0,"item":' + original + b'}\n\n'
+    with httpx.Client(base_url=f"http://127.0.0.1:{api_server.port}") as api:
+        for case, guard, settings, valid, malformed in cases:
+            with _processor(configured_db, **settings) as process:
+                for mode in ("good-json", "good-sse", "bad-sse", "bad-json"):
+                    phase = f"{case}-{mode}"
+                    if mode == "bad-json":
+                        body = (
+                            b'{"object":"response","output":[' + original + b','
+                            + replacement[:-1] + b',"opaque":' + malformed + b'}]}'
+                        )
+                    else:
+                        opaque = malformed if mode == "bad-sse" else valid
+                        body = (
+                            b'{"object":"response","status":"completed","output":[' + replacement
+                            + b'],"opaque":' + opaque + b'}'
+                        )
+                    media_type = "application/json"
+                    if mode.endswith("sse"):
+                        media_type = "text/event-stream"
+                        body = first + b'event: response.completed\ndata: {"type":"response.completed","response":' + body + b'}\n\n'
+                    assert api.post(_COLLECTION, json=_envelope(
+                        body, id=phase, exchange_id=phase, content_type=media_type,
+                    )).status_code == 201
+                    assert api.post(f"{_COLLECTION}/{phase}/ready", json={}).status_code == 200
+                    reply = api.get(_content_link(api, process, phase)).json()
+                    view = reply["data"]
+                    assert api.get(reply["links"]["raw"]).content == body
+                    assert view["coverage"]["inventory"] == "unknown"
+                    diagnostics = {diagnostic["code"]: diagnostic for diagnostic in view["diagnostics"]}
+                    assert guard in diagnostics
+                    item, = view["items"]
+                    part, = item["content"]
+                    if mode.startswith("good"):
+                        assert view["status"] == "limited"
+                        assert part["text"] == "replacement"
+                        assert view["provider"]["status"] == "completed"
+                    else:
+                        assert part["text"] == "original"
+                        assert view["provider"]["status"] == "unknown"
+                        if mode == "bad-sse":
+                            assert part["source"]["event_index"] == 0
+                            source = diagnostics["malformed_sse_event"]["source"]
+                            assert (source["event_index"], source["json_pointer"]) == (1, "/response/opaque")
+                            assert "missing_protocol_completion" in diagnostics
+                        else:
+                            assert view["status"] == "failed"
+                            assert "malformed_json" in diagnostics

@@ -5,8 +5,12 @@ from __future__ import annotations
 import re
 
 _WHITESPACE = re.compile(r"[ \t\r\n]*")
-_TOKEN = re.compile(r'"(?:[^"\\]++|\\[\s\S])*+"|[^ \t\r\n"{}\[\],:]+|[{}\[\],:]')
-_CLOSERS = {"[": "]", "{": "}"}
+_TOKEN = re.compile(
+    r'(?P<string>"(?:[^"\\\x00-\x1f]++|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))*+")'
+    r'|(?P<number>-?(?:0|[1-9][0-9]*+)(?:\.[0-9]++)?(?:[eE][+-]?[0-9]++)?)'
+    r'|(?P<literal>true|false|null)|(?P<punctuation>[{}\[\],:])'
+)
+_CONTAINER_START = {"[": "array_start", "{": "object_start"}
 _SELECTED_ARRAYS = {"input": "item", "output": "item", "instructions": "item", "tools": None}
 _MESSAGE_FIELDS = {"type", "id", "status", "role", "name", "speaker_id", "channel", "phase", "content", "call_id"}
 _RESPONSE_FIELDS = _SELECTED_ARRAYS.keys() | {
@@ -40,80 +44,88 @@ class JsonRecovery:
         self.limited = limited
         self.nodes = 0
         self.node_budget = limits["max_json_nodes"]
+        self.complete = False
+        self.failure_pointer = None
 
     def _token(self, start):
         return _TOKEN.match(self.text, _WHITESPACE.match(self.text, start).end())
 
     def _node(self):
-        self.nodes += 1
-        if self.nodes > self.node_budget:
-            return "json_node_limit"
-        return None
+        if self.nodes <= self.node_budget:
+            self.nodes += 1
+        return self.nodes > self.node_budget
 
-    def _container(self, depth):
-        node_limit = self._node()
-        if depth > self.limits["max_depth"]:
-            return "nesting_limit"
-        return node_limit
-
-    def _value(self, start, depth, pointer, separators):
+    def _wire_value(self, start, depth, pointer):
+        # Each open container contributes one continuation. This stack checks
+        # grammar even for deeply nested skipped values and holds no decoded data.
+        pending = ["value"]
+        issues = set()
         end = start
-        closers = []
-        consumed = False
-        limit = None
-        while (token := self._token(end)) is not None:
+
+        def report(code):
+            if code not in issues:
+                issues.add(code)
+                self.limited(code, pointer)
+
+        while pending:
+            expected = pending.pop()
+            token = self._token(end)
+            if token is None:
+                return None, bool(issues)
             first = self.text[token.start()]
             end = token.end()
-            issue = None
-            if first in _CLOSERS:
-                # The stack tracks delimiters only. This scan allocates no values
-                # from a skipped subtree and is bounded by the admitted wire size.
-                closers.append(_CLOSERS[first])
-                issue = self._container(depth + len(closers))
-            elif first in "]}":
-                if not closers or closers.pop() != first:
-                    break
-            elif first in ",:":
-                if not closers:
-                    break
-            elif first == '"':
-                following = _WHITESPACE.match(self.text, end).end()
-                if self.text[following:following + 1] != ":":
-                    issue = self._node()
+            if expected == "value":
+                if first in _CONTAINER_START:
+                    if depth + len(pending) + 1 > self.limits["max_depth"]:
+                        report("nesting_limit")
+                    pending.append(_CONTAINER_START[first])
+                elif token.lastgroup == "punctuation":
+                    return None, bool(issues)
+                elif token.lastgroup == "number" and end - token.start() > self.limits["max_number_chars"]:
+                    report("number_limit")
+                if self._node():
+                    report("json_node_limit")
+            elif expected == "array_start":
+                if first != "]":
+                    pending.extend(("array_tail", "value"))
+                    end = token.start()
+            elif expected == "array_tail":
+                if first == ",":
+                    pending.extend(("array_tail", "value"))
+                elif first != "]":
+                    return None, bool(issues)
+            elif expected == "object_tail":
+                if first == ",":
+                    pending.append("object_key")
+                elif first != "}":
+                    return None, bool(issues)
+            elif expected != "object_start" or first != "}":
+                colon = self._token(end)
+                if token.lastgroup != "string" or colon is None or self.text[colon.start()] != ":":
+                    return None, bool(issues)
+                end = colon.end()
+                pending.extend(("object_tail", "value"))
+        return end, bool(issues)
+
+    def _value(self, start, depth, pointer, separators):
+        literal_end, limited = self._wire_value(start, depth, pointer)
+        if literal_end is not None:
+            following = _WHITESPACE.match(self.text, literal_end).end()
+            # At the end of a prefix, a final number may still gain digits.
+            if following < len(self.text):
+                boundary = self.text[following] in separators
             else:
-                issue = self._node()
-                if not issue and first in "-0123456789" and end - token.start() > self.limits["max_number_chars"]:
-                    issue = "number_limit"
-            if self.nodes > self.node_budget and limit != "json_node_limit":
-                if limit:
-                    self.limited(limit, pointer)
-                self.limited("json_node_limit", pointer)
-                # Finish checking the wire boundary without decoding another
-                # value. A closed enclosing item may hold usable text.
-                limit = "json_node_limit"
-            limit = limit or issue
-            consumed = True
-            if not closers:
-                following = _WHITESPACE.match(self.text, end).end()
-                if following < len(self.text) and self.text[following] in separators:
-                    if limit:
-                        self.limited(limit, pointer)
-                        return OMITTED, following
-                    try:
-                        return self.decoder.decode(self.text[start:end]), following
-                    except (ValueError, RecursionError):
-                        break
-                # In a prefix, a final number may still gain digits.
-                if following != len(self.text) or first in "-0123456789" or limit:
-                    break
+                boundary = not separators or following != literal_end or self.text[start] not in "-0123456789"
+            if boundary:
+                if limited:
+                    return OMITTED, following
                 try:
-                    return self.decoder.decode(self.text[start:end]), following
+                    return self.decoder.decode(self.text[start:literal_end]), following
                 except (ValueError, RecursionError):
-                    break
-        if limit and consumed:
-            self.limited(limit, pointer)
-            return OMITTED, None
-        return None, None
+                    pass
+        if self.failure_pointer is None:
+            self.failure_pointer = pointer
+        return OMITTED if limited else None, None
 
     def _array(self, start, depth, pointer, element):
         values = []
@@ -236,8 +248,13 @@ class JsonRecovery:
 
     def payload(self, *, stream=False):
         start = _WHITESPACE.match(self.text).end()
-        if self.text[start:start + 1] != "{":
-            return {}
-        self._node()
-        value, end, _ = self._object(start + 1, 1, "", "event" if stream else "root")
-        return {} if stream and (end != len(self.text) or value is OMITTED) else value
+        if self.text[start:start + 1] == "{":
+            self._node()
+            value, end, _ = self._object(start + 1, 1, "", "event" if stream else "root")
+        else:
+            _, end = self._value(start, 0, "", "")
+            value = {}
+        self.complete = end == len(self.text)
+        if stream and not self.complete:
+            return None
+        return {} if value is OMITTED else value

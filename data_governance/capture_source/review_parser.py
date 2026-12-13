@@ -240,7 +240,7 @@ class ReviewParser:
             return
         limit = self._scan_limits(text)
         if limit:
-            payload = self._recover_limited_json(text, limit)
+            payload = self._recover_limited_json(text, limit, transport_ended=transport_ended)
         else:
             try:
                 payload = _json(text)
@@ -250,23 +250,14 @@ class ReviewParser:
                     self._diagnostic("malformed_json", "Captured payload is not valid supported JSON.", "")
                     return
                 payload, pointer = _object_prefix(text)
-                self._inventory_unknown = True
-                if transport_ended:
-                    self._view["status"] = "failed"
-                    self._diagnostic(
-                        "malformed_json", "Transport ended with incomplete or invalid response JSON.", pointer,
-                    )
-                    selected_fields = (
-                        "output", "error", "incomplete_details", "tools", "instructions",
-                        "conversation", "previous_response_id",
-                    )
-                    if payload.get("status") == "completed" and not any(payload.get(key) for key in selected_fields):
-                        # An isolated completion label does not resolve a truncated response.
-                        payload.pop("status")
-                else:
-                    self._diagnostic(
-                        "incomplete_json", "The retained prefix does not contain a complete JSON response.", pointer,
-                    )
+                self._report_json_prefix(pointer, transport_ended)
+        if transport_ended and self._view["status"] == "failed" and isinstance(payload, dict):
+            selected_fields = (
+                "output", "error", "incomplete_details", "tools", "instructions", "conversation", "previous_response_id",
+            )
+            if payload.get("status") == "completed" and not any(payload.get(key) for key in selected_fields):
+                # An isolated completion label does not resolve a truncated response.
+                payload.pop("status")
         request_keys = {"input", "instructions", "tools", "previous_response_id", "conversation"}
         responses_shape = isinstance(payload, dict) and (
             bool(request_keys & payload.keys()) if self.phase == "request"
@@ -338,15 +329,30 @@ class ReviewParser:
                     )
         self._seen_item_ids.clear()
 
-    def _recover_limited_json(self, text, limit, *, stream=False):
+    def _report_json_prefix(self, pointer, transport_ended):
+        self._inventory_unknown = True
+        if transport_ended:
+            self._view["status"] = "failed"
+            self._diagnostic("malformed_json", "Transport ended with incomplete or invalid JSON.", pointer)
+        else:
+            self._diagnostic("incomplete_json", "The retained prefix does not contain complete JSON.", pointer)
+
+    def _recover_limited_json(self, text, limit, *, stream=False, transport_ended=False):
         def report(code, pointer):
             if self.phase == "request" and pointer in {"/input", "/instructions"}:
                 self._matching_limited = True
             self._diagnostic_limit_once(code, "JSON interpretation reached a structural resource limit.", pointer)
 
-        payload = JsonRecovery(text, self.limits, _JSON_DECODER, report).payload(stream=stream)
+        recovery = JsonRecovery(text, self.limits, _JSON_DECODER, report)
+        payload = recovery.payload(stream=stream)
         if limit not in self._omission_codes:
             report(limit, "")
+        if not recovery.complete:
+            pointer = recovery.failure_pointer or ""
+            if stream:
+                self._diagnostic("malformed_sse_event", "Completed SSE data is not valid supported JSON.", pointer)
+            else:
+                self._report_json_prefix(pointer, transport_ended)
         return payload
 
     def _diagnostic_limit_once(self, code, message, pointer):
