@@ -65,6 +65,11 @@ def load_rules_source() -> dict[str, Any]:
     source = rules_source()
     try:
         return _catalog.load_rules_source(source)
+    except _catalog.ReservedRuleId as exc:
+        # An operator's rule named org/... or agent/... would be read as a written rule (the
+        # verdict answers a written rule's outcome as a block): the catalogue is refused, as a
+        # missing one is (#419's re-review).
+        raise CatalogUnavailable(str(exc)) from None
     except CatalogUnavailable:
         if config.RULES_SOURCE:
             hint = (

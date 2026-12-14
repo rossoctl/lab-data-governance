@@ -207,7 +207,10 @@ the agent named `namespace/name` (section 1, "Agents").
 - **An agent's scope.** dg adds `{"agent_name": …}` from the scope to every rule's `processing_agents`; a rule that
   names another agent is refused.
 - **Rule ids.** `rule_id` is the writer's, unique within the write. dg keys a written rule as `org/<rule_id>` or
-  `agent/<namespace>:<name>/<rule_id>`, and a decision's `triggered_rules` uses those keys.
+  `agent/<namespace>:<name>/<rule_id>`, and a decision's `triggered_rules` uses those keys. The two prefixes are
+  reserved: an operator's catalogue (the shipped one, `RISK_RULES_SOURCE`, a bundle compiled from a file) naming a
+  rule `org/...` or `agent/...` is refused when it is loaded or compiled (the API answers 503), so a rule's id alone
+  tells a written rule from an operator's, and an operator rule's outcome is always answered as it is.
 - **What is enforced.** The organisation's rules and every agent's rules, combined most restrictive. When no rule
   fires, the fallback (`unknown_behavior_enforcement_type`, `allow`) applies. While no organisation write exists, dg
   enforces the shipped catalogue as today; once one exists, the organisation's rules replace it. A sentence that means

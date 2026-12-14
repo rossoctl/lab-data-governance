@@ -169,3 +169,30 @@ def test_an_alert_reads_the_written_rules_in_its_own_transaction(written_policy:
     finally:
         db.close_pool()
         db.configure(written_policy)
+
+
+def test_an_operator_rule_may_not_take_a_written_rule_s_prefix(tmp_path, monkeypatch) -> None:
+    """#419's re-review: an operator rule named org/legacy whose outcome is mask was answered as a block, written
+    policies off. The prefixes are reserved: such a catalogue is refused (the API's 503), never served."""
+    envelope = json.loads(json.dumps(catalog.load_rules_source()))
+    envelope["rules"][0]["rule_id"] = "org/legacy"
+    envelope["rules"][0]["rule_decision"]["enforcement_type"] = "mask"
+    path = tmp_path / "rules_source.json"
+    path.write_text(json.dumps(envelope))
+    monkeypatch.setattr(catalog, "_RULES_SOURCE", path)
+    monkeypatch.setattr(risk_config, "WRITTEN_POLICIES", False)
+    with pytest.raises(catalog.CatalogUnavailable, match="reserved"):
+        catalog.load_rules_source()
+    assert TestClient(build_app(publish_written_rules=False)).get("/risk/rules").status_code == 503
+
+
+@pytest.mark.parametrize("rules, outcome, verdict", [
+    (["DG-001"], "mask", "mask"),                     # an operator rule keeps its outcome
+    (["DG-001", "DG-002"], "redact", "redact"),
+    (["org/R1"], "mask", "block"),                    # a written rule's soft outcome is a block
+    (["agent/team1:bot/R1", "DG-001"], "mask", "block"),
+])
+def test_the_verdict_keeps_an_operator_rule_s_outcome(rules, outcome, verdict) -> None:
+    from data_governance.risk.api.verdict_routes import _verdict
+
+    assert _verdict(outcome, rules) == verdict
