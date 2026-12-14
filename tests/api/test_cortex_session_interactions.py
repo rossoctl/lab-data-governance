@@ -115,8 +115,8 @@ def _proposals(api, owner):
     ]
 
 
-def _child_claims(name="/root/reviewer", turn="original"):
-    return {"agent_name": name, "parent_thread_id": "parent", "parent_turn_id": turn}
+def _child_claims(name="/root/reviewer", turn="original", parent="parent"):
+    return {"agent_name": name, "parent_thread_id": parent, "parent_turn_id": turn}
 
 
 def _reading_view(api):
@@ -146,7 +146,7 @@ def test_spawn_groups_whole_child_thread_and_keeps_authoritative_message_pair(ap
         later = _capture(
             api, process, "child-later", thread="reviewer", turn_id="child-later", items=[message],
             output=[_call("exec", name="exec_command", namespace="functions")],
-            **_child_claims(turn="later"),
+            **_child_claims(turn="later", parent="followup-sender"),
         )
         exec_tool, = _proposals(api, later)
         rows = _reading_view(api)

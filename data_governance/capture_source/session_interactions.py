@@ -210,16 +210,16 @@ def _thread_anchors(
 ) -> tuple[dict[UUID, str], dict[str, str]]:
     threads_by_name: dict[str, set[UUID]] = defaultdict(set)
     names_by_thread: dict[UUID, set[str]] = defaultdict(set)
-    parents_by_thread: dict[UUID, set[str]] = defaultdict(set)
+    parents_for_turn: dict[tuple[UUID, str], set[str]] = defaultdict(set)
     claims: dict[tuple[str, str, str], set[UUID]] = defaultdict(set)
     for ctx in contexts:
         if ctx.agent_name:
             threads_by_name[ctx.agent_name].add(ctx.thread_key)
             names_by_thread[ctx.thread_key].add(ctx.agent_name)
-        if ctx.parent_thread_id:
-            parents_by_thread[ctx.thread_key].add(ctx.parent_thread_id)
-        if ctx.agent_name and ctx.parent_thread_id and ctx.parent_turn_id:
-            claims[ctx.agent_name, ctx.parent_thread_id, ctx.parent_turn_id].add(ctx.thread_key)
+        if ctx.parent_thread_id and ctx.parent_turn_id:
+            parents_for_turn[ctx.thread_key, ctx.parent_turn_id].add(ctx.parent_thread_id)
+            if ctx.agent_name:
+                claims[ctx.agent_name, ctx.parent_thread_id, ctx.parent_turn_id].add(ctx.thread_key)
 
     spawns_by_name: dict[str, set[str]] = defaultdict(set)
     for spawn, paths in results.items():
@@ -239,7 +239,7 @@ def _thread_anchors(
         if (
             claims[name, origin.thread_id, origin.turn_id] == {thread}
             and names_by_thread[thread] == {name}
-            and parents_by_thread[thread] == {origin.thread_id}
+            and parents_for_turn[thread, origin.turn_id] == {origin.thread_id}
             and thread != origin.thread_key
         ):
             anchors[thread] = spawn
