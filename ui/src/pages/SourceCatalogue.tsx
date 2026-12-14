@@ -32,10 +32,12 @@ function Loading({ label }: { label: string }) {
   );
 }
 
-export function SourceCatalogue({ url, kind }: { url: string; kind: 'source' | 'session' }) {
+export function SourceCatalogue({ url, kind }: { url: string; kind: 'source' | 'session' | 'thread' }) {
   const isSource = kind === 'source';
-  const catalogue = isSource ? 'Sources' : 'Sessions';
-  const details = isSource ? 'Source details' : 'Session details';
+  const isThread = kind === 'thread';
+  const label = { source: 'Source', session: 'Session', thread: 'Thread' }[kind];
+  const catalogue = label + 's';
+  const details = label + ' details';
   const panelId = 'source-catalogue-details';
   const navigate = useNavigate();
   const [parameters, setParameters] = useSearchParams();
@@ -49,7 +51,7 @@ export function SourceCatalogue({ url, kind }: { url: string; kind: 'source' | '
   const missing = !validSelection || detail.error?.status === 404 || detail.error?.status === 410 ||
     (detail.isSuccess && !detail.data.data);
   const item = missing ? undefined : detail.data?.data;
-  const openLink = item && detail.data?.links.self;
+  const openLink = item && (isThread ? detail.data?.links.exchanges : detail.data?.links.self);
   const rows = list.data?.items ?? [];
   const next = list.isError ? undefined : list.data?.links.next;
   const selectedButton = useRef<HTMLButtonElement>(null);
@@ -88,20 +90,26 @@ export function SourceCatalogue({ url, kind }: { url: string; kind: 'source' | '
     select();
   }
 
-  const columns = isSource
-    ? ['Source', 'Type', 'Sessions', 'Last observed']
-    : ['Session', 'Threads', 'Exchanges', 'Last observed'];
+  const columns = {
+    source: ['Type', 'Sessions'],
+    session: ['Threads', 'Exchanges'],
+    thread: ['Exchanges'],
+  }[kind];
   const fields: [string, ReactNode][] = [];
   if (item) {
     if (isSource) {
       fields.push(['Type', sourceType(item.source_type)], ['Source ID', <code>{item.id}</code>],
         ['Sessions', count(item.counts?.sessions, 'session')]);
     } else {
-      fields.push(['Reported session ID', <code>{item.reported_id ?? '—'}</code>],
-        ['Threads', count(item.counts?.threads, 'thread')], ['Exchanges', count(item.counts?.exchanges, 'exchange')]);
+      fields.push([`Reported ${kind} ID`, <code>{item.reported_id ?? '—'}</code>]);
+      if (!isThread) fields.push(['Threads', count(item.counts?.threads, 'thread')]);
+      fields.push(['Exchanges', count(item.counts?.exchanges, 'exchange')]);
     }
     fields.push(['First observed', <Observed value={item.first_observed_at} />],
       ['Last observed', <Observed value={item.last_observed_at} />]);
+    if (isThread && item.parent_thread_id) {
+      fields.push(['Parent thread', <code>{item.parent_thread_id}</code>]);
+    }
     if (isSource && item.harness?.name) {
       fields.push(['Reported harness', [item.harness.name, item.harness.version].filter(Boolean).join(' ')]);
     }
@@ -123,27 +131,30 @@ export function SourceCatalogue({ url, kind }: { url: string; kind: 'source' | '
             <StackItem>
               {rows.length ? (
                 <Table aria-label={catalogue} variant="compact" gridBreakPoint="grid-md">
-                  <Thead><Tr>{columns.map(column => <Th key={column}>{column}</Th>)}</Tr></Thead>
+                  <Thead><Tr><Th>{label}</Th>{columns.map(column => <Th key={column}>{column}</Th>)}<Th>Last observed</Th></Tr></Thead>
                   <Tbody>
                     {rows.map(row => {
                       const active = row.id === selected;
                       const destination = sourceUiPath(row.links?.self ?? `${url}/${row.id}`);
                       return (
                         <Tr key={row.id} {...rowProps(active)} className="dg-catalogue-row" aria-selected={active}
-                          onClick={event => selectRow(event, row.id)} onDoubleClick={() => navigate(destination, { state: FOCUS_CATALOGUE_DESTINATION })}>
-                          <Td dataLabel={columns[0]} modifier="breakWord">
+                          onClick={event => selectRow(event, row.id)}
+                          onDoubleClick={isThread ? undefined : () => navigate(destination, { state: FOCUS_CATALOGUE_DESTINATION })}>
+                          <Td dataLabel={label} modifier="breakWord">
                             <Button variant="link" isInline aria-expanded={active}
                               aria-controls={active ? panelId : undefined} innerRef={active ? selectedButton : undefined}>
-                              {isSource ? sourceName(row) : row.reported_id ?? row.id}
+                              {isSource ? sourceName(row) : (isThread ? row.agent_name : undefined) ?? row.reported_id ?? row.id}
                             </Button>
                           </Td>
-                          <Td dataLabel={columns[1]}>
-                            {isSource ? sourceType(row.source_type) : count(row.counts?.threads, 'thread')}
-                          </Td>
-                          <Td dataLabel={columns[2]}>
+                          {!isThread && (
+                            <Td dataLabel={columns[0]}>
+                              {isSource ? sourceType(row.source_type) : count(row.counts?.threads, 'thread')}
+                            </Td>
+                          )}
+                          <Td dataLabel={columns.at(-1)}>
                             {isSource ? count(row.counts?.sessions, 'session') : count(row.counts?.exchanges, 'exchange')}
                           </Td>
-                          <Td dataLabel={columns[3]}><Observed value={row.last_observed_at} /></Td>
+                          <Td dataLabel="Last observed"><Observed value={row.last_observed_at} /></Td>
                         </Tr>
                       );
                     })}
@@ -195,7 +206,7 @@ export function SourceCatalogue({ url, kind }: { url: string; kind: 'source' | '
               {openLink && (
                 <StackItem>
                   <Link to={sourceUiPath(openLink)} className="pf-v5-c-button pf-m-primary" state={FOCUS_CATALOGUE_DESTINATION}>
-                    Open {kind}
+                    {isThread ? 'View exchanges' : `Open ${kind}`}
                   </Link>
                 </StackItem>
               )}

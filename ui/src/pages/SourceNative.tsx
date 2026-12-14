@@ -192,6 +192,18 @@ export function SourceSessionView({ url, source }: { url: string; source: string
   );
 }
 
+export function SourceEntitiesView({ url, legacyInteractionsUrl }: { url: string; legacyInteractionsUrl?: string }) {
+  const { selection, select } = useNativeSelection(url, ...(legacyInteractionsUrl ? [legacyInteractionsUrl] : []));
+  return (
+    <Stack hasGutter>
+      <StackItem><EntityCatalogue url={url} selectedId={selection?.split('/').at(-1) ?? null} select={select} /></StackItem>
+      {selection && (
+        <StackItem><SourceNativeDetail key={selection} url={selection} onClose={() => select()} /></StackItem>
+      )}
+    </Stack>
+  );
+}
+
 export function SourceNativeViews({ interactionsUrl, entitiesUrl, sessionsUrl }: {
   interactionsUrl: string;
   entitiesUrl: string;

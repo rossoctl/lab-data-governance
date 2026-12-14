@@ -171,7 +171,7 @@ class Browse:
             """,
             params,
         )
-        return [
+        items = [
             {
                 "id": identifier.hex if isinstance(identifier, UUID) else identifier,
                 "reported_id": json.loads(legacy_content)["reported_identity"].get(field)
@@ -179,6 +179,43 @@ class Browse:
             } | _summary(tuple(values))
             for identifier, _, _, *values, reported, legacy_content in rows
         ]
+        if kind == "threads" and items:
+            self._add_thread_labels(items)
+        return items
+
+    def _add_thread_labels(self, items: list[dict]) -> None:
+        # Read all captured claims for the page's threads. A later turn may
+        # provide the name or parent that was absent on the representative.
+        rows = self.tx.fetch_all(
+            f"""
+            WITH inputs AS ({_INPUTS}), contexts AS (
+                SELECT DISTINCT thread_key, context_id FROM inputs WHERE thread_key = ANY(%(keys)s)
+            ), identities AS (
+                SELECT contexts.thread_key, COALESCE(label.reported_context, convert_from(label.content, 'UTF8')::jsonb)
+                    ->'reported_identity' AS identity
+                FROM contexts JOIN capture_interpretations label ON label.capture_id = contexts.context_id
+            ), claims AS (
+                SELECT thread_key, CASE WHEN btrim(identity->>'agent_name') <> ''
+                           THEN identity->>'agent_name' END AS agent_name,
+                       CASE WHEN btrim(identity->>'parent_thread_id') <> ''
+                             AND identity->>'parent_thread_id' <> identity->>'thread_id'
+                           THEN identity->>'parent_thread_id' END AS parent_thread_id
+                FROM identities
+            )
+            SELECT thread_key,
+                   CASE WHEN count(DISTINCT agent_name) = 1 THEN min(agent_name) END,
+                   CASE WHEN count(DISTINCT parent_thread_id) = 1 THEN min(parent_thread_id) END
+            FROM claims GROUP BY thread_key
+            """,
+            self.params | {"keys": [UUID(item["id"]) for item in items]},
+        )
+        by_id = {identifier.hex: (agent_name, parent) for identifier, agent_name, parent in rows}
+        for item in items:
+            agent_name, parent = by_id.get(item["id"], (None, None))
+            if agent_name is not None:
+                item["agent_name"] = agent_name
+            if parent is not None:
+                item["parent_thread_id"] = parent
 
     def captures_page_state(self) -> tuple[int, int]:
         # The cursor depends on exchange order and membership. Saving a

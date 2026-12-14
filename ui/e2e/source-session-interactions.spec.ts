@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 
-test('read two spawned threads in observation order and follow their evidence', async ({ page, request }) => {
+test('inspect a returning thread and follow its exchanges and interactions', async ({ page, request }) => {
   test.skip(process.env.DG_CAPTURE_E2E !== '1', 'Requires a local DG API and running capture processor.');
 
   const instance = `session-tree-${Date.now()}`;
@@ -49,27 +49,65 @@ test('read two spawned threads in observation order and follow their evidence', 
   await capture('second-spawn', root, [report('reviewer-spawn', 'reviewer')], [propose('calculator-spawn', 'spawn_agent')]);
   await capture('calculator-initial', child('calculator', 'calculator-turn'));
   await capture('calculator-return', root, [report('calculator-spawn', 'calculator')]);
+  let session = '';
+  await expect.poll(async () => {
+    const sessions = await request.get(`${source}/sessions`);
+    if (!sessions.ok()) return false;
+    const captured = (await sessions.json()).items.find((item: { reported_id: string }) => item.reported_id === instance);
+    if (!captured) return false;
+    session = captured.links.self;
+    return captured.counts.exchanges === 5;
+  }, { timeout: 15_000 }).toBe(true);
+
+  await page.goto('/ui/sources/cortex');
+  const sessions = page.getByRole('grid', { name: 'Sessions', exact: true });
+  const row = sessions.getByRole('row').filter({ has: page.getByRole('button', { name: instance, exact: true }) });
+  await row.getByRole('gridcell', { name: '5 exchanges', exact: true }).dblclick();
+  const threads = page.getByRole('grid', { name: 'Threads', exact: true });
+  await expect(threads.locator('tbody tr')).toHaveCount(3);
+  await expect(threads.getByRole('button', { name: '/root', exact: true })).toBeVisible();
+  await expect(threads.getByRole('button', { name: '/root/calculator', exact: true })).toBeVisible();
+  const reviewer = threads.getByRole('row').filter({
+    has: page.getByRole('button', { name: '/root/reviewer', exact: true }),
+  });
+  const reviewerCount = reviewer.getByRole('gridcell', { name: '1 exchange', exact: true });
+  const lastActivity = reviewer.locator('time');
+  const originalActivity = await lastActivity.getAttribute('datetime');
+  expect(originalActivity).toMatch(/^20/);
+  await reviewerCount.click();
+  const threadDetails = page.getByRole('complementary', { name: 'Thread details' });
+  await expect(threadDetails.getByText('reviewer', { exact: true })).toBeVisible();
+  await expect(threadDetails.getByText('Parent thread', { exact: true })).toBeVisible();
+  await expect(threadDetails.getByText('root', { exact: true })).toBeVisible();
+  const threadBookmark = page.url();
+
   await capture('followup', { ...root, turn_id: 'followup-turn' }, undefined, [propose('reviewer-followup', 'followup_task')]);
   await capture('reviewer-followed-up', child('reviewer', 'reviewer-new-turn', 'followup-turn'), [{
     type: 'agent_message', id: 'review-note', author: '/root/reviewer', recipient: '/root',
     content: [{ type: 'input_text', text: 'I reviewed the totals.' }],
   }]);
 
-  let session = '';
-  await expect.poll(async () => {
-    const sessions = await request.get(`${source}/sessions`);
-    if (!sessions.ok()) return false;
-    session = (await sessions.json()).items.find((item: { reported_id: string }) => item.reported_id === instance)?.links.self;
-    if (!session) return false;
-    const read = await request.get(`${session}/interactions`);
-    if (!read.ok()) return false;
-    const { items } = await read.json();
-    return items.length === 12 && items.some((item: { spawned_agent_name?: string }) => item.spawned_agent_name === '/root/reviewer');
-  }, { timeout: 15_000 }).toBe(true);
+  await expect(reviewer.getByRole('gridcell', { name: '2 exchanges', exact: true })).toBeVisible();
+  await expect(lastActivity).not.toHaveAttribute('datetime', originalActivity!);
+  await expect(threads.locator('tbody tr')).toHaveCount(3);
+  await expect(threadDetails.getByText('2 exchanges', { exact: true })).toBeVisible();
+  await expect(threadDetails.getByText('First observed', { exact: true })).toBeVisible();
+  await expect(threadDetails.getByText('Last observed', { exact: true })).toBeVisible();
+  await expect(page).toHaveURL(threadBookmark);
+  await page.reload();
+  await expect(threadDetails.getByText('reviewer', { exact: true })).toBeVisible();
 
-  // Include this test alongside suites that insert other Source sessions.
-  await page.goto(`/ui/sources/cortex?session=${session.split('/').at(-1)}`);
-  await expect(page.getByRole('link', { name: `Session ${instance}` })).toBeVisible();
+  await threadDetails.getByRole('link', { name: 'View exchanges' }).click();
+  const exchanges = page.getByRole('grid', { name: 'Exchanges', exact: true });
+  await expect(exchanges.getByRole('link', { name: 'reviewer-initial' })).toBeVisible();
+  await expect(exchanges.getByRole('link', { name: 'reviewer-followed-up' })).toBeVisible();
+  await expect(exchanges.locator('tbody tr')).toHaveCount(2);
+
+  await page.goto('/ui/sources/cortex');
+  await row.getByRole('gridcell', { name: '7 exchanges', exact: true }).click();
+  await page.getByRole('link', { name: 'Open session', exact: true }).click();
+  await expect(threads.locator('tbody tr')).toHaveCount(3);
+  await page.getByRole('link', { name: 'Interactions', exact: true }).click();
   const table = page.getByRole('grid', { name: 'Session interactions' });
   const rows = table.locator('tbody tr');
   await expect(rows.first()).toContainText('/root');
@@ -121,16 +159,27 @@ test('read two spawned threads in observation order and follow their evidence', 
   await page.goBack();
   await expect(page).toHaveURL(selected);
 
-  await page.getByRole('link', { name: 'All source interactions (newest first)' }).click();
+  const bareBookmark = new URL(selected);
+  bareBookmark.pathname = bareBookmark.pathname.slice(0, -'/interactions'.length);
+  await page.goto(bareBookmark.href);
+  await expect(page).toHaveURL(selected);
+  await expect(original).toBeVisible();
+
+  const legacyBookmark = new URL(selected);
+  legacyBookmark.pathname = '/ui/sources/cortex';
+  legacyBookmark.searchParams.set('session', session.split('/').at(-1)!);
+  await page.goto(legacyBookmark.href);
+  await expect(laterReviewer.getByRole('link')).toHaveAttribute('aria-current', 'true');
+  await expect(original).toBeVisible();
+
+  await page.goto('/ui/sources/cortex/interactions');
   const catalogue = page.getByRole('grid', { name: 'Interactions', exact: true });
   await expect(catalogue).toContainText(model('another-session'));
   await expect(catalogue).toContainText('spawn_agent');
-  await page.goBack();
-  await expect(table).toBeVisible();
+  await page.goto(selected);
   await original.click();
   await expect(page.getByRole('heading', { name: 'Exchange reviewer-followed-up' })).toBeVisible();
   await page.getByRole('link', { name: 'Session', exact: true }).click();
   await expect(page.getByRole('heading', { name: `Session ${instance}` })).toBeVisible();
-  await expect(table.locator('tbody tr').first()).toContainText(model('opening'));
-  await expect(page.getByRole('grid', { name: 'Exchanges', exact: true })).toContainText('reviewer-followed-up');
+  await expect(threads.locator('tbody tr')).toHaveCount(3);
 });

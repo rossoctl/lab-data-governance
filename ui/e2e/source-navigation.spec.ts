@@ -44,8 +44,8 @@ test('browse a saved exchange through Sources while Traces remains available', a
     .getByRole('button', { name: instance, exact: true }).click();
   await page.getByRole('link', { name: 'Open session', exact: true }).click();
   const session = page.url();
-  await page.getByRole('link', { name: 'Threads', exact: true }).click();
-  await page.getByRole('link', { name: 'browser-thread', exact: true }).click();
+  await page.getByRole('button', { name: 'browser-thread', exact: true }).click();
+  await page.getByRole('link', { name: 'View exchanges', exact: true }).click();
   await page.getByRole('link', { name: 'browser-exchange', exact: true }).click();
   await expect(page.getByText('Browser navigation fixture', { exact: true })).toBeVisible();
   await page.getByRole('tab', { name: 'Response' }).click();
@@ -70,7 +70,7 @@ test('browse a saved exchange through Sources while Traces remains available', a
   await expect(observations.getByRole('listitem').first()).toBeVisible();
   expect(await observations.getByRole('listitem').count()).toBeGreaterThan(1);
   await page.goto(session);
-  await expect(page.getByRole('link', { name: 'browser-exchange', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'browser-thread', exact: true })).toBeVisible();
   await page.getByRole('link', { name: 'Traces', exact: true }).click();
   await expect(page).toHaveURL(/\/ui\/traces$/);
 });
@@ -143,6 +143,8 @@ test('configured Sources of the same type keep captured sessions and counts sepa
     .toHaveText(instance);
   await details.getByRole('link', { name: 'Open session', exact: true }).click();
   await expect(page).toHaveURL(`/ui/sources/support-staging/sessions/${supportShared.id}`);
+  await page.getByRole('button', { name: 'shared-thread', exact: true }).click();
+  await page.getByRole('link', { name: 'View exchanges', exact: true }).click();
   const exchanges = page.getByRole('grid', { name: 'Exchanges', exact: true });
   await expect(exchanges.getByRole('link', { name: 'second-support-exchange', exact: true })).toBeVisible();
   await expect(exchanges.getByRole('link', { name: 'shared-exchange', exact: true })).toBeVisible();
