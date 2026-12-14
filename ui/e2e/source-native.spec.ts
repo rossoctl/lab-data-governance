@@ -116,9 +116,16 @@ test('Source entity catalogue opens a declaration-only tool and its original ite
   }).toBe(true);
 
   await page.goto('/ui/sources/cortex');
-  await page.getByRole('link', { name: 'Entities', exact: true }).click();
+  const sourceNav = page.getByRole('navigation', { name: 'Source views' });
+  await expect(sourceNav).toBeVisible();
+  await expect(sourceNav.getByRole('link', { name: 'Native interactions', exact: true })).toHaveCount(0);
+  await sourceNav.getByRole('link', { name: 'Entities', exact: true }).click();
   await expect(page).toHaveURL('/ui/sources/cortex/entities');
   const grid = page.getByRole('grid', { name: 'Entities' });
+  await expect(grid).toBeVisible();
+  for (const tab of ['Interactions', 'Graph', 'Diagram']) {
+    await expect(page.getByRole('tab', { name: tab, exact: true })).toHaveCount(0);
+  }
   for (let number = 1; number < targetPage; number++) {
     const previous = page.url();
     await page.getByRole('button', { name: 'Next page', exact: true }).click();

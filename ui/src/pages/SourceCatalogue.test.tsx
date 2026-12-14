@@ -87,7 +87,7 @@ it('selects Source and Session rows without navigating, and keeps their selectio
   const sessionTable = await screen.findByRole('grid', { name: 'Sessions' });
   expect(location()).toBe('/sources/cortex');
   expect(screen.getByRole('heading', { name: 'Bookshop pilot' })).toHaveFocus();
-  expect(screen.getByRole('link', { name: 'Native interactions' })).toHaveAttribute('href', '/sources/cortex/interactions');
+  expect(screen.queryByRole('link', { name: 'Native interactions' })).not.toBeInTheDocument();
 
   const sessionName = within(sessionTable).getByRole('button', { name: opening.reported_id });
   sessionName.focus();

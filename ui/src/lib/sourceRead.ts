@@ -11,6 +11,8 @@ export type CatalogueItem = {
   id: string;
   reported_id?: string;
   display_name?: string;
+  agent_name?: string;
+  parent_thread_id?: string;
   source_type?: string;
   first_observed_at?: string | null;
   last_observed_at?: string | null;
