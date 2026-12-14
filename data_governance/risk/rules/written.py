@@ -121,13 +121,16 @@ def _opa_client(base_url: str | None) -> Iterator[_opa.OpaClient]:
         yield _opa.OpaClient(http_client=http, decision_path=config.OPA_DECISION_PATH, max_retries=0)
 
 
-def write(body: Any, *, scope_kind: str, agent_name: str = "", base_url: str | None = None) -> Write:
+def write(body: Any, *, scope_kind: str, agent_name: str = "", base_url: str | None = None,
+          may_replace: Any = None) -> Write:
     """Check, compose, compile, publish and store one write (module docstring).
-    Raises :class:`WriteRefused` or :class:`PublishFailed`, and then nothing has
-    changed."""
+    Raises :class:`WriteRefused` or :class:`PublishFailed` (or what *may_replace* raised:
+    sentry's ``RuleStore.replace`` calls it with the scope's stored writer, under its write
+    lock, on its own connection), and then nothing has changed."""
     with _opa_client(base_url) as opa:
         composed = write_and_publish(
-            store(), body, scope_kind=scope_kind, agent_name=agent_name, opa=opa, policy_id=config.OPA_POLICY_ID
+            store(), body, scope_kind=scope_kind, agent_name=agent_name, opa=opa, policy_id=config.OPA_POLICY_ID,
+            may_replace=may_replace,
         )
     new = composed.stored(scope_kind, agent_name)
     assert new is not None
@@ -144,24 +147,31 @@ _COMPOSED_LOCK = threading.Lock()
 _COMPOSED: tuple[tuple[Any, ...], dict[str, Any]] | None = None
 
 
-def effective_policy() -> dict[str, Any]:
+def effective_policy(tx: db.Transaction | None = None) -> dict[str, Any]:
     """The policy OPA decides with, composed from what is stored (sentry's ``composed()``):
     the organisation's rules (the catalogue's until one is written) and every agent's, each
     keyed by its scope. Composed (and compiled) only when the store or the catalogue changed
     since the last call: the key is the stored rows' digest and the catalogue envelope sentry
     holds (the same object while its file is unchanged). Read it, never change it. Raises
-    what reading the store raises."""
+    what reading the store raises.
+
+    *tx*, when given, is the caller's open transaction: the store is read on its connection,
+    so a caller inside a transaction (the alerts) never takes a second connection from the
+    pool (#419's re-review)."""
     global _COMPOSED
     source = catalog.rules_source()
     envelope = catalog.load_rules_source()
-    with db.transaction() as tx:
+    if tx is None:
+        with db.transaction() as own:
+            version = tuple(own.fetch_one(_STORE_VERSION_SQL))
+    else:
         version = tuple(tx.fetch_one(_STORE_VERSION_SQL))
     key = (str(source), version)
     with _COMPOSED_LOCK:
         held = _COMPOSED
     if held is not None and held[0] == key and held[1]["_envelope"] is envelope:
         return held[1]["policy"]
-    policy = store().composed().policy
+    policy = (store().composed() if tx is None else store().composed(tx.connection)).policy
     with _COMPOSED_LOCK:
         _COMPOSED = (key, {"_envelope": envelope, "policy": policy})
     return policy

@@ -35,20 +35,17 @@ from starlette.requests import Request
 from starlette.responses import Response
 from starlette.routing import BaseRoute, Route
 
-from data_governance import db
 from data_governance.risk import destinations
 from data_governance.risk.api import http, writers
 from data_governance.risk.rules import agents, written
 
 log = logging.getLogger(__name__)
 
-# A scope's owner is checked and its write made under one lock: this process's writes
-# one at a time (so a waiting write holds no connection), and every replica's through
-# a transaction-scoped advisory lock held until the write is done. Never sentry's
-# writers' lock, which its store takes on a connection of its own.
+# This process's writes one at a time, so a waiting write holds no connection. A scope's
+# owner is checked inside the write itself (sentry's may_replace), under sentry's writers'
+# advisory lock and on the store's own connection: every replica's writes are serialised
+# there, and one write takes one connection (#419's re-review).
 _SCOPE_LOCK = threading.Lock()
-_SCOPE_LOCK_SQL = "SELECT pg_advisory_xact_lock(hashtextextended('dg:written-rules:owner', 0))"
-_SCOPE_WRITER_SQL = "SELECT writer FROM written_rules WHERE scope_kind = %s AND agent_name = %s"
 
 
 class _Forbidden(Exception):
@@ -77,13 +74,16 @@ def _writer(request: Request) -> str | Response:
 
 def _write_owned(body: dict, *, writer: str, scope_kind: str, agent_name: str) -> written.Write:
     """:func:`written.write` of *body* as *writer*, refused (:class:`_Forbidden`) when
-    another writer's policy is stored for the scope."""
-    with _SCOPE_LOCK, db.transaction() as tx:
-        tx.execute(_SCOPE_LOCK_SQL)
-        row = tx.fetch_one(_SCOPE_WRITER_SQL, (scope_kind, agent_name))
-        if row is not None and row[0] != writer:
-            raise _Forbidden(f"this scope's policy was written by {row[0]!r}; only it may replace it")
-        return written.write({**body, "writer": writer}, scope_kind=scope_kind, agent_name=agent_name)
+    another writer's policy is stored for the scope: checked by the store, under its writers'
+    lock, before anything is composed or published."""
+
+    def may_replace(stored_writer: str | None) -> None:
+        if stored_writer is not None and stored_writer != writer:
+            raise _Forbidden(f"this scope's policy was written by {stored_writer!r}; only it may replace it")
+
+    with _SCOPE_LOCK:
+        return written.write({**body, "writer": writer}, scope_kind=scope_kind, agent_name=agent_name,
+                             may_replace=may_replace)
 
 
 async def _body(request: Request) -> Any:

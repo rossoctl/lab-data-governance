@@ -76,33 +76,34 @@ def load_rules_source() -> dict[str, Any]:
         raise CatalogUnavailable(f"rule catalog not found at {source}: {hint}") from None
 
 
-def effective_rules_source() -> dict[str, Any]:
+def effective_rules_source(tx: Any = None) -> dict[str, Any]:
     """The rules dg enforces (module docstring): with written policies off, the catalogue
     file's envelope; with them on, the composed policy's (its ``version`` the composed
     version OPA's decisions carry). Raises what reading the store raises: never the
     shipped rules in place of written ones: a store that cannot be read is
-    :class:`CatalogUnavailable` (the API's 503), as a missing catalogue file is."""
+    :class:`CatalogUnavailable` (the API's 503), as a missing catalogue file is. *tx*, a caller's
+    open transaction, is the one the store is read in (:func:`written.effective_policy`)."""
     envelope = load_rules_source()  # the missing-file message names dg's setting
     if not config.WRITTEN_POLICIES:
         return envelope
     from data_governance.risk.rules import written  # noqa: PLC0415 — written imports this module
 
     try:
-        return written.effective_policy()
+        return written.effective_policy(tx)
     except CatalogUnavailable:
         raise
     except Exception as exc:  # noqa: BLE001 — any failure to read the store fails closed
         raise CatalogUnavailable(f"the written rules could not be read ({type(exc).__name__})") from exc
 
 
-def served_source() -> _catalog.Source:
+def served_source(tx: Any = None) -> _catalog.Source:
     """What sentry's catalogue functions read for the rules served: the catalogue file (its
     path, or ``None`` for the shipped one) with written policies off, else the composed
     policy's envelope, in memory (sentry's ``Source`` takes either, s-and-p-team/sentry#23)."""
     if not config.WRITTEN_POLICIES:
         load_rules_source()  # the missing-file message names dg's setting
         return rules_source()
-    return effective_rules_source()
+    return effective_rules_source(tx)
 
 
 def bundle_version(*, source: _catalog.Source = None) -> str:
@@ -110,11 +111,12 @@ def bundle_version(*, source: _catalog.Source = None) -> str:
     return _catalog.bundle_version(source=served_source() if source is None else source)
 
 
-def rules_by_id(*, source: _catalog.Source = None) -> dict[str, dict[str, Any]]:
+def rules_by_id(*, source: _catalog.Source = None, tx: Any = None) -> dict[str, dict[str, Any]]:
     """Every rule served, flattened, by ``rule_id``: one read for a caller that looks
-    many up (the metrics, the alerts)."""
+    many up (the metrics, the alerts). *tx*: a caller inside a transaction reads the store
+    in it (:func:`served_source`), never on a second connection."""
     found: dict[str, dict[str, Any]] = {}
-    for rule in _catalog.list_rules(source=served_source() if source is None else source):
+    for rule in _catalog.list_rules(source=served_source(tx) if source is None else source):
         found.setdefault(rule["rule_id"], rule)  # the first of an id, as sentry's get_rule
     return found
 

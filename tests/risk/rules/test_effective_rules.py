@@ -79,8 +79,11 @@ def test_the_metrics_and_the_alerts_name_the_written_rules(written_policy: str) 
     assert top["agent/qa-bot/R2"].risk_level == "high"
     assert {c.category for c in aggregate.get_risk_by_category()} == {"data_exfiltration", "pii_exposure"}
     assert aggregate.get_summary().rules_fired.critical == 1
-    assert [r["rule_id"] for r in generate._ranked_rules(["agent/qa-bot/R2", "org/R1"])] == [
-        "org/R1", "agent/qa-bot/R2"]
+    from data_governance import db
+
+    with db.transaction() as tx:
+        assert [r["rule_id"] for r in generate._ranked_rules(tx, ["agent/qa-bot/R2", "org/R1"])] == [
+            "org/R1", "agent/qa-bot/R2"]
 
 
 def test_with_the_switch_off_the_catalogue_is_served(written_policy: str, monkeypatch) -> None:
@@ -113,9 +116,9 @@ def _count_compositions(monkeypatch) -> list[int]:
     kind = type(written.store())
     real = kind.composed
 
-    def composed(self):
+    def composed(self, conn=None):
         calls.append(1)
-        return real(self)
+        return real(self, conn)
 
     monkeypatch.setattr(kind, "composed", composed)
     return calls
@@ -140,10 +143,29 @@ def test_one_request_composes_once_and_an_unchanged_store_not_again(written_poli
 def test_a_store_that_cannot_be_read_is_a_503(written_policy: str, monkeypatch) -> None:
     from data_governance.risk.rules import written
 
-    def unreadable():
+    def unreadable(tx=None):
         raise psycopg.OperationalError("the database is gone")
 
     monkeypatch.setattr(written, "effective_policy", unreadable)
     response = TestClient(build_app(publish_written_rules=False)).get("/risk/rules")
     assert response.status_code == 503
     assert "gone" not in response.text
+
+
+def test_an_alert_reads_the_written_rules_in_its_own_transaction(written_policy: str) -> None:
+    """#419's re-review: alert generation ranked the rules through a second connection while its transaction was
+    open; on a pool of one connection that timed out. It now reads them in the alert's transaction."""
+    from data_governance import db
+    from data_governance.risk.rules import written
+
+    written._COMPOSED = None  # a composition, not the kept one
+    db.close_pool()
+    db.configure(written_policy, min_size=1, max_size=1, timeout=3)
+    try:
+        with db.transaction() as tx:
+            ranked = generate._ranked_rules(tx, ["agent/qa-bot/R2", "org/R1"])
+        assert [r["rule_id"] for r in ranked] == ["org/R1", "agent/qa-bot/R2"]
+        assert ranked[0]["rule_name"] == "written_R1"
+    finally:
+        db.close_pool()
+        db.configure(written_policy)

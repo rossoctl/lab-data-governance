@@ -138,3 +138,30 @@ def test_a_token_file_that_is_not_a_writer_is_skipped(app, writer_tokens) -> Non
     (writer_tokens.directory / "..data").mkdir()                                # a Secret volume's own entry
     for header in ({"Authorization": "Bearer token-of-operator"}, {"Authorization": "Bearer "}):
         assert TestClient(app, headers=header).put("/risk/destinations/empty", json={"entries": []}).status_code == 401
+
+
+# --- one connection per write (#419's re-review) --------------------------------------------------------
+
+
+def test_a_write_succeeds_and_publishes_on_a_pool_of_one_connection(migrated_dsn, opa_client, opa_base_url,
+                                                                    monkeypatch, writer_tokens) -> None:
+    """DB_POOL_MAX_SIZE=1 is supported: the ownership check runs on the store's own connection, so an authorized
+    write takes one connection, never two (it raised PoolTimeout before publishing)."""
+    import httpx
+
+    db.close_pool()
+    db.configure(migrated_dsn, min_size=1, max_size=1, timeout=3)
+    try:
+        monkeypatch.setattr(risk_config, "WRITTEN_POLICIES", True)
+        monkeypatch.setattr(risk_config, "OPA_BASE_URL", opa_base_url)
+        client = TestClient(build_app(publish_written_rules=False), headers=writer_tokens("sentry"))
+        response = client.put(ORG, json=_write())
+        assert response.status_code == 200, response.text
+        served = httpx.get(f"{opa_base_url}/v1/policies/{risk_config.OPA_POLICY_ID}").json()["result"]["raw"]
+        assert "org/R1" in served
+        # and the owner check still refuses another writer, on that one connection
+        other = TestClient(build_app(publish_written_rules=False), headers=writer_tokens("other"))
+        assert other.put(ORG, json=_write()).status_code == 403
+        assert _stored_writer(migrated_dsn) == "sentry"
+    finally:
+        db.close_pool()
