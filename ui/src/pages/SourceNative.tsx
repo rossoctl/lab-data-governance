@@ -126,6 +126,7 @@ function EntityCatalogue({ url, selectedId, select }: {
 
 function useNativeSelection(...roots: string[]) {
   const [search, setSearch] = useSearchParams();
+  const { state } = useLocation();
   const selected = search.get('record');
   const selection = selected && roots.some(
     path => selected.startsWith(path + '/') && /^[a-zA-Z0-9_-]+$/.test(selected.slice(path.length + 1)),
@@ -141,7 +142,7 @@ function useNativeSelection(...roots: string[]) {
   }
   return {
     selection,
-    select: (link?: string) => setSearch(selectionParams(link)),
+    select: (link?: string) => setSearch(selectionParams(link), { state }),
     detailAddress: (link: string) => ({ search: selectionParams(link).toString() }),
   };
 }
@@ -154,6 +155,7 @@ function SourceSessionReading({ sessionsUrl, selection, detailAddress }: {
   detailAddress: (detail: string) => To;
 }) {
   const [search, setSearch] = useSearchParams();
+  const { state } = useLocation();
   const requested = search.get('session');
   const pinned = requested && /^[a-f0-9]{32}$/.test(requested) ? requested : undefined;
   const latest = useSourceRead<Session>(pinned ? undefined : sessionsUrl + '?limit=1');
@@ -162,8 +164,8 @@ function SourceSessionReading({ sessionsUrl, selection, detailAddress }: {
     if (pinned || !discovered || !/^[a-f0-9]{32}$/.test(discovered)) return;
     const next = new URLSearchParams(search);
     next.set('session', discovered);
-    setSearch(next, { replace: true, preventScrollReset: true });
-  }, [pinned, discovered, search, setSearch]);
+    setSearch(next, { replace: true, preventScrollReset: true, state });
+  }, [pinned, discovered, search, setSearch, state]);
   const session = useSourceRead<Session>(pinned ? `${sessionsUrl}/${pinned}` : undefined);
   const error = pinned ? session.error : latest.error;
   if (error && !(pinned && session.data)) return <Alert isInline variant="warning" title={error.message} />;
@@ -198,7 +200,7 @@ export function SourceNativeViews({ interactionsUrl, entitiesUrl, sessionsUrl }:
   sessionsUrl?: string;
 }) {
   const [search, setSearch] = useSearchParams();
-  const { pathname } = useLocation();
+  const { pathname, state } = useLocation();
   const { selection, select, detailAddress } = useNativeSelection(interactionsUrl, entitiesUrl);
   const selectedId = selection?.split('/').at(-1) ?? null;
   const currentPath = pathname.replace(/\/$/, '');
@@ -251,7 +253,7 @@ export function SourceNativeViews({ interactionsUrl, entitiesUrl, sessionsUrl }:
         <Tabs activeKey={tab} onSelect={(_, key) => {
           const params = new URLSearchParams(search);
           params.set('native_view', String(key));
-          setSearch(params);
+          setSearch(params, { state });
         }}>
           <Tab eventKey="interactions" title={<TabTitleText>Interactions</TabTitleText>} />
           <Tab eventKey="graph" title={<TabTitleText>Graph</TabTitleText>} />
@@ -262,8 +264,8 @@ export function SourceNativeViews({ interactionsUrl, entitiesUrl, sessionsUrl }:
       {tab === 'interactions' && sessionsUrl && (
         <StackItem>
           {sessionView
-            ? <Link to={switchOrder('recent')}>All source interactions (newest first)</Link>
-            : <Link to={switchOrder('session')}>Session interactions</Link>}
+            ? <Link to={switchOrder('recent')} state={state}>All source interactions (newest first)</Link>
+            : <Link to={switchOrder('session')} state={state}>Session interactions</Link>}
         </StackItem>
       )}
       {tab === 'entities' ? (
