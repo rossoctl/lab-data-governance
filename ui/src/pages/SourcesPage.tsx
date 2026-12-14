@@ -344,13 +344,16 @@ function DestinationTitle({ children }: { children: ReactNode }) {
 
 function SourceDestination({ url, native }: { url: string; native: boolean }) {
   const query = useRead<CatalogueItem & Metadata>(url);
-  const { pathname } = useLocation();
+  const { pathname, search } = useLocation();
   if (query.isPending) return <Spinner aria-label="Loading source" />;
   if (query.isError && !query.data) return <Problem error={query.error} />;
   const { data, links } = query.data;
   if (!data) return null;
   const sessions = links.sessions ?? `${url}/sessions`;
-  const viewingEntities = pathname.replace(/\/$/, '') === uiPath(links.entities ?? `${url}/entities`);
+  const nativeTab = new URLSearchParams(search).get('native_view');
+  const entityPath = pathname.replace(/\/$/, '') === uiPath(links.entities ?? `${url}/entities`);
+  const viewingEntities = nativeTab === 'entities' ||
+    (entityPath && !['interactions', 'graph', 'diagram'].includes(nativeTab ?? ''));
   const navigation: [string | undefined, string, boolean][] = [
     [links.self ?? url, 'Sessions', !native],
     [links.interactions, 'Native interactions', native && !viewingEntities],
@@ -422,7 +425,8 @@ export function SourcesPage() {
   const url = `/api${pathname}`;
   const parts = pathname.split('/').filter(Boolean);
   const last = parts[parts.length - 1];
-  const exchangeUrl = parts.at(-2) === 'exchanges' ? url : undefined;
+  const exchangeUrl = parts.length === 8 && parts[2] === 'sessions' && parts[4] === 'threads' &&
+    parts[6] === 'exchanges' ? url : undefined;
   const { mode, last: refreshed, fetching, stale, unavailable } = useSourceLive(
     parts.length > 1 ? `/api/sources/${parts[1]}` : '/api/sources', exchangeUrl,
   );
@@ -456,7 +460,7 @@ export function SourcesPage() {
     view = <SourceNativeDetail key={url} url={url} />;
   } else if (parts.length === 5 && parts[2] === 'sessions' && last === 'interactions') {
     view = <SourceSessionView key={url} url={url} source={source} />;
-  } else if (parts.at(-2) === 'exchanges') {
+  } else if (exchangeUrl) {
     view = <Exchange key={`${parts[1]}/${last}`} url={url} />;
   } else if (parts[2] === 'entities' && parts[4] === 'analysis' && last === 'lineage') {
     view = <NativeEntityLineage url={url + search} />;

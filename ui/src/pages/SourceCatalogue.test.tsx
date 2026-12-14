@@ -155,3 +155,16 @@ it('reads a pinned legacy session when its source ID is entities', async () => {
   expect(screen.getByRole('tab', { name: 'Interactions', selected: true })).toBeVisible();
   expect(fetch.mock.calls.map(([url]) => url)).not.toContain(sourceLinks.entities);
 });
+
+it('opens the canonical detail path for a source named request', async () => {
+  const sourceUrl = sources + '/request';
+  const requestSource = { ...bookshop, id: 'request', links: { self: sourceUrl, sessions: sourceUrl + '/sessions' } };
+  const fetch = vi.fn(async (url: string) => {
+    if (url === sources) return Response.json({ items: [requestSource], links: {} });
+    if (url === sourceUrl) return Response.json({ data: requestSource, links: requestSource.links });
+    throw new Error('Unexpected URL ' + url);
+  });
+  vi.stubGlobal('fetch', fetch);
+  renderWithProviders(<SourcesPage />, { route: '/sources?selected=request' });
+  expect(await screen.findByRole('link', { name: 'Open source' })).toHaveAttribute('href', '/sources/request');
+});

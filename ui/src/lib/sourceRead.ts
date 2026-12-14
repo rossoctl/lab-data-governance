@@ -27,14 +27,15 @@ export function sourceName(item: CatalogueItem) {
 
 export function sourceUiPath(link: string, search = ''): string {
   const path = link.replace(/^\/api\//, '/');
-  const phase = /\/(request|response)(\/content(?:\/items\/[^?]+)?|\/values\/[^?]+)?(?:\?.*)?$/.exec(path);
+  const phase = /^(\/sources\/[^/]+\/sessions\/[^/]+\/threads\/[^/]+\/exchanges\/[^/?]+)\/(request|response)(\/content(?:\/items\/[^?]+)?|\/values\/[^?]+)?(?:\?.*)?$/.exec(path);
   if (!phase) return path + search;
+  const [, exchange, leg, value] = phase;
   const query = new URLSearchParams(search);
-  query.set('phase', phase[1]);
-  if (phase[2]?.startsWith('/content/items/') || phase[2]?.startsWith('/values/')) {
-    query.set(`${phase[1]}_source_value`, link);
+  query.set('phase', leg);
+  if (value?.startsWith('/content/items/') || value?.startsWith('/values/')) {
+    query.set(`${leg}_source_value`, link);
   }
-  return `${path.slice(0, phase.index)}?${query.toString()}`;
+  return `${exchange}?${query.toString()}`;
 }
 
 export function useSourcePage(url: string, parameter: string) {
