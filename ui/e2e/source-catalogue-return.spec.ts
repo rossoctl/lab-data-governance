@@ -145,40 +145,66 @@ test.describe('touch session navigation', () => {
   });
 });
 
-test('recover the selected session on a later catalogue page after new activity', async ({ page, request }) => {
-  const fixture = randomUUID();
-  const source = 'support-staging';
-  const api = `/api/sources/${source}/sessions`;
-  await capture(request, source, fixture, fixture, 'origin');
-  await waitForSession(request, source, fixture, 1);
-  await capture(request, source, fixture, fixture + '-newest', 'newest');
-  await waitForSession(request, source, fixture + '-newest', 1);
+for (const returnBy of ['parent link', 'browser Back'] as const) {
+  test(`recover a stale selected session with ${returnBy} and its original bookmark`, async ({ page, request }) => {
+    const fixture = randomUUID();
+    const source = 'support-staging';
+    const api = `/api/sources/${source}/sessions`;
+    await capture(request, source, fixture, fixture, 'origin');
+    await waitForSession(request, source, fixture, 1);
+    await capture(request, source, fixture, fixture + '-newest', 'newest');
+    await waitForSession(request, source, fixture + '-newest', 1);
 
-  const start = new URLSearchParams({ catalogue_page: api + '?limit=1' });
-  await page.goto(`/ui/sources/${source}/sessions?${start}`);
-  await page.getByRole('button', { name: 'Next page' }).click();
-  const row = page.getByRole('grid', { name: 'Sessions', exact: true }).getByRole('button', { name: fixture, exact: true });
-  await row.press('Enter');
-  await page.getByRole('link', { name: 'Open session' }).click();
-  const back = page.getByRole('link', { name: 'Back to sessions' });
-  await expect(back).toBeVisible();
-  const original = new URL((await back.getAttribute('href'))!, page.url());
-  const stalePage = original.searchParams.get('catalogue_page')!;
+    const start = new URLSearchParams({ catalogue_page: api + '?limit=1' });
+    await page.goto(`/ui/sources/${source}/sessions?${start}`);
+    await page.getByRole('button', { name: 'Next page' }).click();
+    const row = page.getByRole('grid', { name: 'Sessions', exact: true }).getByRole('button', { name: fixture, exact: true });
+    await row.press('Enter');
+    await page.getByRole('link', { name: 'Open session' }).click();
+    const back = page.getByRole('link', { name: 'Back to sessions' });
+    await expect(back).toBeVisible();
+    const original = new URL((await back.getAttribute('href'))!, page.url());
+    const stalePage = original.searchParams.get('catalogue_page')!;
 
-  await capture(request, source, fixture, fixture + '-newest', 'more-activity');
-  await waitForSession(request, source, fixture + '-newest', 2);
-  expect((await request.get(stalePage)).status()).toBe(409);
-  await back.click();
-  await expect(row).toBeFocused();
-  await expect(row).toHaveAttribute('aria-expanded', 'true');
-  await expect(page.getByRole('button', { name: 'First page', exact: true })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Restart list' })).toHaveCount(0);
-  const recovered = new URL(page.url());
-  expect(recovered.searchParams.get('catalogue_page')).not.toBe(stalePage);
-  expect(recovered.searchParams.get('selected')).toBe(original.searchParams.get('selected'));
-  await page.reload();
-  await expect(row).toHaveAttribute('aria-expanded', 'true');
-});
+    await capture(request, source, fixture, fixture + '-newest', 'more-activity');
+    await waitForSession(request, source, fixture + '-newest', 2);
+    expect((await request.get(stalePage)).status()).toBe(409);
+    if (returnBy === 'parent link') await back.click();
+    else await page.goBack();
+    await expect(row).toBeFocused();
+    await expect(row).toHaveAttribute('aria-expanded', 'true');
+    await expect(page.getByRole('button', { name: 'First page', exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Restart list' })).toHaveCount(0);
+    const recovered = new URL(page.url());
+    expect(recovered.searchParams.get('catalogue_page')).not.toBe(stalePage);
+    expect(recovered.searchParams.get('selected')).toBe(original.searchParams.get('selected'));
+    await page.reload();
+    await expect(row).toHaveAttribute('aria-expanded', 'true');
+    const fresh = await page.context().newPage();
+    try {
+      await fresh.goto(original.href);
+      const bookmarked = fresh.getByRole('grid', { name: 'Sessions', exact: true })
+        .getByRole('button', { name: fixture, exact: true });
+      await expect(bookmarked).toHaveAttribute('aria-expanded', 'true');
+      await expect(fresh.getByRole('button', { name: 'Restart list' })).toHaveCount(0);
+      expect(new URL(fresh.url()).searchParams.get('catalogue_page')).not.toBe(stalePage);
+
+      await fresh.evaluate(url => history.replaceState(null, '', url), original.href);
+      await fresh.reload();
+      await expect(bookmarked).toHaveAttribute('aria-expanded', 'true');
+      expect(new URL(fresh.url()).searchParams.get('catalogue_page')).not.toBe(stalePage);
+
+      const missing = new URL(original);
+      missing.searchParams.set('selected', '0'.repeat(32));
+      await fresh.goto(missing.href);
+      await expect(fresh.getByText('Selected session is unavailable.', { exact: true })).toBeVisible();
+      await expect(fresh.getByRole('button', { name: 'Restart list' })).toBeVisible();
+      await expect(fresh).toHaveURL(missing.href);
+    } finally {
+      await fresh.close();
+    }
+  });
+}
 
 test('display each reported harness version in Source details', async ({ page, request }) => {
   const fixture = randomUUID();

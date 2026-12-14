@@ -1,5 +1,5 @@
 import { useEffect, useRef, type ReactNode } from 'react';
-import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useNavigationType, useSearchParams } from 'react-router-dom';
 import {
   Alert, Button, DescriptionList, DescriptionListDescription, DescriptionListGroup, DescriptionListTerm,
   Flex, Skeleton, Stack, StackItem, Title,
@@ -69,6 +69,7 @@ export function SourceCatalogue({ url, kind }: { url: string; kind: 'source' | '
   const panelId = 'source-catalogue-details';
   const navigate = useNavigate();
   const { pathname, search, key, state } = useLocation();
+  const historyTraversal = useNavigationType() === 'POP';
   const navigation = state as CatalogueState | null;
   const [parameters, setParameters] = useSearchParams();
   const [page, setPage] = useSourcePage(url, PAGE_PARAMETER);
@@ -86,13 +87,14 @@ export function SourceCatalogue({ url, kind }: { url: string; kind: 'source' | '
   const next = list.isError ? undefined : list.data?.links.next;
   const { selectedButton, listRegion, attachPanel, focusList, selectRow } = useCataloguePanel();
   const restoredKey = useRef<string>();
-  const restoring = navigation?.restoreCatalogueFocus === pathname + search;
-  const recoveryUrl = restoring && page && validSelection && list.error?.code === 'read_changed'
-    ? `${page}&restore=${encodeURIComponent(selected)}` : undefined;
+  const restoreFocus = navigation?.restoreCatalogueFocus === pathname + search ||
+    (historyTraversal && Boolean(validSelection));
+  const staleSelection = page && validSelection && list.error?.status === 409 && list.error.code === 'read_changed';
+  const recoveryUrl = staleSelection && item ? `${page}&restore=${encodeURIComponent(selected)}` : undefined;
   const recovery = useSourceRead<CatalogueItem>(recoveryUrl, { onDemand: true });
 
   useEffect(() => {
-    if (!restoring || list.isPending || list.isFetching || restoredKey.current === key) return;
+    if (list.isPending || list.isFetching || (staleSelection && detail.isPending)) return;
     if (recoveryUrl) {
       if (recovery.isPending) return;
       const current = recovery.data?.links.current;
@@ -101,15 +103,17 @@ export function SourceCatalogue({ url, kind }: { url: string; kind: 'source' | '
         next.set(PAGE_PARAMETER, current);
         setParameters(next, {
           replace: true, preventScrollReset: true,
-          state: { ...navigation, restoreCatalogueFocus: `${pathname}?${next}` },
+          state: restoreFocus ? { ...navigation, restoreCatalogueFocus: `${pathname}?${next}` } : state,
         });
         return;
       }
     }
-    focusList();
-    restoredKey.current = key;
-  }, [restoring, list.isPending, list.isFetching, key, recoveryUrl, recovery.isPending, recovery.data,
-    page, parameters, setParameters, navigation, pathname, focusList]);
+    if (restoreFocus && restoredKey.current !== key) {
+      focusList();
+      restoredKey.current = key;
+    }
+  }, [list.isPending, list.isFetching, staleSelection, detail.isPending, recoveryUrl, recovery.isPending, recovery.data,
+    page, parameters, setParameters, restoreFocus, navigation, state, pathname, key, focusList]);
 
   function openState(id: string, destination: string): CatalogueState {
     const resume = new URLSearchParams(parameters);
