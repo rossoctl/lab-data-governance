@@ -57,7 +57,7 @@ it('pins the Source session and keeps the native record while restarting an expi
   });
   vi.stubGlobal('fetch', fetch);
 
-  renderWithProviders(<><SourcesPage /><LocationProbe /></>, { route: '/sources/cortex' });
+  renderWithProviders(<><SourcesPage /><LocationProbe /></>, { route: '/sources/cortex?native_view=interactions' });
   expect(await screen.findByRole('link', { name: 'Session Bookshop' })).toHaveAttribute('href', session.slice(4));
   expect(screen.getByTestId('location')).toHaveTextContent('session=' + sessionId);
   expect(screen.getByRole('link', { name: 'All source interactions (newest first)' })).toBeVisible();

@@ -7,6 +7,24 @@ export type Page = { next_cursor: string | null };
 export type ReadError = { status: number; code?: string; message: string; links?: Links };
 export type Envelope<T> = { data?: T; items?: T[]; links: Links; page?: Page; etag?: string };
 
+export type CatalogueItem = {
+  id: string;
+  reported_id?: string;
+  display_name?: string;
+  source_type?: string;
+  first_observed_at?: string | null;
+  last_observed_at?: string | null;
+  counts?: Record<string, number>;
+  harness?: { name?: string | null; version?: string | null };
+  links?: Links;
+};
+
+export const FOCUS_CATALOGUE_DESTINATION = 'focus-catalogue-destination';
+
+export function sourceName(item: CatalogueItem) {
+  return item.display_name ?? item.reported_id ?? item.id;
+}
+
 export function sourceUiPath(link: string, search = ''): string {
   const path = link.replace(/^\/api\//, '/');
   const phase = /\/(request|response)(\/content(?:\/items\/[^?]+)?|\/values\/[^?]+)?(?:\?.*)?$/.exec(path);

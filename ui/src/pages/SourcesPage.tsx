@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { Link, useLocation, useNavigate, useNavigationType, useSearchParams } from 'react-router-dom';
 import {
   Alert,
   Button,
@@ -20,12 +20,13 @@ import {
 } from '@patternfly/react-core';
 import { Table, Tbody, Td, Th, Thead, Tr } from '@patternfly/react-table';
 
+import { SourceCatalogue } from './SourceCatalogue';
 import { SourceContent, type ContentSelection } from './SourceContent';
 import { NativeEntityLineage } from './SourceAnalysis';
 import { SourceRaw } from './SourceRaw';
 import { SourceNativeDetail, SourceNativeViews, SourceSessionView } from './SourceNative';
 import { useSourceLive } from '../lib/sourceLive';
-import { useSourcePage, useSourcePageDisclosure, useSourceRead as useRead, sourceUiPath as uiPath, type Links, type Page, type ReadError } from '../lib/sourceRead';
+import { FOCUS_CATALOGUE_DESTINATION, sourceName, type CatalogueItem, useSourcePage, useSourcePageDisclosure, useSourceRead as useRead, sourceUiPath as uiPath, type Links, type Page, type ReadError } from '../lib/sourceRead';
 
 type Phase = 'request' | 'response';
 type HarnessClaim = { name: string; version?: string; literal: string; source: { name: string } };
@@ -331,7 +332,58 @@ function Exchange({ url }: { url: string }) {
   );
 }
 
-function Detail({ url, kind }: { url: string; kind: 'source' | 'session' | 'thread' | 'diagnostic' }) {
+function DestinationTitle({ children }: { children: ReactNode }) {
+  const { state } = useLocation();
+  const navigation = useNavigationType();
+  const title = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    if (navigation === 'PUSH' && state === FOCUS_CATALOGUE_DESTINATION) title.current?.focus();
+  }, [navigation, state]);
+  return <h2 className="pf-v5-c-title pf-m-xl dg-source-view-title" tabIndex={-1} ref={title}>{children}</h2>;
+}
+
+function SourceDestination({ url, native }: { url: string; native: boolean }) {
+  const query = useRead<CatalogueItem & Metadata>(url);
+  const { pathname } = useLocation();
+  if (query.isPending) return <Spinner aria-label="Loading source" />;
+  if (query.isError && !query.data) return <Problem error={query.error} />;
+  const { data, links } = query.data;
+  if (!data) return null;
+  const sessions = links.sessions ?? `${url}/sessions`;
+  const navigation: [string | undefined, string, boolean][] = [
+    [links.self ?? url, 'Sessions', !native],
+    [links.interactions, 'Native interactions', native && !pathname.endsWith('/entities')],
+    [links.entities, 'Entities', native && pathname.endsWith('/entities')],
+    [links.diagnostics, 'Diagnostics', false],
+  ];
+  return (
+    <Stack hasGutter>
+      <StackItem><DestinationTitle>{sourceName(data)}</DestinationTitle></StackItem>
+      <StackItem>
+        <Flex component="nav" aria-label="Source views" gap={{ default: 'gapMd' }}>
+          {navigation.map(([link, label, current]) => link && (
+            <Link key={label} to={uiPath(link)} aria-current={current ? 'page' : undefined}>{label}</Link>
+          ))}
+        </Flex>
+      </StackItem>
+      {query.isError && <StackItem><Problem error={query.error} /></StackItem>}
+      {native ? (
+        <>
+          {data.harness && <StackItem><Harness key={url} url={url} initial={data.harness} firstNext={links.harness_next} /></StackItem>}
+          {links.interactions && links.entities && (
+            <StackItem>
+              <SourceNativeViews interactionsUrl={links.interactions} entitiesUrl={links.entities} sessionsUrl={links.sessions} />
+            </StackItem>
+          )}
+        </>
+      ) : (
+        <StackItem><SourceCatalogue url={sessions} kind="session" /></StackItem>
+      )}
+    </Stack>
+  );
+}
+
+function Detail({ url, kind }: { url: string; kind: 'session' | 'thread' | 'diagnostic' }) {
   const query = useRead<Metadata>(url);
   if (query.isPending) return <Spinner aria-label={`Loading ${kind}`} />;
   if (query.isError && !query.data) return <Problem error={query.error} />;
@@ -339,7 +391,7 @@ function Detail({ url, kind }: { url: string; kind: 'source' | 'session' | 'thre
   if (!data) return null;
   return (
     <Stack hasGutter>
-      <StackItem><Title headingLevel="h2">{showState(kind)} {data.reported_id ?? data.reported_phase_id}</Title></StackItem>
+      <StackItem><DestinationTitle>{showState(kind)} {data.reported_id ?? data.reported_phase_id}</DestinationTitle></StackItem>
       <StackItem>
         <Related links={links} names={[
           ['source', 'Source'], ['session', 'Session'], ['sessions', 'Sessions'],
@@ -347,16 +399,6 @@ function Detail({ url, kind }: { url: string; kind: 'source' | 'session' | 'thre
         ]} />
       </StackItem>
       <StackItem>
-        {kind === 'source' && (
-          <Stack hasGutter>
-            {data.harness && <StackItem><Harness key={url} url={url} firstNext={links.harness_next} initial={data.harness} /></StackItem>}
-            <StackItem>
-              {links.interactions && links.entities && (
-                <SourceNativeViews interactionsUrl={links.interactions} entitiesUrl={links.entities} sessionsUrl={links.sessions} />
-              )}
-            </StackItem>
-          </Stack>
-        )}
         {kind === 'session' && links.interactions && links.source && (
           <SourceSessionView url={links.interactions} source={links.source} />
         )}
@@ -383,26 +425,43 @@ export function SourcesPage() {
   const { mode, last: refreshed, fetching, stale, unavailable } = useSourceLive(
     parts.length > 1 ? `/api/sources/${parts[1]}` : '/api/sources', exchangeUrl,
   );
+  const source = `/api/sources/${parts[1]}`;
   let view;
-  if (parts.length === 1 || ['sessions', 'threads', 'diagnostics'].includes(last)) {
+  if (parts.length === 1) {
+    view = (
+      <Stack hasGutter>
+        <StackItem><Title headingLevel="h2">Sources</Title></StackItem>
+        <StackItem><SourceCatalogue url="/api/sources" kind="source" /></StackItem>
+      </Stack>
+    );
+  } else if (parts.length === 2 || (parts.length === 3 && ['sessions', 'interactions', 'entities'].includes(last))) {
+    const parameters = new URLSearchParams(search);
+    // The old source landing held the native tabs and the pinned session tree.
+    const legacyNative = parts.length === 2 &&
+      ['native_view', 'session', 'record', 'interaction_order', 'interactions_page', 'entities_page']
+        .some(parameter => parameters.has(parameter));
+    const native = legacyNative || (parts.length === 3 && last !== 'sessions');
+    view = <SourceDestination key={source} url={source} native={native} />;
+  } else if (['threads', 'diagnostics'].includes(last)) {
     const heading = showState(last);
     view = (
       <Stack hasGutter>
         <StackItem><Title headingLevel="h2">{heading}</Title></StackItem>
+        {last === 'diagnostics' && <StackItem><Link to={uiPath(source)}>Source</Link></StackItem>}
         <StackItem><Records key={url} url={url} heading={heading} empty={`No ${last} observed.`} /></StackItem>
       </Stack>
     );
   } else if (parts.length === 4 && ['interactions', 'entities'].includes(parts[2])) {
     view = <SourceNativeDetail key={url} url={url} />;
-  } else if (parts.length === 3 && ['interactions', 'entities'].includes(last)) {
-    view = <Detail key={url} url={url.slice(0, url.lastIndexOf('/'))} kind="source" />;
-  } else if (parts[parts.length - 2] === 'exchanges') {
+  } else if (parts.length === 5 && parts[2] === 'sessions' && last === 'interactions') {
+    view = <SourceSessionView key={url} url={url} source={source} />;
+  } else if (parts.at(-2) === 'exchanges') {
     view = <Exchange key={`${parts[1]}/${last}`} url={url} />;
   } else if (parts[2] === 'entities' && parts[4] === 'analysis' && last === 'lineage') {
     view = <NativeEntityLineage url={url + search} />;
   } else {
-    const section = parts[parts.length - 2];
-    const kind = section === 'sessions' ? 'session' : section === 'threads' ? 'thread' : section === 'diagnostics' ? 'diagnostic' : 'source';
+    const section = parts.at(-2);
+    const kind = section === 'sessions' ? 'session' : section === 'threads' ? 'thread' : 'diagnostic';
     view = <Detail key={url} url={url} kind={kind} />;
   }
   return (
