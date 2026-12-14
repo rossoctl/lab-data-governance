@@ -215,6 +215,38 @@ WRITTEN_POLICY_CHECK = (
 )
 
 
+def installed_written_policies(kube: Kubernetes, namespace: str) -> bool:
+    """Whether the INSTALLED API runs written policies: ``RISK_WRITTEN_POLICIES`` as the live
+    API Deployment gets it, from the live ConfigMap its ``configMapKeyRef`` names
+    (``dg-risk-settings``), compared as the API compares it (``== "on"``,
+    data_governance/risk/config.py). Status picks its OPA probe from this, never from the
+    manifests rendered for that invocation, which may lack the overlay the installation used
+    (#420 review 3, 7). A mode that cannot be read fails status rather than guessing a probe."""
+    def unreadable(why: str) -> InstallError:
+        return InstallError(f"cannot read the installed written-policies mode: {why}")
+
+    deployment = kube.get("deployment", API, namespace)
+    if not deployment:
+        raise unreadable(f"deployment/{API} is missing in {namespace}")
+    for container in deployment["spec"]["template"]["spec"].get("containers", []):
+        for env in container.get("env", []):
+            if env.get("name") != "RISK_WRITTEN_POLICIES":
+                continue
+            if "value" in env:
+                return env["value"] == "on"
+            ref = (env.get("valueFrom") or {}).get("configMapKeyRef")
+            if not ref:
+                raise unreadable(f"deployment/{API} sets RISK_WRITTEN_POLICIES from a source other than a ConfigMap")
+            settings = kube.get("configmap", ref["name"], namespace)
+            value = ((settings or {}).get("data") or {}).get(ref["key"])
+            if value is None:
+                if ref.get("optional"):
+                    return False
+                raise unreadable(f"ConfigMap {namespace}/{ref['name']} or its key {ref['key']} is missing")
+            return value == "on"
+    return False  # unset: the API's default, off
+
+
 def check_policy(kube: Kubernetes, args, expected: str, *, written: bool = False) -> None:
     """OPA serves the policy it should, and its decision endpoint answers. With written policies
     off, the compiled shipped catalogue (*expected*, its hash), from the leg-ready pod. With them
@@ -544,7 +576,8 @@ class Installation:
                         ready = False
         if ready:
             try:
-                check_policy(self.kube, self.args, self.saved["policy_sha256"], written=written_policies_on(self.docs))
+                check_policy(self.kube, self.args, self.saved["policy_sha256"],
+                             written=installed_written_policies(self.kube, self.args.namespace))
                 self.access.verify_ui()
             except InstallError as exc:
                 print(str(exc))

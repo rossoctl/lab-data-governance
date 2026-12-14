@@ -1,0 +1,132 @@
+"""component status picks its OPA probe from the INSTALLED written-policies mode (the live
+``dg-risk-settings`` the API reads), never from the manifests rendered for the status run
+(#420 review 3, 7). Drives the real dg.sh against the process-boundary fake kubectl; binds
+127.0.0.1 on free ports, so it runs on macOS too."""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+import yaml
+
+ROOT = Path(__file__).resolve().parents[2]
+SCRIPT = ROOT / "deploy/dg.sh"
+SETTINGS = "ConfigMap/data-governance/dg-risk-settings"
+
+
+def _free_ports(count: int) -> list[int]:
+    socks = [socket.socket() for _ in range(count)]
+    try:
+        for sock in socks:
+            sock.bind(("127.0.0.1", 0))
+        return [sock.getsockname()[1] for sock in socks]
+    finally:
+        for sock in socks:
+            sock.close()
+
+
+def _overlay(tmp_path: Path, mode: str) -> Path:
+    """A copy of the shipped manifests with dg-risk-settings' RISK_WRITTEN_POLICIES set to *mode*."""
+    target = tmp_path / f"k8s-{mode}"
+    shutil.copytree(ROOT / "deploy/k8s", target, ignore=shutil.ignore_patterns("written-policies", "README.md"))
+    path = target / "38-risk-settings.yaml"
+    settings = yaml.safe_load(path.read_text())
+    settings["data"]["RISK_WRITTEN_POLICIES"] = mode
+    path.write_text(yaml.safe_dump(settings))
+    return target
+
+
+@pytest.fixture
+def sandbox(tmp_path):
+    binary = tmp_path / "bin"
+    binary.mkdir()
+    state_path, log = tmp_path / "state.json", tmp_path / "calls.jsonl"
+    kubectl = binary / "kubectl"
+    kubectl.write_text(f"#!{sys.executable}\n" + Path(__file__).with_name("fake_component_kubectl.py").read_text())
+    kubectl.chmod(0o755)
+    state_path.write_text(json.dumps({"StorageClass//standard": {
+        "apiVersion": "storage.k8s.io/v1", "kind": "StorageClass",
+        "metadata": {"name": "standard", "annotations": {"storageclass.kubernetes.io/is-default-class": "true"}}}}))
+    ui, grpc, http = _free_ports(3)
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("DG_", "KIND_", "COLLECTOR_", "IMAGE_"))}
+    env |= {"PATH": f"{binary}:{os.environ['PATH']}", "KUBE_STATE": str(state_path), "KUBECTL_LOG": str(log),
+            "DG_INSTALLER_PYTHON": sys.executable, "DG_STATE_DIR": str(tmp_path / "forwards"),
+            "DG_BIND_ADDRESS": "127.0.0.1", "DG_UI_PORT": str(ui),
+            "DG_OTLP_GRPC_PORT": str(grpc), "DG_OTLP_HTTP_PORT": str(http)}
+
+    class Fixture:
+        def run(self, *args, **overrides):
+            return subprocess.run(["bash", str(SCRIPT), *args], env=env | overrides,
+                                  text=True, capture_output=True, timeout=60)
+
+        def state(self):
+            return json.loads(state_path.read_text())
+
+        def write(self, state):
+            state_path.write_text(json.dumps(state))
+
+        def probes(self):
+            calls = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+            return [c["args"][1] for c in calls if c["args"][0] == "exec"]
+
+    yield Fixture()
+    for path in (tmp_path / "forwards").glob("*.json"):
+        for entry in json.loads(path.read_text()).get("forwards", []):
+            try:
+                os.kill(entry["pid"], signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+
+
+def _install(sandbox, **env):
+    result = sandbox.run("component", "install", "--no-build", **env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    return result
+
+
+def test_installed_on_status_with_stock_manifests_uses_the_written_policy_probe(sandbox, tmp_path):
+    _install(sandbox, DG_K8S_DIR=str(_overlay(tmp_path, "on")))
+    assert sandbox.state()[SETTINGS]["data"]["RISK_WRITTEN_POLICIES"] == "on"
+    before = len(sandbox.probes())
+    result = sandbox.run("component", "status")  # stock manifests: RISK_WRITTEN_POLICIES "off"
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "stored policy" in result.stdout and "drift" not in result.stdout
+    assert sandbox.probes()[before:] == ["deployment/data-governance-ui"]
+
+
+def test_installed_off_status_with_an_overlay_uses_the_shipped_probe(sandbox, tmp_path):
+    _install(sandbox)
+    before = len(sandbox.probes())
+    result = sandbox.run("component", "status", DG_K8S_DIR=str(_overlay(tmp_path, "on")))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "compiled policy and decision endpoint verified" in result.stdout
+    assert sandbox.probes()[before:] == ["deployment/data-governance-leg-ready"]
+
+
+@pytest.mark.parametrize("damage", ["configmap", "key"])
+def test_unreadable_installed_mode_fails_status_clearly(sandbox, damage):
+    _install(sandbox)
+    state = sandbox.state()
+    if damage == "configmap":
+        # Only the probe's read loses it: keep the inventory check passing by
+        # pointing the live API at a ConfigMap that does not exist.
+        api = state["Deployment/data-governance/data-governance-ui"]
+        for container in api["spec"]["template"]["spec"]["containers"]:
+            for env in container.get("env", []):
+                if env["name"] == "RISK_WRITTEN_POLICIES":
+                    env["valueFrom"]["configMapKeyRef"]["name"] = "gone"
+    else:
+        del state[SETTINGS]["data"]["RISK_WRITTEN_POLICIES"]
+    sandbox.write(state)
+    before = len(sandbox.probes())
+    result = sandbox.run("component", "status")
+    assert result.returncode != 0
+    assert "cannot read the installed written-policies mode" in result.stdout
+    assert sandbox.probes()[before:] == [], "no probe is guessed"

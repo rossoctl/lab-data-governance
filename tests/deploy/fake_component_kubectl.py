@@ -114,6 +114,20 @@ elif args[0] == "delete":
 elif args[0] == "exec":
     if os.environ.get("FAIL_POLICY") == "1":
         fail("OPA has no compiled policy or decision")
+    # OPA serves what the INSTALLED API mode gives it: with written policies on (live
+    # dg-risk-settings) the API's composed policy, so only the API-pod probe passes; with
+    # them off the shipped catalogue, so only the shipped-hash probe passes.
+    settings = state.get(key("ConfigMap", "dg-risk-settings")) or {}
+    written = (settings.get("data") or {}).get("RISK_WRITTEN_POLICIES") == "on"
+    if "verify_published" in args[-1]:
+        if args[1] != "deployment/data-governance-ui":
+            fail("written-policy probe must run in the API pod")
+        if not written:
+            fail("written policies are off: the API publishes no policy")
+        print("OPA: stored policy 0123456789ab and decision endpoint verified")
+        sys.exit(0)
+    if written:
+        fail("OPA loaded policy differs from compiled catalog")
     cm = state[key("ConfigMap", "opa-policy")]
     expected = hashlib.sha256(cm["data"]["data_governance.rego"].strip().encode()).hexdigest()
     if args[-1] != expected:
