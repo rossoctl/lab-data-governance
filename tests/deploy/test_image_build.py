@@ -226,6 +226,22 @@ def test_sentry_is_pinned_to_a_commit_of_the_public_repo(pyproject: dict) -> Non
     assert re.fullmatch(r"[0-9a-f]{40}", source["rev"])
 
 
+def test_installer_sentry_is_the_runtime_sentry(pyproject: dict) -> None:
+    """The component installer compiles the OPA catalogue with the sentry in
+    ``deploy/requirements-installer.txt``; the API checks it with the sentry
+    pyproject pins. Both must be the same commit, or an install can deploy a
+    catalogue the API refuses (#420 review 3, 6)."""
+    lines = (REPO_ROOT / "deploy" / "requirements-installer.txt").read_text().splitlines()
+    pins = [line for line in lines if re.match(r"sentry\b", line.strip())]
+    assert len(pins) == 1, f"expected one sentry pin, got {pins}"
+    m = re.fullmatch(
+        r"sentry @ https://github\.com/s-and-p-team/sentry/archive/([0-9a-f]{40})\.tar\.gz",
+        pins[0].strip(),
+    )
+    assert m, f"installer sentry pin is not a full-sha archive of the public repo: {pins[0]}"
+    assert m.group(1) == pyproject["tool"]["uv"]["sources"]["sentry"]["rev"]
+
+
 @pytest.mark.parametrize("name", ["Containerfile", "Containerfile.classification"])
 def test_builder_has_git_for_the_sentry_source(name: str) -> None:
     """uv fetches a git source with the git CLI: each builder stage installs git
