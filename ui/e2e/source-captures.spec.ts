@@ -35,6 +35,7 @@ test('compare both saved phases of an unassigned exchange and reopen its evidenc
   const heading = page.getByRole('heading', { level: 2 }).first();
   const sourceName = await heading.textContent();
   const navigation = page.getByRole('navigation', { name: 'Source views', exact: true });
+  await expect(navigation.getByRole('link')).toHaveText(['Sessions', 'Entities', 'Captures']);
   await navigation.getByRole('link', { name: 'Captures' }).click();
   await expect(navigation.getByRole('link', { name: 'Captures' })).toHaveAttribute('aria-current', 'page');
   await expect(heading).toHaveText(sourceName!);
