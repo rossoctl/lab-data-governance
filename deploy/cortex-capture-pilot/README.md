@@ -86,6 +86,9 @@ their remaining phase and complete or retry capture controls. Retained
 captures remain readable under the same Source ID, which becomes the display
 name.
 
+The pilot’s agreed navigation and capture-panel behavior are described in the
+[source and session UI design](source-session-ui.md).
+
 ## Isolated preview
 
 This path uses the repository's API, PostgreSQL and capture worker manifests
