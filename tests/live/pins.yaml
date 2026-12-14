@@ -18,9 +18,13 @@ agent_examples_snp:
   shim_image_id: FILL_ME
 
 cortex:
-  # `git -C $E2E_CORTEX_DIR rev-parse HEAD` — the branch the sidecar was built from:
-  # main at a617df61 (#1506, contract v1.8: plain-HTTP bodies and body sizes) or later. The
-  # copies of contract v1.8.1 match only once cortex has that revision, on the gate's branch.
+  # `git -C $E2E_CORTEX_DIR rev-parse HEAD` — the branch the sidecar was built from.
+  # Contract v1.9.0 (the validated principal on the outbound span, dg#423) needs the Cortex
+  # fork's sentry branch (s-and-p-team/cortex, branch sentry) at the commit that lands #423,
+  # FILL_ME (that commit's sha), or later: only from it do the two contract copies match
+  # byte for byte and does an outbound span carry lineage.principal.* (scenario 38).
+  # A pre-1.9.0 sidecar (main at a617df61, contract v1.8, or later) still derives, with
+  # the parent-chain principal and its residual risk (docs/policy-text-rules.md "People").
   commit: FILL_ME
   # image ids of the sidecar and proxy-init images loaded into the kind node
   # (kit RECIPE step 1): `podman inspect --format 'sha256:{{.Id}}' <ref>`.
@@ -48,4 +52,4 @@ llm:
 
 contract:
   # docs/sidecar-wire-contract.md version; the cortex copy must be byte-identical.
-  version: "1.8.1"
+  version: "1.9.0"
