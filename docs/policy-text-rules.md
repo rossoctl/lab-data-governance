@@ -123,6 +123,11 @@ Both parts are optional, and at least one is given. The rule applies to everyone
   also trusts a span as the sidecar's by its attributes (`lineage.role`, `lineage.direction`, its exchange id), not
   by a signature. Until the sidecar stamps the validated principal on the outbound span itself, a role-based
   exemption ("only testers may…") is as strong as the agent's honesty about which request a call serves.
+  **Scenario 38 end to end needs dg#423.** The shipped producer emits no `lineage.principal.roles` yet, so on a real
+  cluster nobody holds a role and scenario 38's tester exemption is never granted: its rule blocks every caller (fail
+  closed). The exemption works end to end once the sidecar stamps the validated principal, with its roles, on the
+  outbound span (dg#423); until then it is exercised only with spans that carry roles
+  (`tests/risk/rules/test_inherited_principal.py`).
   A flow names one person today (`accessing_user`); when it names several, each of them must hold one. A flow that
   names no person does not meet it.
 - **Agents.** A flow's processing agents are the agents among the call's caller and callee, each named by its pod's

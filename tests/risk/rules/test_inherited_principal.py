@@ -172,3 +172,20 @@ def test_scenario_38_a_tester_may_send_personal_data_to_github(configured_db, sc
     decision = _decide(opa_client, GH_REQ)
     assert decision.enforcement_type == outcome
     assert ("org/R1" in decision.triggered_rules) == (outcome == "block")
+
+
+@pytest.mark.opa
+@pytest.mark.parametrize("sub", ["tess", None])
+def test_with_no_roles_on_the_inbound_span_no_principal_exemption_is_granted(configured_db, scenario_38, opa_client,
+                                                                             sub) -> None:
+    """#420's re-review (dg#423): the shipped producer emits no lineage.principal.roles. With none on the inbound
+    request (a validated subject or none at all), the outbound call's flow names a person holding no role, or
+    nobody, and scenario 38's tester exemption is never met: the call to GitHub is blocked."""
+    _derive(configured_db, [
+        _inbound(IN_REQ, GHOST, "qa-agent", roles=None, sub=sub),
+        _outbound(GH_REQ, IN_REQ, "qa-agent", "api.github.com"),
+    ])
+    evidence = gather_evidence(_interaction_id(TRACE, GH_REQ))
+    assert not (evidence.anchor and evidence.anchor.principal_roles)
+    decision = _decide(opa_client, GH_REQ)
+    assert decision.enforcement_type == "block" and "org/R1" in decision.triggered_rules
