@@ -7,6 +7,7 @@ import {
   DescriptionListDescription,
   DescriptionListGroup,
   DescriptionListTerm,
+  Flex,
   Label,
   PageSection,
   Spinner,
@@ -74,9 +75,9 @@ function Problem({ error, search }: { error: ReadError; search?: string }) {
 
 function Related({ links, names }: { links: Links; names: [string, string][] }) {
   return (
-    <nav aria-label="Related Source views" className="pf-v5-u-display-flex pf-v5-u-gap-md">
+    <Flex component="nav" aria-label="Related Source views" gap={{ default: 'gapMd' }}>
       {names.map(([key, label]) => links[key] && <Link key={key} to={uiPath(links[key])}>{label}</Link>)}
-    </nav>
+    </Flex>
   );
 }
 

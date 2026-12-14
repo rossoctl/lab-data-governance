@@ -163,7 +163,7 @@ body {
 }
 
 .dg-session-guide {
-  color: var(--dg-tree-guide);
+  color: var(--dg-color-muted);
 }
 
 .dg-mono {

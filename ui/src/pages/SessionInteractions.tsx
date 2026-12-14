@@ -1,4 +1,4 @@
-import { Alert, Button, Spinner, Stack, StackItem, Title } from '@patternfly/react-core';
+import { Alert, Button, Flex, Spinner, Stack, StackItem, Title } from '@patternfly/react-core';
 import { Table, Tbody, Td, Th, Thead, Tr } from '@patternfly/react-table';
 import { Link, type To } from 'react-router-dom';
 
@@ -33,10 +33,13 @@ export function SessionInteractions({ url, selection, detailAddress }: {
       <Stack hasGutter>
         <StackItem><Title id="session-interactions-heading" headingLevel="h3">Session interactions</Title></StackItem>
         <StackItem>
-          <p className="pf-v5-u-mb-sm">Oldest observed first at each level.</p>
-          <Button variant="secondary" isDisabled={query.isFetching} onClick={() => void query.refetch()}>
-            Refresh interactions
-          </Button>
+          <Flex gap={{ default: 'gapSm' }} alignItems={{ default: 'alignItemsCenter' }}
+            justifyContent={{ default: 'justifyContentSpaceBetween' }}>
+            <p>Oldest observed first at each level.</p>
+            <Button variant="secondary" isDisabled={query.isFetching} onClick={() => void query.refetch()}>
+              Refresh interactions
+            </Button>
+          </Flex>
         </StackItem>
         {query.isError && (
           <StackItem><Alert isInline variant="warning" title={query.error.message}>
@@ -82,9 +85,11 @@ export function SessionInteractions({ url, selection, detailAddress }: {
           ) : <p>No interactions observed in this session.</p>)}
         </StackItem>
         {(page || next) && (
-          <StackItem className="pf-v5-u-display-flex pf-v5-u-gap-sm">
-            {page && <Button variant="secondary" onClick={() => setPage()}>First page</Button>}
-            {next && <Button variant="secondary" isDisabled={query.isFetching} onClick={() => setPage(next)}>Next page</Button>}
+          <StackItem>
+            <Flex gap={{ default: 'gapSm' }}>
+              {page && <Button variant="secondary" onClick={() => setPage()}>First page</Button>}
+              {next && <Button variant="secondary" isDisabled={query.isFetching} onClick={() => setPage(next)}>Next page</Button>}
+            </Flex>
           </StackItem>
         )}
       </Stack>
