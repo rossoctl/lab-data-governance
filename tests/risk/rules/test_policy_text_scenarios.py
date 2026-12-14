@@ -1,10 +1,13 @@
 """Every reviewed scenario's probes, through dg's write path and a real OPA (issue #394).
 
 No LLM: each scenario's ``expected_rules`` are written as the split would write them
-(for its scope, the organisation or one agent) through dg's own write path
-(:func:`data_governance.risk.rules.written.write`: checked, composed with dg's
+(for its scope, the organisation or one agent) through dg's public write endpoint
+(``PUT /risk/rules/written/organisation`` or ``/agents/{namespace}/{name}``, with a
+writer's token: the HTTP boundary's agent names, ``namespace/name``, and its checks,
+then :func:`data_governance.risk.rules.written.write`: checked, composed with dg's
 catalogue, compiled, published to OPA on dg's settings and stored in dg's Postgres,
-on sentry's store, s-and-p-team/sentry#13). Each probe's ``opa_input`` is then
+on sentry's store, s-and-p-team/sentry#13). A scenario sentry's checker passes is so
+one dg accepts (#419's re-review). Each probe's ``opa_input`` is then
 decided by OPA with dg's decision path. dg's decision must be the probe's
 ``expected.dg`` (its outcome, and the rules that fired), and the caller's rule
 applied to it, with the sentences as dg's verdict service quotes them (the ones OPA
@@ -27,10 +30,12 @@ from pathlib import Path
 import psycopg
 import pytest
 from sentry.data_rules import policy_text
+from starlette.testclient import TestClient
 from sentry.data_rules.opa import OpaClient
 from sentry.data_rules.rego import FALLBACK_RULE_ID
 
 from data_governance import db
+from data_governance.api import build_app
 from data_governance.risk import config
 from data_governance.risk.rules import written
 
@@ -62,34 +67,40 @@ def scenario_db(_admin_dsn: str) -> Iterator[str]:
 
 
 @pytest.fixture()
-def dg(scenario_db: str, opa_client, opa_base_url: str, monkeypatch) -> Iterator[None]:
-    """dg's pool on the scenarios' database with no rule written, and dg's OPA
-    setting on the test's OPA."""
+def dg(scenario_db: str, opa_client, opa_base_url: str, monkeypatch, writer_tokens) -> Iterator[TestClient]:
+    """dg's pool on the scenarios' database with no rule written, dg's OPA setting on the
+    test's OPA, and dg's API with written policies on, as the writer ``fixture``."""
     db.close_pool()
     db.configure(scenario_db)
     with db.transaction() as tx:
         tx.execute("DELETE FROM written_rules")
     monkeypatch.setattr(config, "OPA_BASE_URL", opa_base_url)
+    monkeypatch.setattr(config, "WRITTEN_POLICIES", True)
     try:
-        yield
+        yield TestClient(build_app(publish_written_rules=False), headers=writer_tokens("fixture"))
     finally:
         db.close_pool()
 
 
-def _write(scenario) -> None:
-    """The scenario's expected rules as its scope's write, through dg's write path;
-    for an agent's scenario an empty organisation write first, so the shipped
+def _put(client: TestClient, path: str, body: dict) -> None:
+    response = client.put(path, json=body)
+    assert response.status_code == 200, f"{path}: {response.status_code} {response.text}"
+
+
+def _write(client: TestClient, scenario) -> None:
+    """The scenario's expected rules as its scope's write, through dg's public write
+    endpoint; for an agent's scenario an empty organisation write first, so the shipped
     catalogue is not in force."""
     body = {"policy": {"name": "Security policy", "version": f"scenario-{scenario['id']}"},
             "scope": scenario["scope"], "writer": "fixture", "rules": scenario["expected_rules"],
             "unclear": scenario["expected_unclear"]}
     if scenario["scope"]["kind"] == "organisation":
-        written.write(body, scope_kind="organisation")
+        _put(client, "/risk/rules/written/organisation", body)
         return
-    agent = scenario["scope"]["processing_agents"][0]
-    written.write({**body, "scope": {"kind": "organisation"}, "rules": [], "unclear": []},
-                  scope_kind="organisation")
-    written.write(body, scope_kind="agent", agent_name=agent)
+    agent = scenario["scope"]["processing_agents"][0]  # namespace/name, as the endpoint takes it
+    _put(client, "/risk/rules/written/organisation",
+         {**body, "scope": {"kind": "organisation"}, "rules": [], "unclear": []})
+    _put(client, f"/risk/rules/written/agents/{agent}", body)
 
 
 def _local(rule_key: str) -> str:
@@ -102,7 +113,7 @@ def _opa(opa_client) -> OpaClient:
 
 @pytest.mark.parametrize("scenario", SCENARIOS, ids=lambda s: f"s{s['id']:02d}")
 def test_every_probe_gets_its_expected_outcome(dg, opa_client, scenario):
-    _write(scenario)
+    _write(dg, scenario)
     opa = _opa(opa_client)
 
     failures = []
@@ -121,9 +132,26 @@ def test_there_are_46_scenarios():
     assert len(SCENARIOS) == 46
 
 
+def test_every_expected_output_passes_sentry_s_checker():
+    """The outputs the endpoint takes above are ones sentry's checker passes: the checker and dg's boundary agree."""
+    outputs = {s["id"]: {"scope": s["scope"], "rules": s["expected_rules"], "unclear": s["expected_unclear"]}
+               for s in SCENARIOS}
+    failed = {sid: r.problems for sid, r in policy_text.check_all(FIXTURE, outputs).items() if not r.ok}
+    assert not failed, failed
+
+
+def test_every_agent_the_scenarios_name_is_a_workload_identity():
+    """#419's re-review: scenarios 37, 39 and 40 named bare agents the endpoint refuses."""
+    from data_governance.risk.rules import agents
+
+    for scenario in SCENARIOS:
+        _body, errors = agents.stored_body({"scope": scenario["scope"], "rules": scenario["expected_rules"]})
+        assert not errors, (scenario["id"], errors)
+
+
 def test_a_refusal_quotes_the_sentence_in_dgs_own_explanation(dg, opa_client):
     scenario = next(s for s in SCENARIOS if s["id"] == 11)
-    _write(scenario)
+    _write(dg, scenario)
     decision = _opa(opa_client).evaluate(interaction_id="s11", opa_input=scenario["probes"][0]["opa_input"])
     assert decision.enforcement_type == "mask"
     assert decision.explanation == scenario["text"]
