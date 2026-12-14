@@ -299,3 +299,32 @@ def test_the_installer_s_check_runs_as_the_api_pod_runs_it(client, opa_client, c
     opa_client.delete("/v1/policies/data_governance")
     done = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=60)
     assert done.returncode != 0 and "differs from the API's stored policy" in done.stderr
+
+
+# --- every reason across the validation stages (#420's re-review, 12) ------------------------------------
+
+
+def test_an_invalid_agent_name_never_hides_another_rule_s_schema_error(client):
+    bare = _rule()
+    bare["unless"] = {"processing_agents": ["qa-bot"]}  # not namespace/name
+    schema = _rule()
+    schema["rule_id"] = "R2"
+    schema["rule_decision"] = {**schema["rule_decision"], "confidence": 7}
+    response = client.put(ORG, json=_write(bare, schema))
+    assert response.status_code == 422, response.text
+    errors = response.json()["errors"]
+    assert any("namespace/name" in e for e in errors), errors
+    assert any(e.startswith("rules/1/rule_decision/confidence") for e in errors), errors
+
+
+def test_a_shape_error_never_hides_another_rule_s_schema_error(client):
+    shape = _rule()
+    shape["unknown_field"] = 1
+    schema = _rule()
+    schema["rule_id"] = "R2"
+    schema["rule_decision"] = {**schema["rule_decision"], "confidence": 7}
+    response = client.put(ORG, json=_write(shape, schema))
+    assert response.status_code == 422, response.text
+    errors = response.json()["errors"]
+    assert any(e.startswith("rules[0]") for e in errors), errors
+    assert any(e.startswith("rules/1/rule_decision/confidence") for e in errors), errors

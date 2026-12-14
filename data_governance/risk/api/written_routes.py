@@ -86,6 +86,16 @@ def _write_owned(body: dict, *, writer: str, scope_kind: str, agent_name: str) -
                              may_replace=may_replace)
 
 
+def _write_errors(body: dict, writer: str, scope_kind: str, agent_name: str, known: list[str]) -> list[str]:
+    """The write check's reasons for *body* (sentry's ``check_write``: shape, schema, scope), but
+    those already in *known*; nothing is composed, published or stored."""
+    try:
+        written.check_write({**body, "writer": writer}, scope_kind=scope_kind, agent_name=agent_name)
+    except written.WriteRefused as exc:
+        return [e for e in exc.errors if e not in known]
+    return []
+
+
 async def _body(request: Request) -> Any:
     try:
         return json.loads(await request.body())
@@ -114,7 +124,9 @@ async def _put_rules(request: Request, scope_kind: str, agent_name: str = "") ->
         return _forbidden("the body's writer is not the token's: a writer writes as itself")
     body, errors = agents.stored_body(body)  # namespace/name as stored, namespace:name
     if errors:
-        return _refused(errors)
+        # Every reason at once (#419's re-review, P3): an agent named otherwise than
+        # namespace/name never hides another rule's error, which the write check names.
+        return _refused(errors + await run_in_threadpool(_write_errors, body, writer, scope_kind, agent_name, errors))
     try:
         new = await run_in_threadpool(_write_owned, body, writer=writer, scope_kind=scope_kind,
                                       agent_name=agent_name)
