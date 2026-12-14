@@ -185,13 +185,16 @@ export function SourceSessionView({ url, source }: { url: string; source: string
   const { selection, select, detailAddress } = useNativeSelection(url, legacyRoot);
   // Old bookmarks identify a Source record. Read it through the current
   // session's endpoint so the server can verify membership before returning evidence.
-  const scopedSelection = selection?.startsWith(legacyRoot + '/')
-    ? url + selection.slice(legacyRoot.length) : selection;
+  const legacyRecord = selection?.startsWith(legacyRoot + '/') ? selection : undefined;
+  const scopedSelection = legacyRecord ? url + legacyRecord.slice(legacyRoot.length) : selection;
   return (
     <Stack hasGutter>
       <StackItem><SessionInteractions url={url} selection={scopedSelection} detailAddress={detailAddress} /></StackItem>
       {scopedSelection && (
-        <StackItem><SourceNativeDetail key={scopedSelection} url={scopedSelection} onClose={() => select()} focusOnOpen /></StackItem>
+        <StackItem>
+          <SourceNativeDetail key={scopedSelection} url={scopedSelection} legacyRecord={legacyRecord}
+            onClose={() => select()} focusOnOpen />
+        </StackItem>
       )}
     </Stack>
   );
@@ -449,19 +452,50 @@ function EvidenceLinks({ item }: { item: Evidence }) {
   );
 }
 
-export function SourceNativeDetail({ url, onClose, focusOnOpen = false }: {
+function legacyEvidenceRead(record: string, scoped: string, page: string | null) {
+  const prefix = record + '?';
+  if (!page?.startsWith(prefix)) return;
+  const legacy = new URLSearchParams(page.slice(prefix.length));
+  const cursor = legacy.get('evidence_cursor');
+  if (!cursor) return;
+  const query = new URLSearchParams({ legacy_evidence_cursor: cursor });
+  for (const key of ['evidence_limit', 'expected_change_token']) {
+    const value = legacy.get(key);
+    if (value !== null) query.set('legacy_' + key, value);
+  }
+  return scoped + '?' + query;
+}
+
+export function SourceNativeDetail({ url, legacyRecord, onClose, focusOnOpen = false }: {
   url: string;
+  legacyRecord?: string;
   onClose?: () => void;
   focusOnOpen?: boolean;
 }) {
   const focusDetail = useCallback((section: HTMLElement | null) => {
     if (focusOnOpen) section?.focus();
   }, [focusOnOpen]);
+  const [parameters, setParameters] = useSearchParams();
+  const { state } = useLocation();
   const [page, setPage] = useSourcePage(url, 'evidence_page');
   const first = useSourceRead<Interaction | Entity>(url);
   const continuation = useSourceRead<Interaction | Entity>(page);
+  const legacyRead = legacyRecord ? legacyEvidenceRead(legacyRecord, url, parameters.get('evidence_page')) : undefined;
+  const translation = useSourceRead<Interaction>(first.isSuccess ? legacyRead : undefined, { onDemand: true });
+  useEffect(() => {
+    if (!legacyRecord || !first.isSuccess || first.isFetching || (legacyRead && translation.isPending)) return;
+    const next = new URLSearchParams(parameters);
+    next.set('record', url);
+    if (!page) {
+      const current = translation.data?.links.current;
+      if (current?.startsWith(url + '?')) next.set('evidence_page', current);
+      else next.delete('evidence_page');
+    }
+    setParameters(next, { replace: true, preventScrollReset: true, state });
+  }, [legacyRecord, first.isSuccess, first.isFetching, legacyRead, translation.isPending, translation.data,
+    page, parameters, url, setParameters, state]);
   const base = first.data as NativeEnvelope<Interaction | Entity> | undefined;
-  const current = (page ? continuation.data : first.data) as NativeEnvelope<Interaction | Entity> | undefined;
+  const current = (page ? continuation.data : legacyRead ? undefined : first.data) as NativeEnvelope<Interaction | Entity> | undefined;
   const facts = current && Object.values(current.source_facts)[0];
   const data = base?.data;
   const baseFacts = base && Object.values(base.source_facts)[0];
@@ -517,7 +551,7 @@ export function SourceNativeDetail({ url, onClose, focusOnOpen = false }: {
           <Title headingLevel="h4" size="md">
             {session ? 'Session evidence' : 'Source evidence'} ({facts?.evidence?.count ?? baseFacts.evidence?.count ?? 0})
           </Title>
-          {page && continuation.isPending && <Spinner aria-label="Loading evidence" />}
+          {(legacyRead || (page && continuation.isPending)) && <Spinner aria-label="Loading evidence" />}
           {page && continuation.isError && <Alert isInline variant="warning" title={continuation.error.message} />}
           <ul>{facts?.evidence?.items.map(item => <EvidenceLinks key={item.id} item={item} />)}</ul>
           <Paging active={page} next={current?.links.evidence_next} setPage={setPage} />

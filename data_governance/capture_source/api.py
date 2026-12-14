@@ -1223,6 +1223,29 @@ def _native_list_endpoint(plural: str):
     return endpoint
 
 
+def _evidence_key(scope: dict, path: str) -> str:
+    return _token(scope, path, "origin_leg,ordinal,interaction_id,evidence_id")
+
+
+def _legacy_interaction_page(request: Request, browse: native_detail.Browse, interaction_id: str) -> tuple[int, int]:
+    # Validate the exact Source, record and captured state from the old URL.
+    # Translate using evidence identities within the same read snapshot.
+    previous = native_detail.Browse(browse.tx, browse.source_id)
+    source_scope = {"source_id": browse.source_id, "view": "native"}
+    path = native_detail.interaction_link(browse.source_id, interaction_id)
+    key = _evidence_key(source_scope | {"interaction_id": interaction_id}, path)
+    _, state = previous.state()
+    token = _token(source_scope, state)
+    expected = request.query_params.get("legacy_expected_change_token")
+    if expected is not None and expected != token:
+        raise CaptureError("read_changed", 409)
+    limit, previous_offset = _paging(request, key, token, parameter="legacy_evidence_")
+    offset = browse.scoped_evidence_offset(previous, interaction_id, previous_offset)
+    if offset is None:
+        raise CaptureError("read_changed", 409)
+    return limit, offset
+
+
 def _native_detail_read(request: Request, kind: str) -> Response:
     source_scope, links, session = _native_scope(request)
     source = source_scope["source_id"]
@@ -1231,7 +1254,8 @@ def _native_detail_read(request: Request, kind: str) -> Response:
     path = links["self"]
     if not re.fullmatch(r"[0-9a-f]{32}", record_id):
         return _metadata_error(scope, links, "not_found", 404)
-    key = _token(scope, path, "origin_leg,ordinal,interaction_id,evidence_id")
+    key = _evidence_key(scope, path)
+    legacy = request.query_params.get("legacy_evidence_cursor") is not None
     with native_detail.read_native(source, session) as browse:
         exists, state = browse.state()
         if not exists:
@@ -1241,12 +1265,22 @@ def _native_detail_read(request: Request, kind: str) -> Response:
         if expected is not None and expected != token:
             return _metadata_error(scope, links, "read_changed", 409, token=token)
         try:
-            limit, offset = _paging(request, key, token, parameter="evidence_")
+            if legacy:
+                if session is None or kind != "interaction" or "evidence_cursor" in request.query_params:
+                    raise CaptureError("invalid_page", 400)
+            else:
+                limit, offset = _paging(request, key, token, parameter="evidence_")
+            detail = browse.detail(kind, record_id)
+            if detail is None:
+                return _metadata_error(scope, links, "not_found", 404, token=token)
+            if legacy:
+                limit, offset = _legacy_interaction_page(request, browse, record_id)
+                canonical = {"evidence_limit": limit, "expected_change_token": token}
+                if offset:
+                    canonical["evidence_cursor"] = _cursor(key, token, offset)
+                links["current"] = path + "?" + urlencode(canonical)
         except CaptureError as exc:
             return _metadata_error(scope, links, exc.code, exc.status, token=token)
-        detail = browse.detail(kind, record_id)
-        if detail is None:
-            return _metadata_error(scope, links, "not_found", 404, token=token)
         data, facts = detail
         count, items = browse.evidence(kind, record_id, limit, offset)
 

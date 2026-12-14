@@ -197,7 +197,7 @@ for (const returnBy of ['parent link', 'browser Back'] as const) {
       const missing = new URL(original);
       missing.searchParams.set('selected', '0'.repeat(32));
       await fresh.goto(missing.href);
-      await expect(fresh.getByText('Selected session is unavailable.', { exact: true })).toBeVisible();
+      await expect(fresh.getByRole('heading', { name: /Selected session is unavailable./ })).toBeVisible();
       await expect(fresh.getByRole('button', { name: 'Restart list' })).toBeVisible();
       await expect(fresh).toHaveURL(missing.href);
     } finally {

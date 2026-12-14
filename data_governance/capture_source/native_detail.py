@@ -207,6 +207,11 @@ _EVIDENCE = """
     )
 """
 
+_EVIDENCE_ORDER = """
+    origin_leg, COALESCE((facts->>'order')::int, (facts->>'ordinal')::int, 0),
+    (facts->>'route_stage')::int, interaction_id, evidence_id
+"""
+
 
 @contextmanager
 def read_native(source_id: str, session_id: UUID | None = None) -> Iterator[Browse]:
@@ -458,16 +463,36 @@ class Browse:
             }
         return native, facts
 
+    def scoped_evidence_offset(self, previous: Browse, record_id: str, offset: int) -> int | None:
+        # Find the old page's first item in the session's sequence. Rows from
+        # elsewhere in the Source can affect ordering but never leave this query.
+        row = self.tx.fetch_one(
+            f"""
+            WITH prior_page AS (
+                WITH {previous.publications} {_EVIDENCE}
+                SELECT interaction_id, evidence_id, kind
+                FROM evidence ORDER BY {_EVIDENCE_ORDER}
+                LIMIT 1 OFFSET %(offset)s
+            ), current_order AS (
+                WITH {self.publications} {_EVIDENCE}
+                SELECT interaction_id, evidence_id, kind, row_number() OVER (ORDER BY {_EVIDENCE_ORDER}) - 1 AS position
+                FROM evidence
+            )
+            SELECT position FROM current_order JOIN prior_page USING (interaction_id, evidence_id, kind)
+            """,
+            self.params | {"kind": "interaction", "ids": [record_id], "offset": offset},
+        )
+        return row[0] if row else None
+
     def evidence(self, kind: str, record_id: str, limit: int, offset: int) -> tuple[int, list[dict]]:
         parameters = self.params | {"kind": kind, "ids": [record_id], "limit": limit, "offset": offset}
         evidence = f"WITH {self.publications}" + _EVIDENCE
         count = self.tx.fetch_one(evidence + "SELECT count(*) FROM evidence", parameters)[0]
         encoded = self.tx.fetch_all(
-            evidence + """
+            evidence + f"""
             SELECT interaction_id, evidence_id, origin_leg, native_leg, kind, facts::text, entity_id
             FROM evidence
-            ORDER BY origin_leg, COALESCE((facts->>'order')::int, (facts->>'ordinal')::int, 0),
-                     (facts->>'route_stage')::int, interaction_id, evidence_id
+            ORDER BY {_EVIDENCE_ORDER}
             LIMIT %(limit)s OFFSET %(offset)s
             """,
             parameters,

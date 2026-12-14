@@ -178,6 +178,43 @@ test('inspect a returning thread and follow its exchanges and interactions', asy
   await expect(laterReviewer.getByRole('link')).toHaveAttribute('aria-current', 'true');
   await expect(original).toBeVisible();
 
+  const openingId = (await firstPage.json()).items[0].id;
+  const oldOpening = `${source}/interactions/${openingId}`;
+  const sourceEvidence = await request.get(oldOpening + '?evidence_limit=1');
+  expect(sourceEvidence.ok()).toBe(true);
+  const oldPage = (await sourceEvidence.json()).links.evidence_next;
+  expect(oldPage).toBeTruthy();
+
+  const oldEvidenceBookmark = new URL(selected);
+  oldEvidenceBookmark.searchParams.set('record', oldOpening);
+  oldEvidenceBookmark.searchParams.set('evidence_page', oldPage);
+  await page.goto(oldEvidenceBookmark.href);
+  await expect(detail.getByRole('button', { name: 'First page' })).toBeVisible();
+  const evidenceItems = detail.getByRole('heading', { name: /^Session evidence/ }).locator('..').getByRole('listitem');
+  await expect(evidenceItems).toHaveCount(1);
+  await expect.poll(() => new URL(page.url()).searchParams.get('record')).toBe(`${session}/interactions/${openingId}`);
+  const canonicalEvidence = new URL(page.url()).searchParams.get('evidence_page');
+  expect(canonicalEvidence).toMatch(new RegExp(`^${session}/interactions/${openingId}\\?`));
+  const [before, after] = await Promise.all([request.get(oldPage), request.get(canonicalEvidence!)]);
+  expect(after.ok()).toBe(true);
+  const evidenceId = async (reply: typeof before) =>
+    (await reply.json()).source_facts[openingId].evidence.items[0].id;
+  expect(await evidenceId(after)).toBe(await evidenceId(before));
+  const pageContents = await evidenceItems.first().textContent();
+  await page.reload();
+  await expect(evidenceItems).toHaveCount(1);
+  await expect(evidenceItems).toHaveText(pageContents!);
+  await page.goBack();
+  await expect.poll(() => new URL(page.url()).searchParams.get('record')).toBe(`${session}/interactions/${interactionId}`);
+
+  const foreignCursor = new URL(selected);
+  const oldReviewer = `${source}/interactions/${interactionId}`;
+  foreignCursor.searchParams.set('record', oldReviewer);
+  foreignCursor.searchParams.set('evidence_page', oldPage.replace(oldOpening, oldReviewer));
+  await page.goto(foreignCursor.href);
+  await expect(page).toHaveURL(selected);
+  await expect(original).toBeVisible();
+
   const bareBookmark = new URL(selected);
   bareBookmark.pathname = bareBookmark.pathname.slice(0, -'/interactions'.length);
   await page.goto(bareBookmark.href);
@@ -189,6 +226,8 @@ test('inspect a returning thread and follow its exchanges and interactions', asy
   legacyBookmark.searchParams.set('record', `${source}/interactions/${interactionId}`);
   legacyBookmark.searchParams.set('session', session.split('/').at(-1)!);
   await page.goto(legacyBookmark.href);
+  legacyBookmark.searchParams.set('record', `${session}/interactions/${interactionId}`);
+  await expect(page).toHaveURL(legacyBookmark.href);
   await expect(laterReviewer.getByRole('link')).toHaveAttribute('aria-current', 'true');
   await expect(original).toBeVisible();
 
