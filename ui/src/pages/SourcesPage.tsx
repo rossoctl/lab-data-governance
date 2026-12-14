@@ -244,6 +244,7 @@ function PhaseView({ url, phase, contentSelection, selectContent, sourceCapture 
         <StackItem><SourceRaw url={links.raw_diagnostic ?? links.raw} complete={Boolean(data.completed_at)} /></StackItem>
       )}
       {sourceCapture && links.diagnostic && <StackItem><Link to={uiPath(links.diagnostic)}>Capture evidence</Link></StackItem>}
+      {sourceCapture && links.context_phase && <StackItem><Link to={uiPath(links.context_phase)}>Open phase in session</Link></StackItem>}
       {links.interaction && <StackItem><Link to={uiPath(links.interaction)}>Native interaction and DG analysis</Link></StackItem>}
       <StackItem>
         <Title headingLevel="h3" size="lg">Content</Title>
