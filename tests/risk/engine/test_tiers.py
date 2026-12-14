@@ -611,3 +611,67 @@ def test_the_early_write_waits_for_a_full_write_in_flight(interaction: str, monk
                                            monkeypatch=monkeypatch)
     assert errors == []
     assert _rows(interaction) == [(1, "block", ["items-3"], 0, False)]
+
+
+# --- a written rule's refusal, the verdict service's test (#420 review 3, 2) ---------------------------------
+
+
+class _WrittenMask(_Policy):
+    """A written rule asking to mask fires on PII (the verdict service answers it as a block); else allow."""
+
+    def evaluate(self, *, interaction_id: str, opa_input: dict) -> OpaDecision:
+        self.calls.append(opa_input)
+        items = opa_input["flows"]["request"]["data_items"]
+        if any("PII" in item["regulatory_tags"] for item in items):
+            return OpaDecision(risk_level="high", enforcement_type="mask", allowed_actions=[], explanation=None,
+                               triggered_rules=["org/R1"], confidence=1.0, policy_version="1",
+                               rule_explanations={"org/R1": "Personal data is masked."},
+                               rule_origins={"org/R1": "written"})
+        return OpaDecision(risk_level="low", enforcement_type="allow", allowed_actions=[], explanation=None,
+                           triggered_rules=["0000"], confidence=1.0, policy_version="1")
+
+
+class _WrittenMaskLowerTiersTimeOut(_WrittenMask):
+    def evaluate(self, *, interaction_id: str, opa_input: dict) -> OpaDecision:
+        if not self.calls:
+            return super().evaluate(interaction_id=interaction_id, opa_input=opa_input)
+        self.calls.append(opa_input)
+        raise OpaTimeoutError("policy unreachable")
+
+
+def test_a_written_rule_s_mask_stands_when_a_lower_tier_cannot_be_asked(interaction: str, monkeypatch) -> None:
+    """A written mask is a refusal (the verdict service answers it as a block): the full evidence's stands, its
+    outcome and sentence kept, never deferred to the gate's fallback."""
+    _compute(monkeypatch, _evidence(inherited=BOTH), _WrittenMaskLowerTiersTimeOut())
+    assert [(e, r) for _v, e, r, _t, _late in _rows(interaction)] == [("mask", ["org/R1"])]
+    with psycopg.connect(interaction) as conn:
+        said, origins = conn.execute("SELECT rule_sentences, rule_origins FROM interaction_risk_records").fetchone()
+    assert said == {"org/R1": "Personal data is masked."} and origins == {"org/R1": "written"}
+
+
+def test_an_operator_mask_is_still_deferred_when_a_lower_tier_cannot_be_asked(interaction: str, monkeypatch) -> None:
+    class _OperatorMask(_WrittenMaskLowerTiersTimeOut):
+        def evaluate(self, *, interaction_id: str, opa_input: dict) -> OpaDecision:
+            decision = super().evaluate(interaction_id=interaction_id, opa_input=opa_input)
+            return dataclasses.replace(decision, rule_origins={"org/R1": "operator"})
+
+    with pytest.raises(OpaTimeoutError):
+        _compute(monkeypatch, _evidence(inherited=BOTH), _OperatorMask())
+
+
+def test_a_refusing_tier_is_never_passed_over_for_a_stricter_one_the_gate_lets_through() -> None:
+    written_mask = compute.Decision("high", "mask", [], None, ["org/R1"], 0.5, "1", rule_origins={"org/R1": "written"})
+    quarantine = _d("quarantine", "DG-9")
+    decision, tier = compute._strictest([written_mask, quarantine])
+    assert decision is written_mask and tier == 0
+    assert compute._strictest([_d("mask"), quarantine])[0] is quarantine  # an operator's mask: the order decides
+    assert compute._strictest([written_mask, _d("block")])[0].enforcement_type == "block"
+
+
+def test_the_early_question_releases_a_written_rule_s_mask(interaction: str, monkeypatch) -> None:
+    """The gate's early question: a written mask is released as a refusal, with its outcome; an allow is not."""
+    monkeypatch.setattr(compute, "gather_evidence", lambda _iid: _evidence(classification=LABELLED))
+    write = compute.prepare_early_block(_IX, opa_client=_WrittenMask())
+    assert write is not None
+    monkeypatch.setattr(compute, "gather_evidence", lambda _iid: _evidence())
+    assert compute.prepare_early_block(_IX, opa_client=_WrittenMask()) is None

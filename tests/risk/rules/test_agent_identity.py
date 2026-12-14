@@ -526,3 +526,35 @@ def test_a_held_call_to_a_shorter_service_spelling_meets_the_callee_s_block(clie
     evidence, decision = _decide_held(opa_client)
     assert evidence.restrictive_agent_names == ("team1:qa-bot", "team1:reviewer")
     assert decision.enforcement_type == "block" and decision.triggered_rules == ["agent/team1:reviewer/R1"]
+
+
+class _WrittenMaskThenFails(_Scripted):
+    """The verified flow meets a written rule asking to mask; the callee's request fails."""
+
+    def __init__(self) -> None:
+        from sentry.data_rules.opa import OpaTimeoutError
+
+        super().__init__([], [OpaTimeoutError("slow")])
+
+    def evaluate(self, *, interaction_id: str, opa_input: dict):
+        from sentry.data_rules.opa import OpaDecision
+
+        if _by_host(opa_input):
+            return super().evaluate(interaction_id=interaction_id, opa_input=opa_input)
+        self.asked.append(False)
+        return OpaDecision(risk_level="high", enforcement_type="mask", allowed_actions=[], explanation=None,
+                           triggered_rules=["org/R1"], confidence=1.0, policy_version="v1",
+                           rule_explanations={"org/R1": "SSNs are masked."}, rule_origins={"org/R1": "written"})
+
+
+def test_a_verified_written_refusal_stands_when_the_callee_s_request_fails(configured_db, monkeypatch) -> None:
+    """#420 review 3, 2: a written rule's mask is a refusal (the verdict service answers it as a block), so it
+    stands as a verified block does, its outcome and sentence kept, on the full and the early path."""
+    evidence = _held_evidence(configured_db)
+    decision, _tier = _decide_with(_WrittenMaskThenFails(), evidence)
+    assert decision.enforcement_type == "mask" and decision.rule_origins == {"org/R1": "written"}
+    assert decision.rule_sentences == {"org/R1": "SSNs are masked."}
+    assert _cached_rows(configured_db) == 0
+    monkeypatch.setattr(compute, "gather_evidence", lambda _id: evidence)
+    monkeypatch.setattr(destinations, "current", lambda: destinations.default_catalogue(["*.svc.cluster.local"]))
+    assert compute.prepare_early_block(_interaction_id(TRACE, _HELD), opa_client=_WrittenMaskThenFails()) is not None

@@ -65,7 +65,7 @@ from sentry.severity import RISK_LEVEL_ORDER
 
 from data_governance import db
 from data_governance.processors.leg_ready import metrics as leg_ready_metrics
-from data_governance.risk import destinations
+from data_governance.risk import destinations, refusal
 from data_governance.risk.engine.evidence import gather_evidence
 
 __all__ = ["RecordWrite", "compute_interaction_risk", "prepare_early_block", "prepare_interaction_risk"]
@@ -377,8 +377,10 @@ def _ask_inputs(opa_client: OpaClient, interaction_id: str, inputs: _Inputs) -> 
     it fired, the callee's exemptions and permissive outcomes never relax it.
 
     **The second request fails** (an :class:`~sentry.data_rules.opa.OpaError` after the
-    verified flow was answered; #419's re-review): a verified ``block`` stands, as the
-    decision (not cached: the callee's rules may still raise its risk level, so the next
+    verified flow was answered; #419's re-review): a verified refusal stands (a ``block``, or
+    any outcome of a written rule, which the verdict service answers as a block:
+    :func:`refusal.refuses`, #420 review 3, 2), as the decision, its outcome and sentences
+    kept (not cached: the callee's rules may still raise its risk level, so the next
     computation asks again). Any other verified answer is not a decision: the callee's
     restrictive rules were not asked, so the error is raised, and the tier is undecided as
     when the verified request fails (the engine defers it; a gate waiting on it applies its
@@ -398,7 +400,7 @@ def _ask_inputs(opa_client: OpaClient, interaction_id: str, inputs: _Inputs) -> 
     try:
         other = _ask(opa_client, interaction_id, by_host)
     except OpaError:
-        if decision.enforcement_type == "block":
+        if refusal.refuses(decision):
             return dataclasses.replace(decision, cacheable=False)
         raise
     if _one_revision([decision, other]):
@@ -472,12 +474,27 @@ def _decide(*, interaction_id: str, opa_client: OpaClient, evidence) -> tuple[oi
             else:
                 decisions.append(_ask_inputs(opa_client, interaction_id, opa_input))
     except OpaError:
-        decision, tier = oi.strictest(decisions + [top])
-        if decision.enforcement_type != "block":
+        decision, tier = _strictest(decisions + [top])
+        if not refusal.refuses(decision):
             raise
         full_at = next(k for k in range(len(decisions), len(inputs)) if inputs[k] == inputs[-1])
         return decision, tier if tier < len(decisions) else full_at
-    return oi.strictest(decisions + [top])
+    return _strictest(decisions + [top])
+
+
+def _strictest(decisions: list[oi.PolicyDecision]) -> tuple[oi.PolicyDecision, int]:
+    """:func:`~sentry.data_rules.opa_input.strictest`, but a refusal is never passed over: when
+    the strictest decision is not one the gate refuses (:func:`refusal.refuses`) and another
+    tier's is (a written rule's mask beside an operator's quarantine, say), that tier decides,
+    the strictest of the refusing ones (#420 review 3, 2: a known refusal always stands)."""
+    decision, tier = oi.strictest(decisions)
+    if refusal.refuses(decision):
+        return decision, tier
+    refusing = [k for k, d in enumerate(decisions) if refusal.refuses(d)]
+    if not refusing:
+        return decision, tier
+    best, _ = oi.strictest([decisions[k] for k in refusing])
+    return best, next(k for k in refusing if decisions[k] is best)
 
 
 def _get_or_refresh_decision(
@@ -714,7 +731,9 @@ def prepare_interaction_risk(
 def prepare_early_block(interaction_id: str, *, opa_client: OpaClient) -> RecordWrite | None:
     """The early question, for an interaction a gate waits on whose label lineage is
     not ready: the decision on the evidence that is final, released only when it is a
-    block. Returns the write of that block, or ``None`` when the policy does not block
+    refusal: a block, or any outcome of a written rule, which the verdict service answers as a
+    block (:func:`refusal.refuses`, #420 review 3, 2; the record keeps the outcome and the
+    sentences, and the verdict says ``block`` with the ``outcome``). Returns the write of that block, or ``None`` when the policy does not block
     on this evidence (the full computation decides, once label lineage is ready).
 
     The evidence that is final is tier 0, the classification: a payload is classified
@@ -736,7 +755,7 @@ def prepare_early_block(interaction_id: str, *, opa_client: OpaClient) -> Record
     :func:`prepare_interaction_risk` raises."""
     evidence = gather_evidence(interaction_id)
     decision = _ask_inputs(opa_client, interaction_id, _opa_inputs(evidence, None, destinations.current()))
-    if decision.enforcement_type != "block":
+    if not refusal.refuses(decision):
         return None
     params, _ = _record_params(
         interaction_id=evidence.interaction_id,
