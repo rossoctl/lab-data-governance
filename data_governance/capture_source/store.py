@@ -372,6 +372,14 @@ def _capture_record(row: tuple) -> CaptureInput:
     )
 
 
+def source_exists(source_id: str) -> bool:
+    with read_snapshot() as tx:
+        exists, = tx.fetch_one(
+            "SELECT EXISTS (SELECT 1 FROM capture_inputs WHERE source_id = %s)", (source_id,),
+        )
+        return exists
+
+
 def list_diagnostics(tx: db.Transaction, source_id: str, limit: int, offset: int) -> list[CaptureInput]:
     rows = tx.fetch_all(
         f"""

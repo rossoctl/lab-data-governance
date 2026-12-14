@@ -17,6 +17,7 @@ def main() -> None:
     parser.add_argument("--codex-home", default="/var/lib/codex-pilot",
                         help="container home directory compatible with the selected image")
     parser.add_argument("--dg-service", default="data-governance-ui")
+    parser.add_argument("--source-id", default="cortex", help="configured DG Source ID for captures")
     args = parser.parse_args()
     if not re.fullmatch(r"codex-cortex-pilot-[a-z0-9](?:[-a-z0-9]{0,41}[a-z0-9])?", args.name):
         parser.error("--name must start with codex-cortex-pilot- and end with a DNS label")
@@ -26,6 +27,8 @@ def main() -> None:
         parser.error("--codex-home must be an absolute container path")
     if not re.fullmatch(r"[a-z](?:[-a-z0-9]{0,36}[a-z0-9])?", args.dg_service):
         parser.error("--dg-service must be a DG Service DNS label of at most 38 characters")
+    if not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", args.source_id) or args.source_id == "events":
+        parser.error("--source-id must be a configured DG Source ID")
     ingress = "cortex-capture-pilot-ingress"
     if args.dg_service != "data-governance-ui":
         ingress = f"{args.dg_service}-cortex-pilot-ingress"
@@ -90,6 +93,8 @@ exec sleep infinity
             {"name": "pilot-trust", "mountPath": "/run/pilot"},
         ],
     }
+    if args.source_id != "cortex":
+        cortex["args"] = ["--source-id", args.source_id]
     pod = {
         "apiVersion": "v1", "kind": "Pod",
         "metadata": {"name": args.name, "namespace": "harnesses", "labels": label},

@@ -76,6 +76,7 @@ from starlette.staticfiles import StaticFiles
 
 from data_governance import db, json_numbers, retrieval
 from data_governance.capture_source import api as capture_api, live as capture_live
+from data_governance.capture_source.config import configured_source_names
 from data_governance.risk.api import http as risk_http
 from data_governance.risk.api import (
     alert_routes,
@@ -891,6 +892,7 @@ def build_app(
         exception_handlers={catalog.CatalogUnavailable: _catalog_unavailable_handler},
     )
     app.state.hide_connect_only_traces = hide_connect_only_traces
+    app.state.cortex_source_names = configured_source_names()
     app.state.change_hub = ChangeHub(listen_dsn, channels=(*CHANNELS, *capture_live.CHANNELS))
     return app
 

@@ -28,11 +28,12 @@ from data_governance.processors.classification import attempts
 from . import (
     content_view, live, native_analysis, native_detail, navigation, observations, protocol, session_interactions, store,
 )
+from .config import CORTEX_SOURCE_TYPE, valid_source_id
 from .location import Location
 from .protocol import CaptureError
 
 _LOG = logging.getLogger(__name__)
-_PRODUCER = "/api/v1/sources/cortex/instances/{instance_id}/reviews"
+_PRODUCER = "/api/v1/sources/{source_id}/instances/{instance_id}/reviews"
 _SOURCE = "/api/sources/{source_id}"
 _SESSIONS = _SOURCE + "/sessions"
 _SESSION = _SESSIONS + "/{session_id}"
@@ -83,14 +84,17 @@ def _source_read(view: str):
     return partial(_capture_endpoint, read_view=view)
 
 
-def _producer_ids(request: Request) -> tuple[str, str]:
+def _producer_ids(request: Request) -> tuple[str, str, str]:
+    source = request.path_params["source_id"]
+    if source not in request.app.state.cortex_source_names:
+        raise CaptureError("source_not_found", 404)
     instance_id = request.path_params["instance_id"]
     if not protocol.IDENTIFIER.fullmatch(instance_id):
         raise CaptureError("invalid_instance_id")
     phase_id = request.path_params.get("phase_id", "")
     if phase_id and not protocol.IDENTIFIER.fullmatch(phase_id):
         raise CaptureError("capture_not_found", 404)
-    return instance_id, phase_id
+    return source, instance_id, phase_id
 
 
 async def _read_envelope(request: Request, limit: int) -> dict:
@@ -113,39 +117,39 @@ async def _read_envelope(request: Request, limit: int) -> dict:
 
 @_capture_endpoint
 async def _create(request: Request) -> Response:
-    instance_id, _ = _producer_ids(request)
+    source, instance_id, _ = _producer_ids(request)
     envelope = await asyncio.to_thread(
         protocol.validate_create, await _read_envelope(request, _CREATE_WIRE_LIMIT),
     )
-    created = await asyncio.to_thread(store.create, protocol.SOURCE_ID, instance_id, envelope)
+    created = await asyncio.to_thread(store.create, source, instance_id, envelope)
     return JSONResponse({"id": envelope.metadata["id"]}, status_code=201 if created else 200)
 
 
 @_capture_endpoint
 async def _append(request: Request) -> Response:
-    instance_id, phase_id = _producer_ids(request)
+    source, instance_id, phase_id = _producer_ids(request)
     payload = await _read_envelope(request, _APPEND_WIRE_LIMIT)
     if payload.keys() != {"chunk_base64"}:
         raise CaptureError("invalid_envelope")
     body = await asyncio.to_thread(
         protocol.decode_body, payload["chunk_base64"], protocol.RESPONSE_BYTES,
     )
-    await asyncio.to_thread(store.append, protocol.SOURCE_ID, instance_id, phase_id, body)
+    await asyncio.to_thread(store.append, source, instance_id, phase_id, body)
     return JSONResponse({"id": phase_id})
 
 
 @_capture_endpoint
 async def _ready(request: Request) -> Response:
-    instance_id, phase_id = _producer_ids(request)
+    source, instance_id, phase_id = _producer_ids(request)
     if await _read_envelope(request, 32):
         raise CaptureError("invalid_envelope")
-    await asyncio.to_thread(store.ready, protocol.SOURCE_ID, instance_id, phase_id)
+    await asyncio.to_thread(store.ready, source, instance_id, phase_id)
     return JSONResponse({"id": phase_id})
 
 
 @_capture_endpoint
 async def _decision(request: Request) -> Response:
-    instance_id, phase_id = _producer_ids(request)
+    source, instance_id, phase_id = _producer_ids(request)
     try:
         seconds = int(request.query_params.get("wait_seconds", "0"))
     except ValueError:
@@ -154,7 +158,7 @@ async def _decision(request: Request) -> Response:
         raise CaptureError("invalid_wait_seconds")
     deadline = time.monotonic() + seconds
     while True:
-        permission = await asyncio.to_thread(store.decision, protocol.SOURCE_ID, instance_id, phase_id)
+        permission = await asyncio.to_thread(store.decision, source, instance_id, phase_id)
         if permission is not None:
             return JSONResponse(permission)
         remaining = deadline - time.monotonic()
@@ -165,10 +169,10 @@ async def _decision(request: Request) -> Response:
 
 @_capture_endpoint
 async def _cancel(request: Request) -> Response:
-    instance_id, phase_id = _producer_ids(request)
+    source, instance_id, phase_id = _producer_ids(request)
     payload = await _read_envelope(request, protocol.CANCEL_REASON_CHARS * 6 + 32)
     fingerprint = protocol.cancel_fingerprint(payload)
-    await asyncio.to_thread(store.cancel, protocol.SOURCE_ID, instance_id, phase_id, fingerprint)
+    await asyncio.to_thread(store.cancel, source, instance_id, phase_id, fingerprint)
     return JSONResponse({"id": phase_id})
 
 
@@ -178,7 +182,7 @@ def _read_token(payload: dict) -> str:
 
 def _source_id(request: Request) -> str:
     source_id = request.path_params["source_id"]
-    if source_id != protocol.SOURCE_ID:
+    if not valid_source_id(source_id):
         raise CaptureError("source_not_found", 404)
     return source_id
 
@@ -193,6 +197,27 @@ def _source_links(source_id: str) -> dict:
         "self": url, "sessions": f"{url}/sessions", "diagnostics": f"{url}/diagnostics",
         "interactions": f"{url}/interactions", "entities": f"{url}/entities",
     }
+
+
+def _source_fields(request: Request, source_id: str) -> dict:
+    return {
+        "display_name": request.app.state.cortex_source_names.get(source_id, source_id),
+        "source_type": CORTEX_SOURCE_TYPE,
+        "capture_mode": "capture_only",
+    }
+
+
+def _source_names_state(request: Request, source: str | None):
+    names = request.app.state.cortex_source_names
+    return names.get(source, source) if source else sorted(names.items())
+
+
+async def _live_source_id(request: Request) -> str:
+    source = _source_id(request)
+    if source not in request.app.state.cortex_source_names:
+        if not await asyncio.to_thread(store.source_exists, source):
+            raise CaptureError("source_not_found", 404)
+    return source
 
 
 def _page(limit: int, returned: int, next_cursor: str | None = None) -> dict:
@@ -379,7 +404,7 @@ def _exchange_links(source: str, session: str, thread: str, exchange: str) -> di
 
 def _catalogue(request: Request, kind: str, *, detail=False) -> Response:
     scope = dict(request.path_params) | {"view": "catalogue" if kind == "sources" else kind}
-    source = scope.get("source_id")
+    source = _source_id(request) if "source_id" in scope else None
     links = {"self": request.url.path}
     scope_key = _token(scope, request.url.path)
     try:
@@ -391,7 +416,10 @@ def _catalogue(request: Request, kind: str, *, detail=False) -> Response:
     try:
         with navigation.read_catalogue(source, session, thread) as browse:
             state = browse.state()
-            token = _token(scope_key, state)
+            token = (
+                _token(scope_key, state, _source_names_state(request, source))
+                if kind == "sources" else _token(scope_key, state)
+            )
             if source and not state[0]:
                 return _metadata_error(scope, links, "not_found", 404, token=token)
             if detail:
@@ -407,7 +435,7 @@ def _catalogue(request: Request, kind: str, *, detail=False) -> Response:
                         "claims": {"items": claims, "count": count, "page": _page(limit, len(claims), next_cursor)},
                     }
                     item["counts"] |= browse.native_counts()
-                    item["capture_mode"] = "capture_only"
+                    item |= _source_fields(request, source)
                     links |= _source_links(source)
                     if next_cursor:
                         links["harness_next"] = links["self"] + "?" + urlencode(
@@ -427,7 +455,7 @@ def _catalogue(request: Request, kind: str, *, detail=False) -> Response:
         return _metadata_error(scope, links, exc.code, exc.status, token=token)
     for item in items:
         if kind == "sources":
-            item["capture_mode"] = "capture_only"
+            item |= _source_fields(request, item["id"])
             item["links"] = _source_links(item["id"])
         elif kind == "sessions":
             item["links"] = _session_links(source, item["id"])
@@ -525,7 +553,7 @@ def _diagnostic_entry(
 
 
 def _diagnostic_catalogue(request: Request) -> Response:
-    source_id = request.path_params["source_id"]
+    source_id = _source_id(request)
     scope = {"source_id": source_id, "view": "diagnostics"}
     links = {"self": request.url.path, "source": _source_link(source_id)}
     scope_key = _token(scope, request.url.path)
@@ -657,7 +685,7 @@ def _raw_reply(
 
 
 def _leg_location(request: Request) -> tuple[str, Location, str | None]:
-    source_id = request.path_params["source_id"]
+    source_id = _source_id(request)
     phase = request.path_params.get("phase")
     if phase not in {None, "request", "response"}:
         raise CaptureError("capture_not_found", 404)
@@ -940,7 +968,7 @@ def _endpoints(items: list[dict]) -> set[str]:
 
 
 def _native_list(request: Request, plural: str) -> Response:
-    source = request.path_params["source_id"]
+    source = _source_id(request)
     root = _source_link(source)
     scope = {"source_id": source, "view": "native"}
     path = request.url.path
@@ -1031,7 +1059,7 @@ def _native_list_endpoint(plural: str):
 
 
 def _native_detail_read(request: Request, kind: str) -> Response:
-    source = request.path_params["source_id"]
+    source = _source_id(request)
     record_id = request.path_params[f"{kind}_id"]
     source_scope = {"source_id": source, "view": "native"}
     scope = source_scope | {f"{kind}_id": record_id}
@@ -1204,18 +1232,19 @@ async def _native_entity_analysis(request: Request) -> Response:
 
 @_source_read("source")
 async def _catalogue_events(request: Request) -> Response:
-    source = _source_id(request) if "source_id" in request.path_params else None
+    source = await _live_source_id(request) if "source_id" in request.path_params else None
     scope = {"view": "source", "source_id": source} if source else {"view": "sources"}
     links = _source_links(source) if source else {"self": "/api/sources"}
     if source:
         links["analysis"] = links["interactions"]
     tokens = {}
+    names_state = _source_names_state(request, source)
 
     def read(native: bool, analysis: bool) -> tuple[dict, str]:
         (count, metadata, transition), native_state, analysis_state = live.catalogue_state(
             source, native=native, analysis=analysis,
         )
-        tokens["metadata"] = _token(count, metadata)
+        tokens["metadata"] = _token(count, metadata, names_state)
         if native_state is not None:
             tokens["native"] = _token(*native_state)
         if analysis_state is not None:
@@ -1236,7 +1265,7 @@ def _invalidation(scope: dict, links: dict, tokens: dict) -> dict:
 
 @_source_read("exchange")
 async def _exchange_events(request: Request) -> Response:
-    source = _source_id(request)
+    source = await _live_source_id(request)
     _, location, _ = _leg_location(request)
     tokens = {}
 

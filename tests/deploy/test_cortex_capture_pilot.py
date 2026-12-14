@@ -82,11 +82,35 @@ def test_render_can_target_an_isolated_dg_service():
     assert cortex["env"][0]["value"] == "http://dg399-preview-api.data-governance.svc.cluster.local:8080"
 
 
+def test_render_and_launch_a_named_producer(tmp_path):
+    result = subprocess.check_output([
+        sys.executable, str(LAUNCHER.with_name("render.py")), "--name", "codex-cortex-pilot-b",
+        "--codex-image", "localhost/codex:configured", "--cortex-image", "localhost/cortex:pinned",
+        "--provider-host", "provider.invalid", "--model-secret", "pilot-model",
+        "--source-id", "support-staging",
+    ], timeout=10)
+    _, pod = json.loads(result)["items"]
+    sidecar = pod["spec"]["containers"][1]
+
+    cortex = tmp_path / "cortex"
+    cortex.write_text("#!/bin/sh\ncat \"$2\"\n")
+    cortex.chmod(0o755)
+    env = os.environ | {entry["name"]: entry["value"] for entry in sidecar["env"]}
+    config = json.loads(subprocess.check_output([
+        sys.executable, str(LAUNCHER), "--binary", str(cortex), "--state", str(tmp_path),
+        "--shared", str(tmp_path), *sidecar["args"],
+    ], env=env, timeout=10))
+    plugin, = config["pipeline"]["outbound"]["plugins"]
+    endpoint = plugin["config"]["endpoint"]
+    assert re.fullmatch(rf"{re.escape(ORIGIN)}/api/v1/sources/support-staging/instances/[a-f0-9]{{32}}", endpoint)
+
+
 def test_preview_uses_only_its_private_postgres_and_renamed_workloads():
+    source_names = '{"cortex":"Bookshop pilot","support-staging":"Support staging"}'
     result = subprocess.check_output([
         sys.executable, str(LAUNCHER.with_name("render-preview.py")),
         "--image", "localhost/dg:matching",
-    ], timeout=10)
+    ], env=os.environ | {"DG_CORTEX_SOURCE_NAMES": source_names}, timeout=10)
     objects = json.loads(result)["items"]
     assert {(item["kind"], item["metadata"]["name"]) for item in objects} == {
         ("Service", "dg399-preview-postgres"), ("StatefulSet", "dg399-preview-postgres"),
@@ -101,4 +125,8 @@ def test_preview_uses_only_its_private_postgres_and_renamed_workloads():
             env = {item["name"]: item for item in container["env"]}
             assert "@dg399-preview-postgres:5432/" in env["DATABASE_URL"]["value"]
             assert env["POSTGRES_PASSWORD"]["valueFrom"]["secretKeyRef"]["name"] == "dg399-preview-postgres"
+            if container["name"] == "ui":
+                assert env["DG_CORTEX_SOURCE_NAMES"]["value"] == source_names
+            else:
+                assert "DG_CORTEX_SOURCE_NAMES" not in env
     assert all(resource["metadata"]["namespace"] == "data-governance" for resource in objects)

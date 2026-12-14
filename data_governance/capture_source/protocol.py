@@ -10,7 +10,6 @@ import re
 from dataclasses import dataclass
 from urllib.parse import unquote_plus, urlsplit
 
-SOURCE_ID = "cortex"
 REQUEST_BYTES = 32 << 20
 RESPONSE_BYTES = 10 << 20
 METADATA_BYTES = 64 << 10

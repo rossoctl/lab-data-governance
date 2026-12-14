@@ -56,6 +56,34 @@ API service on TCP 8080, alongside the existing browser route. The direct
 producer URL is plain HTTP to the DG service DNS name and the producer uses
 HTTP/1.1.
 
+## Name Cortex Sources
+
+Set `DG_CORTEX_SOURCE_NAMES` on the DG API deployment to a JSON object
+mapping stable Source IDs to display names. The API reads it at startup.
+Use lowercase letters, numbers, and internal hyphens in an ID, up to 63
+characters. The ID `events` is reserved.
+
+```sh
+export DG_CORTEX_SOURCE_NAMES='{"cortex":"Bookshop pilot","support-staging":"Support staging"}'
+kubectl --context kind-dg -n data-governance set env deployment/data-governance-ui \
+  DG_CORTEX_SOURCE_NAMES="$DG_CORTEX_SOURCE_NAMES"
+kubectl --context kind-dg -n data-governance rollout status deployment/data-governance-ui
+```
+
+The default producer URL uses `cortex`, which displays as Cortex unless
+configured above. Keep using that URL for existing producers and captures.
+To start a separate pilot under `support-staging`, build the sidecar image
+with the current launcher and add `--source-id support-staging` and a new
+pod name to the render command. Pass the same `--source-id` to `smoke.py`.
+For a producer configured directly, set the human-review plugin endpoint
+to `http://<dg-host>:8080/api/v1/sources/<source-id>/instances/<instance-id>`.
+Each Source appears in the catalogue after its first capture.
+
+Change a display name by updating the value and rolling out the API.
+Keep the key to preserve the URLs and capture namespace. Removing a named
+entry disables its producer endpoint. Its retained captures remain readable
+under the same Source ID, which becomes its display name.
+
 ## Isolated preview
 
 This path uses the repository's API, PostgreSQL and capture worker manifests
@@ -80,6 +108,8 @@ the Codex/Cortex pod with `--dg-service dg399-preview-api` and an unused pilot
 pod name. Use `--origin http://127.0.0.1:18080` with `smoke.py` and open
 `http://127.0.0.1:18080/ui/` where the port-forward is running. Restart the
 preview port-forward after replacing the preview API pod.
+Export `DG_CORTEX_SOURCE_NAMES` before running the renderer to include the
+Source names in the preview API deployment.
 
 For browser and classifier acceptance, build the API image with the matching
 Source UI and build the classifier image with the offline model. Use the same
@@ -166,7 +196,8 @@ their rendered NetworkPolicy from `data-governance`. The preview policy is
 
 Use the matching DG capture-worker environment with `DATABASE_URL` pointing
 to the intended database. Copy a capture UUID from the Cortex Source
-diagnostics. Either phase's UUID selects the whole exchange.
+diagnostics. Either phase's UUID selects the whole exchange. Supply its
+stable Source ID in place of `cortex` for a named producer.
 
 ```sh
 python -m data_governance.processors.capture retract cortex <capture-uuid>
@@ -191,7 +222,7 @@ the Source detail links.
 Use the capture worker's database and response-window configuration. Set
 `RISK_INHERITED_LABELS` to the mode used by the risk worker, so cleanup checks
 the same correction work. Copy the exact phase UUID from Cortex Source
-diagnostics.
+diagnostics and use that Source's stable ID.
 
 ```sh
 python -m data_governance.processors.capture cleanup cortex <capture-uuid>

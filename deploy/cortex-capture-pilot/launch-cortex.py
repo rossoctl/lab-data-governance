@@ -6,6 +6,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import signal
 import subprocess
 import time
@@ -17,10 +18,13 @@ def main() -> int:
     parser.add_argument("--binary", default="/usr/local/bin/cortex")
     parser.add_argument("--state", type=Path, default=Path("/var/lib/cortex"))
     parser.add_argument("--shared", type=Path, default=Path("/run/pilot"))
+    parser.add_argument("--source-id", default="cortex")
     args = parser.parse_args()
+    if not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", args.source_id) or args.source_id == "events":
+        parser.error("--source-id must be a configured DG Source ID")
 
     instance = uuid.uuid4().hex
-    endpoint = f"{os.environ['DG_CAPTURE_ORIGIN']}/api/v1/sources/cortex/instances/{instance}"
+    endpoint = f"{os.environ['DG_CAPTURE_ORIGIN']}/api/v1/sources/{args.source_id}/instances/{instance}"
     ca = args.state / "ca"
     ca.mkdir(mode=0o700, exist_ok=True)
     config = {
