@@ -230,7 +230,7 @@ function SessionGraph({ flow, url, selectedId, selectInteraction, selectEntity }
           isSelected={perInteraction} onChange={() => setEdgeMode(true)} />
       </ToggleGroup>
       <Suspense fallback={<Spinner aria-label="Loading graph" />}>
-        <EntityGraph spec={graph} traceId={url} selectedInteractionId={selectedId} selectedEntityId={selectedId}
+        <EntityGraph spec={graph} traceId={url} scope="session" selectedInteractionId={selectedId} selectedEntityId={selectedId}
           onSelectInteraction={selectInteraction} onSelectEntity={selectEntity} hideParallelGroupsNotice={perInteraction} />
       </Suspense>
     </>

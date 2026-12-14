@@ -397,6 +397,7 @@ const NO_EDGE_LINEAGE_FACTS: EdgeLineageFacts = { isUpstream: false, isDownstrea
  * both readings honest.
  */
 type NodeData = GraphNodeSpec & {
+  scope: 'trace' | 'session';
   highlight: HighlightRole;
   lineage: NodeLineageFacts;
   kindColoured: boolean;
@@ -453,6 +454,7 @@ type NodeData = GraphNodeSpec & {
  * diagram (which lights both of its messages for the same reason).
  */
 type EdgeData = GraphEdgeSpec & {
+  scope: 'trace' | 'session';
   highlight: HighlightRole;
   isSelected: boolean;
   lineage: EdgeLineageFacts;
@@ -1293,7 +1295,9 @@ const FIT_PADDING = 24;
  * and the notice above the graph cannot describe one state in two ways.
  */
 function nodeTitle(data: NodeData | undefined): string {
-  const head = `${data?.kind ?? 'entity'} — ${data?.naturalKey ?? ''}`;
+  const head = data?.scope === 'session'
+    ? `${data.kind} — ${data.label}`
+    : `${data?.kind ?? 'entity'} — ${data?.naturalKey ?? ''}`;
   const l = data?.lineage;
   if (!l) return head;
   const claims: string[] = [];
@@ -2122,7 +2126,7 @@ function DirectedEdge({
   // and PF's selection state is used for nothing but firing the event.
   Omit<WithSelectionProps, 'selected'>) {
   const data = element.getData() as EdgeData | undefined;
-  const direction = isEdge(element)
+  const direction = data?.scope === 'session' && isEdge(element)
     ? ` (${element.getSource().getLabel()} → ${element.getTarget().getLabel()})`
     : '';
   // ERROR KEEPS PRECEDENCE (issue #170): a leg's `isError` is a fact about what
@@ -2596,6 +2600,7 @@ export interface EntityGraphProps {
    * read — this component fetches nothing.
    */
   traceId: string;
+  scope?: 'trace' | 'session';
   /** An active highlight, or omitted for the plain graph. See {@link GraphHighlight}. */
   highlight?: GraphHighlight;
   /**
@@ -2808,6 +2813,7 @@ export interface EntityGraphProps {
 export function EntityGraph({
   spec,
   traceId,
+  scope = 'trace',
   highlight,
   selectedInteractionId = null,
   selectedEntityId = null,
@@ -3134,6 +3140,7 @@ export function EntityGraph({
           // any provider this component could give them (see HighlightRole).
           data: {
             ...n,
+            scope,
             highlight: roleOf(n.id, highlight, true),
             lineage: lineageFactsOf(n.id, highlight),
             // KIND COLOURS ON EXECUTION FLOW, NEUTRAL ON LINEAGE. Keyed on the
@@ -3179,6 +3186,7 @@ export function EntityGraph({
           bendpoints: moves ? [[drawn.x, drawn.y] as PointTuple] : route,
           data: {
             ...e,
+            scope,
             // `DirectedEdge` reads only `data?.label` for its visible tag, so this is
             // the single place that knows about `classificationByInteraction`: SUPPLIED
             // (checked by presence, not by whether THIS edge has an entry) → the tag
@@ -3251,6 +3259,7 @@ export function EntityGraph({
     controller,
     spec,
     traceId,
+    scope,
     harvestDraggedPositions,
     highlightKey,
     selectedInteractionId,
@@ -3515,7 +3524,8 @@ export function EntityGraph({
                 (d) =>
                   `${d.label} (missing ${d.missing}, ${d.legCount} leg${d.legCount === 1 ? '' : 's'})`,
               )
-              .join('; ')}. See Interactions for the available evidence.`}
+              .join('; ')}. ${scope === 'session' ? 'See Interactions for the available evidence.'
+              : 'They are still listed in full on the Interactions and Entities tab.'}`}
           </Alert>
         )}
         {/* EDGE CASE: entities that no interaction names. They ARE drawn (an
@@ -3531,7 +3541,8 @@ export function EntityGraph({
             }`}
             style={{ marginBottom: '0.5rem' }}
           >
-            {'Drawn with a dashed outline: these entities have no edges in the displayed graph.'}
+            {scope === 'session' ? 'Dashed outlines mark entities with no edges in the displayed graph.'
+              : 'Drawn with a dashed outline: these entities were derived from the trace but no interaction names them as caller or callee, so they have no edges.'}
           </Alert>
         )}
         {/* EDGE CASE: two entities can interact more than once, and each
@@ -3555,7 +3566,8 @@ export function EntityGraph({
             title={`${spec.parallelGroups.length} entity pair${spec.parallelGroups.length === 1 ? '' : 's'} with multiple interactions`}
             style={{ marginBottom: '0.5rem' }}
           >
-            {'Each displayed leg has its own arrow.'}
+            {scope === 'session' ? 'Each displayed leg has its own arrow.'
+              : 'Each leg of each interaction is drawn as its own arrow rather than being merged into one, so the arrow count matches the leg count on the Flat tab.'}
           </Alert>
         )}
       </div>
