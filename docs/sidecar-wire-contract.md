@@ -1,4 +1,4 @@
-# Lineage wire contract — two-span sidecar lineage (v1.8.1)
+# Lineage wire contract — two-span sidecar lineage (v1.9.0)
 
 What the AuthBridge `lineage-telemetry` plugin emits, what it writes onto the wire, and what the
 data-governance `sidecar` interactions algorithm (ADR-0030) commits to when consuming it.
@@ -187,8 +187,10 @@ handles `openinference.span.kind`.
 | `a2a.method`, `a2a.session_id` | request, a2a | `message/send` | parsed facts |
 | `mcp.method`, `mcp.tool` | request, mcp | `tools/call`, `get_weather` | `mcp.tool` only for `tools/call` |
 | `inference.model` | request, inference | `qwen2.5:7b` | from the parsed request body |
+| `lineage.contract.version` | both | `1.9.0` | the wire-contract version this producer implements, `MAJOR.MINOR.PATCH` (v1.9.0 on). The consumer compares it numerically (1.10.0 > 1.9.0). An absent key means a producer older than 1.9.0, and a value of any other shape is a contract violation: the consumer then reads no principal for that outbound call |
 | `lineage.principal.sub`, `lineage.principal.client` | request, inbound, only when a gate plugin validated a JWT | `alice` | raw identity facts, never inferred from a network address |
-| `lineage.principal.roles` | request, inbound, only when a gate plugin validated a JWT | `["tester"]` | the validated token's realm roles, an array (or a comma-separated string); dg reads them into a flow's `accessing_user.user_roles` for rules with `unless` (docs/policy-text-rules.md). Not emitted by the producer yet: until it is, every caller holds no role, and no role-based exemption (`unless.accessing_user_roles`, scenario 38's testers) is granted; dg#423 has the sidecar stamp the validated principal on the outbound span |
+| `lineage.principal.roles` | request, inbound, only when a gate plugin validated a JWT | `["tester"]` | the validated token's realm roles, a string array (a comma-separated string is also read); dg reads them into a flow's `accessing_user.user_roles` for rules with `unless` (docs/policy-text-rules.md) |
+| `lineage.principal.sub`, `lineage.principal.roles` | request, outbound (v1.9.0), only when the sidecar ties the call to an inbound request whose token it validated | `alice`, `["tester"]` | the principal the sidecar validated on the inbound request this call belongs to, never anything the application supplies (no header, no `traceparent`). **Absent** when the sidecar cannot tie the call to a validated inbound request (no inbound, an absent or expired token): the call acts for nobody. From a v1.9.0 producer the consumer reads these on the outbound span itself and never walks the parent chain for them. From an older producer it takes the nearest inbound request among the span's ancestors (same trace, same pod, parent interaction), a residual risk because the application controls that chain |
 | `input.value` | request, with `capture_io` | `{"city":"Tokyo"}` | see §5 |
 | `output.value` | response, with `capture_io` | `{...}` | see §5; absent when the protocol's parser yielded nothing, and for `http` when the body was streamed, cut or refused by the listener, changed in length by a rewriter, denied, or not text |
 | `http.status_code` | response, when a status was produced | `200` | |
@@ -361,6 +363,15 @@ The producer must not emit these, and the consumer reads nothing from them.
 Version ladder, newest first. Each line is what changed on the wire or in the vocabulary; the
 mechanisms named as removed are not to be reintroduced.
 
+- **v1.9.0** — the validated principal on the outbound request span (dg#423). An outbound request
+  span carries `lineage.principal.sub` and `lineage.principal.roles` (a string array): the principal
+  the sidecar validated on the inbound request this call belongs to, never anything the application
+  supplies. Both are absent when the sidecar cannot tie the call to a validated inbound request. The
+  inbound request span carries the same two keys from its validated token, roles included. Every
+  span states `lineage.contract.version` (`1.9.0`), so the consumer can tell an outbound span that
+  states no principal because there is none from one emitted before the change. The consumer reads
+  an outbound call's principal from its own span at 1.9.0 or later, and keeps the parent-chain
+  inheritance only for spans with no version.
 - **v1.8.1** — configuration only; spans and wire unchanged. `export_delay_ms` added.
 - **v1.8.0** — plain-HTTP payloads and body sizes. An exchange no parser claimed
   (`lineage.protocol=http`) carries its raw bodies as `input.value` / `output.value` under

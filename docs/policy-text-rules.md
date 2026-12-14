@@ -112,24 +112,30 @@ Both parts are optional, and at least one is given. The rule applies to everyone
 - **The rule does not fire on a flow that meets the exception.** It fires when the flow satisfies every field and the
   exception is not met.
 - **People.** `accessing_user_roles` is met when every person the flow names holds at least one of these realm roles,
-  which dg reads from the inbound request span's `lineage.principal.roles` (the validated token's realm roles; the
-  sidecar does not emit them yet, and until it does nobody holds a role). The wire contract puts them on the inbound
-  request only, so an outbound call (an agent sending to GitHub) takes the principal of the inbound request it was made
-  under: in the same trace, recorded by the same pod's sidecar, part of its parent interaction. A principal an outbound
-  span states itself is never read (scenario 38: a tester's request, then the agent's call to GitHub, is allowed).
-  **Residual risk.** The link from an outbound call to its inbound request is the trace's parent chain, which the
-  application sets: an app that controls the `traceparent` of its outbound requests can parent a call under an
-  earlier inbound request of its own pod (in the same trace) and so borrow that request's principal and roles. dg
-  also trusts a span as the sidecar's by its attributes (`lineage.role`, `lineage.direction`, its exchange id), not
-  by a signature. Until the sidecar stamps the validated principal on the outbound span itself, a role-based
-  exemption ("only testers may…") is as strong as the agent's honesty about which request a call serves.
-  **The outbound role exemption is deferred to dg#423.** Granting a role exemption on an outbound call (scenario 38's
-  tester sending to GitHub) needs a sidecar change: the sidecar must stamp the validated principal, with its roles, on
-  the outbound request span (wire contract v1.9.0, dg#423), and dg must then read it from that span. That is not part
-  of this version. Until then outbound calls fail closed: the shipped producer emits no `lineage.principal.roles`, so on
-  a real cluster nobody holds a role, scenario 38's tester exemption is never granted, and its rule blocks every
-  caller. The inheritance above is exercised only with spans that carry roles
-  (`tests/risk/rules/test_inherited_principal.py`, which also checks that with no roles the call is blocked).
+  which dg reads from the request span's `lineage.principal.roles` (the validated token's realm roles). An inbound
+  request carries the principal its sidecar validated. From lineage wire contract v1.9.0 (`lineage.contract.version`
+  on the span, dg#423) an outbound call's request span (an agent sending to GitHub) carries it too: the principal the
+  sidecar validated on the inbound request this call belongs to, never anything the app supplies, and absent when
+  the sidecar cannot tie the call to a validated inbound request. dg reads that span's own principal and nothing else.
+  An absent one means the call acts for nobody, and the parent chain is never walked for it. Versions compare
+  numerically (1.10.0 > 1.9.0). A span stating a version that is not a plain `MAJOR.MINOR.PATCH` is a contract
+  violation, and its call acts for nobody (fail closed).
+  From a producer older than 1.9.0 (no `lineage.contract.version`), an outbound span states no principal dg may
+  trust. The call takes the principal of the inbound request it was made under: in the same trace, recorded by the
+  same pod's sidecar, part of its parent interaction. A principal such an outbound span states itself is never read.
+  **Residual risk (pre-1.9.0 producers only).** For an older producer, the link from an outbound call to its inbound
+  request is the trace's parent chain, which the application sets: an app that controls the `traceparent` of its
+  outbound requests can parent a call under an earlier inbound request of its own pod (in the same trace) and so
+  borrow that request's principal and roles. Against such a producer, a role-based exemption ("only testers may…")
+  is as strong as the agent's honesty about which request a call serves. A v1.9.0 sidecar closes this gap: a
+  reparented call gains nothing. In both cases dg trusts a span as the sidecar's by its attributes (`lineage.role`,
+  `lineage.direction`, its exchange id), not by a signature.
+  **Scenario 38 end to end.** With a v1.9.0 sidecar (the Cortex fork's sentry branch with dg#423), a tester's
+  request, then the agent's call to GitHub, is allowed, because the tester's roles are on the outbound span. A
+  developer's call, or a call with no principal, is blocked. Older sidecars keep the parent-chain inheritance, with
+  its residual risk. The shipped pre-1.9.0 producer emits no `lineage.principal.roles`, so against it nobody holds
+  a role and the exemption is never granted: the rule blocks every caller (fail closed). Both cases are tested
+  through OPA in `tests/risk/rules/test_inherited_principal.py`.
   A flow names one person today (`accessing_user`); when it names several, each of them must hold one. A flow that
   names no person does not meet it.
 - **Agents.** A flow's processing agents are the agents among the call's caller and callee, each named by its pod's
