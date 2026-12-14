@@ -1,6 +1,6 @@
 import { Alert, Button, Flex, Spinner, Stack, StackItem, Title } from '@patternfly/react-core';
 import { Table, Tbody, Td, Th, Thead, Tr } from '@patternfly/react-table';
-import { Link, type To } from 'react-router-dom';
+import { Link, useLocation, type To } from 'react-router-dom';
 
 import { rowProps } from '../components/flow/rowChrome';
 import { useSourcePage, useSourceRead } from '../lib/sourceRead';
@@ -24,6 +24,7 @@ export function SessionInteractions({ url, selection, detailAddress }: {
   selection?: string;
   detailAddress: (detail: string) => To;
 }) {
+  const { state } = useLocation();
   const [page, setPage] = useSourcePage(url, 'session_interactions_page');
   const query = useSourceRead<SessionInteraction>(page ?? url);
   const next = query.isSuccess ? query.data.links.next : undefined;
@@ -66,7 +67,7 @@ export function SessionInteractions({ url, selection, detailAddress }: {
                             <span className="pf-v5-screen-reader">{relationship}, depth {item.depth}. </span>
                           </>
                         )}
-                        <Link to={detailAddress(detail)} aria-current={selected ? 'true' : undefined}>
+                        <Link to={detailAddress(detail)} state={state} aria-current={selected ? 'true' : undefined}>
                           {item.spawned_agent_name ? `Spawned thread ${item.spawned_agent_name}` : item.summary || 'View interaction'}
                         </Link>
                       </Td>

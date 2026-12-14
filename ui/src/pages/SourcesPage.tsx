@@ -20,13 +20,13 @@ import {
 } from '@patternfly/react-core';
 import { Table, Tbody, Td, Th, Thead, Tr } from '@patternfly/react-table';
 
-import { SourceCatalogue } from './SourceCatalogue';
+import { BackToCatalogue, SourceCatalogue } from './SourceCatalogue';
 import { SourceContent, type ContentSelection } from './SourceContent';
 import { NativeEntityLineage } from './SourceAnalysis';
 import { SourceRaw } from './SourceRaw';
 import { SourceEntitiesView, SourceNativeDetail, SourceNativeViews, SourceSessionView } from './SourceNative';
 import { useSourceLive } from '../lib/sourceLive';
-import { FOCUS_CATALOGUE_DESTINATION, sourceName, type CatalogueItem, useSourcePage, useSourcePageDisclosure, useSourceRead as useRead, sourceUiPath as uiPath, type Links, type Page, type ReadError } from '../lib/sourceRead';
+import { sourceName, type CatalogueItem, useSourcePage, useSourcePageDisclosure, useSourceRead as useRead, sourceUiPath as uiPath, type Links, type Page, type ReadError } from '../lib/sourceRead';
 
 type Phase = 'request' | 'response';
 type HarnessClaim = { name: string; version?: string; literal: string; source: { name: string } };
@@ -333,18 +333,18 @@ function Exchange({ url }: { url: string }) {
 }
 
 function DestinationTitle({ children }: { children: ReactNode }) {
-  const { state } = useLocation();
+  const { pathname, state } = useLocation();
   const navigation = useNavigationType();
   const title = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
-    if (navigation === 'PUSH' && state === FOCUS_CATALOGUE_DESTINATION) title.current?.focus();
-  }, [navigation, state]);
+    if (navigation === 'PUSH' && state?.focusDestination === pathname) title.current?.focus();
+  }, [navigation, pathname, state]);
   return <h2 className="pf-v5-c-title pf-m-xl dg-source-view-title" tabIndex={-1} ref={title}>{children}</h2>;
 }
 
 function SourceDestination({ url, native }: { url: string; native: boolean }) {
   const query = useRead<CatalogueItem & Metadata>(url);
-  const { pathname, search } = useLocation();
+  const { pathname, search, state } = useLocation();
   if (query.isPending) return <Spinner aria-label="Loading source" />;
   if (query.isError && !query.data) return <Problem error={query.error} />;
   const { data, links } = query.data;
@@ -364,10 +364,11 @@ function SourceDestination({ url, native }: { url: string; native: boolean }) {
   return (
     <Stack hasGutter>
       <StackItem><DestinationTitle>{sourceName(data)}</DestinationTitle></StackItem>
+      <StackItem><BackToCatalogue to="/sources" kind="source" /></StackItem>
       <StackItem>
         <Flex component="nav" aria-label="Source views" className="dg-source-view-nav" gap={{ default: 'gapMd' }}>
           {navigation.map(([link, label, current]) => link && (
-            <Link key={label} to={uiPath(link)} aria-current={current ? 'page' : undefined}>{label}</Link>
+            <Link key={label} to={uiPath(link)} state={state} aria-current={current ? 'page' : undefined}>{label}</Link>
           ))}
         </Flex>
       </StackItem>
@@ -404,6 +405,7 @@ function SessionDestination({ url, source, tab }: { url: string; source: string;
     <Stack hasGutter>
       <StackItem><DestinationTitle>Session {data.reported_id}</DestinationTitle></StackItem>
       {owningSource && <StackItem>{sourceName(owningSource)}</StackItem>}
+      <StackItem><BackToCatalogue to={uiPath(links.source ?? source)} kind="session" /></StackItem>
       <StackItem>
         <Flex component="nav" aria-label="Session views" className="dg-source-view-nav" gap={{ default: 'gapMd' }}>
           <Link to={uiPath(links.self ?? url)} state={state} aria-current={tab === 'threads' ? 'page' : undefined}>Threads</Link>
