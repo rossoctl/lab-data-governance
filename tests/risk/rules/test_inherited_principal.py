@@ -1,10 +1,11 @@
-"""An outbound call's validated principal is its parent inbound request's (#419's review, P1e).
+"""An outbound call's validated principal (#419's review, P1e; dg#423).
 
-The sidecar wire contract puts the validated principal (``lineage.principal.sub`` and
-``.roles``) on the inbound request only. An outbound call (the agent sending a payload
-to GitHub) takes the principal recorded on the inbound request it was made under: in
-the same trace, by the same pod's sidecar, part of its parent interaction. A principal
-the outbound span states itself is never used.
+From a producer before wire contract v1.9.0 the validated principal (``lineage.principal.sub``
+and ``.roles``) is on the inbound request only. An outbound call (the agent sending a payload
+to GitHub) takes the principal recorded on the inbound request it was made under: in the
+same trace, by the same pod's sidecar, part of its parent interaction. A principal the
+outbound span states itself is never used. From a v1.9.0 producer (``lineage.contract.version``)
+the outbound span carries the principal the sidecar tied it to, and only that is read.
 
 The spans here are what the sidecar emits, derived by dg's own sidecar algorithm; the
 OPA test then decides scenario 38 ("Only testers may send personal data to GitHub.")
