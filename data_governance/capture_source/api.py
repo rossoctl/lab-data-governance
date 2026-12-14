@@ -330,7 +330,7 @@ def _session_links(source: str, session: str) -> dict:
     url = f"{parent}/sessions/{session}"
     return {
         "self": url, "source": parent, "threads": f"{url}/threads", "exchanges": f"{url}/exchanges",
-        "interactions": f"{url}/interactions",
+        "interactions": f"{url}/interactions", "entities": f"{url}/entities",
     }
 
 
@@ -968,16 +968,30 @@ def _endpoints(items: list[dict]) -> set[str]:
     }
 
 
-def _native_list(request: Request, plural: str) -> Response:
+def _native_scope(request: Request) -> tuple[dict, dict, UUID | None]:
     source = _source_id(request)
-    root = _source_link(source)
-    scope = {"source_id": source, "view": "native"}
     path = request.url.path
-    links = {"self": path, "source": root, "current": path}
+    scope = {"source_id": source, "view": "native"}
+    links = {"self": path, "source": _source_link(source), "current": path}
+    session = None
+    if session_id := request.path_params.get("session_id"):
+        try:
+            session = UUID(session_id)
+        except ValueError:
+            raise CaptureError("not_found", 404) from None
+        scope["session_id"] = session.hex
+        links["session"] = _session_links(source, session.hex)["self"]
+    return scope, links, session
+
+
+def _native_list(request: Request, plural: str) -> Response:
+    scope, links, session = _native_scope(request)
+    root = links["source"]
+    path = links["self"]
     window_scope = _token(scope, f"{root}/interactions", "first_observed_at_desc,id")
     is_interactions = plural == "interactions"
     scope_key = window_scope if is_interactions else _token(scope, path, "kind,display_name,id")
-    with native_detail.read_native(source) as browse:
+    with native_detail.read_native(scope["source_id"], session) as browse:
         exists, state = browse.state()
         token = _token(scope, state)
         if not exists:
@@ -1004,7 +1018,7 @@ def _native_list(request: Request, plural: str) -> Response:
 
         try:
             if supplied_window is not None:
-                if is_interactions or any(key in request.query_params for key in ("limit", "cursor")):
+                if session is not None or is_interactions or any(key in request.query_params for key in ("limit", "cursor")):
                     raise CaptureError("invalid_page", 400)
                 offset, count = _window_selection(supplied_window, window_scope, token)
                 items = browse.interactions(count, offset)
@@ -1060,16 +1074,15 @@ def _native_list_endpoint(plural: str):
 
 
 def _native_detail_read(request: Request, kind: str) -> Response:
-    source = _source_id(request)
+    source_scope, links, session = _native_scope(request)
+    source = source_scope["source_id"]
     record_id = request.path_params[f"{kind}_id"]
-    source_scope = {"source_id": source, "view": "native"}
     scope = source_scope | {f"{kind}_id": record_id}
-    path = request.url.path
-    links = {"self": path, "source": _source_link(source), "current": path}
+    path = links["self"]
     if not re.fullmatch(r"[0-9a-f]{32}", record_id):
         return _metadata_error(scope, links, "not_found", 404)
     key = _token(scope, path, "origin_leg,ordinal,interaction_id,evidence_id")
-    with native_detail.read_native(source) as browse:
+    with native_detail.read_native(source, session) as browse:
         exists, state = browse.state()
         if not exists:
             return _metadata_error(scope, links, "not_found", 404)
@@ -1317,6 +1330,8 @@ def routes() -> list[Route]:
         Route(_THREADS, _catalogue_endpoint("threads"), methods=["GET"]),
         Route(_THREAD, _catalogue_endpoint("threads", detail=True), methods=["GET"]),
         Route(_SESSION + "/interactions", _session_interactions, methods=["GET"]),
+        Route(_SESSION + "/entities", _native_list_endpoint("entities"), methods=["GET"]),
+        Route(_SESSION + "/entities/{entity_id}", _native_detail_endpoint("entity"), methods=["GET"]),
         Route(_SESSION + "/exchanges", _catalogue_endpoint("exchanges"), methods=["GET"]),
         Route(_THREAD + "/exchanges", _catalogue_endpoint("exchanges"), methods=["GET"]),
         Route(_EXCHANGE + "/events", _exchange_events, methods=["GET"]),

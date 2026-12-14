@@ -388,6 +388,7 @@ export function SourceNativeDetail({ url, onClose, focusOnOpen = false }: {
   );
   if (!baseFacts) return null;
   const title = data && 'kind' in data ? data.display_name : data?.summary;
+  const session = base?.links.session;
   const fields: [string, string][] = data && 'kind' in data ? [
     ['Kind', data.kind], ['Detected from', data.detected_from ?? '—'],
   ] : [['Caller', baseFacts.caller?.display_name ?? '—'], ['Callee', baseFacts.target?.display_name ?? '—']];
@@ -408,8 +409,10 @@ export function SourceNativeDetail({ url, onClose, focusOnOpen = false }: {
         <StackItem>
           <Title headingLevel="h3">{title ?? 'Interaction evidence'}</Title>
           {onClose && <Button variant="plain" onClick={onClose} aria-label="Close details">×</Button>}
-          {!onClose && base?.links.source && <Link to={sourceUiPath(base.links.source)}>Source</Link>}
+          {!onClose && session && <Link to={sourceUiPath(session + '/entities')}>Session entities</Link>}
+          {!onClose && !session && base?.links.source && <Link to={sourceUiPath(base.links.source)}>Source</Link>}
           <DetailList pairs={fields} />
+          {data && 'kind' in data && data.declared_only && <Label isCompact>Declared only</Label>}
           {baseFacts.agent_message && baseFacts.links.route_peer && (
             <Link className="pf-v5-u-mr-sm" to={sourceUiPath(baseFacts.links.route_peer)}>
               {baseFacts.agent_message.stage === 1 ? 'Tool to recipient' : 'Author to tool'}
@@ -426,7 +429,9 @@ export function SourceNativeDetail({ url, onClose, focusOnOpen = false }: {
           ))}
         </StackItem>
         <StackItem>
-          <Title headingLevel="h4" size="md">Source evidence ({facts?.evidence?.count ?? baseFacts.evidence?.count ?? 0})</Title>
+          <Title headingLevel="h4" size="md">
+            {session ? 'Session evidence' : 'Source evidence'} ({facts?.evidence?.count ?? baseFacts.evidence?.count ?? 0})
+          </Title>
           {page && continuation.isPending && <Spinner aria-label="Loading evidence" />}
           {page && continuation.isError && <Alert isInline variant="warning" title={continuation.error.message} />}
           <ul>{facts?.evidence?.items.map(item => <EvidenceLinks key={item.id} item={item} />)}</ul>

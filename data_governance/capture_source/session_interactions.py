@@ -17,7 +17,7 @@ from .native_identity import native_id
 
 # Use the current request's interpretation when present, matching Source navigation.
 # Otherwise the response can establish the exchange's location on its own.
-_EXCHANGES = """
+SESSION_EXCHANGES = """
     SELECT capture.source_id, capture.instance_id, capture.exchange_id, context.thread_key,
            capture.phase, context.reported_context->'reported_identity' AS identity,
            LEAST(capture.created_at, paired.created_at) AS first_observed_at
@@ -35,7 +35,7 @@ _EXCHANGES = """
 """
 
 _OWNERS = f"""
-    WITH exchanges AS ({_EXCHANGES}), owners AS (
+    WITH exchanges AS ({SESSION_EXCHANGES}), owners AS (
         SELECT exchange.*, owner.trace_id,
                CASE WHEN NOT (owner.evidence ? 'retracted') THEN owner.interaction_id END AS interaction_id,
                CASE WHEN exchange.phase = 'request' AND NOT COALESCE(owner.evidence ? 'retracted', false)

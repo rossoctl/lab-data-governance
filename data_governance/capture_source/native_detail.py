@@ -13,31 +13,49 @@ from data_governance.retrieval.interactions import EntityView, assemble_interact
 from . import store
 from .location import Location
 from .native_analysis import entity_lineage_link, interaction_links
+from .session_interactions import SESSION_EXCHANGES
 
 
 def interaction_link(source_id: str, interaction_id: str) -> str:
     return f"/api/sources/{source_id}/interactions/{interaction_id}"
 
 
-def entity_link(source_id: str, entity_id: str) -> str:
-    return f"/api/sources/{source_id}/entities/{entity_id}"
+def entity_link(source_id: str, entity_id: str, session_id: UUID | None = None) -> str:
+    root = f"/api/sources/{source_id}"
+    if session_id is not None:
+        root += f"/sessions/{session_id.hex}"
+    return f"{root}/entities/{entity_id}"
 
 
 _IDENTITY = """
     i.id, i.trace_id, i.caller_entity_id, i.callee_entity_id, i.summary, i.parent_interaction_id
 """
 _ENTITIES = "e.id, e.kind::text, e.natural_key, e.display_name, e.detected_from, e.namespace"
+_SOURCE_SCOPE = """
+    publications AS (SELECT * FROM capture_publications WHERE source_id = %(source)s)
+"""
+_SESSION_SCOPE = f"""
+    session_exchanges AS ({SESSION_EXCHANGES}),
+    publications AS (
+        SELECT p.* FROM capture_publications p JOIN session_exchanges x
+            USING (source_id, instance_id, exchange_id)
+    )
+"""
 _MEMBERS = """
-    SELECT c.entity_id FROM capture_entity_contributions c
-    JOIN capture_publications p USING (interaction_id) WHERE p.source_id = %(source)s
-    UNION
-    SELECT d.entity_id FROM capture_tool_declarations d
-    JOIN capture_publications p ON p.interaction_id = d.publication_id
-    WHERE p.source_id = %(source)s AND d.entity_id IS NOT NULL
-    UNION
-    SELECT r.evidence->'reporter'->>'id'
-    FROM capture_tool_reports r JOIN capture_publications p ON p.interaction_id = r.owner_interaction_id
-    WHERE p.source_id = %(source)s AND r.active
+    SELECT entity_id, bool_and(declared) AS declared_only
+    FROM (
+        SELECT c.entity_id, false AS declared FROM capture_entity_contributions c
+        JOIN publications p USING (interaction_id)
+        UNION ALL
+        SELECT d.entity_id, true FROM capture_tool_declarations d
+        JOIN publications p ON p.interaction_id = d.publication_id
+        WHERE d.entity_id IS NOT NULL
+        UNION ALL
+        SELECT r.evidence->'reporter'->>'id', false
+        FROM capture_tool_reports r JOIN publications p ON p.interaction_id = r.owner_interaction_id
+        WHERE r.active
+    ) sightings
+    GROUP BY entity_id
 """
 _MESSAGE_STATE = f"""
     SELECT capture.capture_id, capture.phase, capture.raw_available,
@@ -50,10 +68,7 @@ _MESSAGE_STATE = f"""
 # Evidence rows are independently addressable contributions to a record.
 # Keep the tie-breaker independent of claims that may move after publication.
 _EVIDENCE = """
-    WITH publications AS (
-        SELECT interaction_id, owner_interaction_id, evidence
-        FROM capture_publications WHERE source_id = %(source)s
-    ), messages AS (
+    , messages AS (
         SELECT p.interaction_id, 'phase:' || phase AS evidence_id, phase AS origin_leg,
                phase AS native_leg, 'captured' AS kind, facts
         FROM publications p CROSS JOIN LATERAL jsonb_each(p.evidence->'phases') AS phase(phase, facts)
@@ -130,9 +145,19 @@ _EVIDENCE = """
                r.origin_leg, NULL, 'related_report', r.facts, r.reporter
         FROM reports r WHERE %(kind)s = 'interaction' AND r.active AND r.owner_interaction_id = ANY(%(ids)s)
         UNION ALL
-        SELECT r.reporter, COALESCE(r.interaction_id, r.reference_id), r.occurrence_id, r.origin_leg, r.native_leg,
+        SELECT r.reporter, COALESCE(target.interaction_id, reference.interaction_id, r.owner_interaction_id),
+               r.occurrence_id, r.origin_leg, r.native_leg, 'reported', r.facts, r.reporter
+        FROM reports r
+        LEFT JOIN publications target ON target.interaction_id = r.interaction_id
+        LEFT JOIN publications reference ON reference.interaction_id = r.reference_id
+        WHERE %(kind)s = 'entity' AND r.active AND r.reporter = ANY(%(ids)s)
+        UNION ALL
+        SELECT c.entity_id, p.interaction_id, r.occurrence_id, r.origin_leg, r.native_leg,
                'reported', r.facts, r.reporter
-        FROM reports r WHERE %(kind)s = 'entity' AND r.active AND r.reporter = ANY(%(ids)s)
+        FROM reports r JOIN publications p ON p.interaction_id = r.interaction_id
+        JOIN capture_entity_contributions c ON c.interaction_id = p.interaction_id
+        WHERE %(kind)s = 'entity' AND r.active AND c.entity_id = ANY(%(ids)s)
+          AND c.entity_id IS DISTINCT FROM r.reporter
         UNION ALL
         SELECT p.interaction_id, m.interaction_id, m.evidence_id, m.origin_leg, m.native_leg,
                'candidate_proposal', m.facts, NULL
@@ -146,25 +171,27 @@ _EVIDENCE = """
 
 
 @contextmanager
-def read_native(source_id: str) -> Iterator[Browse]:
+def read_native(source_id: str, session_id: UUID | None = None) -> Iterator[Browse]:
     with store.read_snapshot() as tx:
-        yield Browse(tx, source_id)
+        yield Browse(tx, source_id, session_id)
 
 
 class Browse:
-    """One repeatable-read snapshot of the Source's native publications."""
+    """One repeatable-read snapshot of native publications for a Source or Session."""
 
-    def __init__(self, tx: db.Transaction, source_id: str) -> None:
+    def __init__(self, tx: db.Transaction, source_id: str, session_id: UUID | None = None) -> None:
         self.tx = tx
         self.source_id = source_id
+        self.session_id = session_id
+        self.params = {"source": source_id, "session": session_id}
+        self.publications = _SOURCE_SCOPE if session_id is None else _SESSION_SCOPE
 
     def state(self) -> tuple[bool, str]:
+        exists = ("SELECT FROM capture_inputs WHERE source_id = %(source)s"
+                  if self.session_id is None else "SELECT FROM session_exchanges")
         return self.tx.fetch_one(
             f"""
-            WITH message_state AS ({_MESSAGE_STATE}), members AS ({_MEMBERS}),
-            publications AS (
-                SELECT p.* FROM capture_publications p WHERE p.source_id = %(source)s
-            ), scoped_rows AS (
+            WITH {self.publications}, message_state AS ({_MESSAGE_STATE}), members AS ({_MEMBERS}), scoped_rows AS (
                 SELECT 'publication' AS kind, p.interaction_id AS key,
                        jsonb_build_array(to_jsonb(p), to_jsonb(i), min(first_seen.created_at)) AS value
                 FROM publications p LEFT JOIN interactions i ON i.id = p.interaction_id
@@ -199,33 +226,33 @@ class Browse:
                     WHERE p.evidence #>> '{{proposal,source,capture_id}}' = replace(m.capture_id::text, '-', '')
                 )
             )
-            SELECT EXISTS (SELECT FROM capture_inputs WHERE source_id = %(source)s),
+            SELECT EXISTS ({exists}),
                    encode(sha256(convert_to(COALESCE(string_agg(
                        encode(sha256(convert_to(jsonb_build_array(kind, key, value)::text, 'UTF8')), 'hex'),
                        '' ORDER BY kind, key), ''), 'UTF8')), 'hex')
             FROM scoped_rows
             """,
-            {"source": self.source_id},
+            self.params,
         )
 
     def interactions(self, limit: int, offset: int) -> list[dict]:
         rows = self.tx.fetch_all(
             f"""
+            WITH {self.publications}
             SELECT {_IDENTITY}
-            FROM capture_publications p JOIN interactions i ON i.id = p.interaction_id
+            FROM publications p JOIN interactions i ON i.id = p.interaction_id
             LEFT JOIN LATERAL (
                 SELECT min(created_at) AS first_observed_at
                 FROM capture_inputs c
                 WHERE (c.source_id, c.instance_id, c.exchange_id) =
                       (p.source_id, p.instance_id, p.exchange_id)
             ) observed ON true
-            WHERE p.source_id = %s
             ORDER BY COALESCE((p.evidence->>'first_observed_at')::timestamptz,
                               (p.evidence #>> '{{proposal,timing,observation,observed_at}}')::timestamptz,
                               observed.first_observed_at) DESC NULLS LAST, i.id
-            LIMIT %s OFFSET %s
+            LIMIT %(limit)s OFFSET %(offset)s
             """,
-            (self.source_id, limit, offset),
+            self.params | {"limit": limit, "offset": offset},
         )
         return [asdict(item) for item in assemble_interactions(self.tx, rows)]
 
@@ -234,40 +261,43 @@ class Browse:
     ) -> list[dict]:
         rows = self.tx.fetch_all(
             f"""
-            WITH members AS ({_MEMBERS})
-            SELECT {_ENTITIES} FROM entities e JOIN members m ON m.entity_id = e.id
+            WITH {self.publications}, members AS ({_MEMBERS})
+            SELECT {_ENTITIES}, m.declared_only FROM entities e JOIN members m ON m.entity_id = e.id
             WHERE (%(ids)s::text[] IS NULL OR e.id = ANY(%(ids)s))
             ORDER BY e.kind::text, e.display_name, e.id
             LIMIT %(limit)s OFFSET %(offset)s
             """,
-            {"source": self.source_id, "ids": None if endpoints is None else sorted(endpoints),
+            self.params | {"ids": None if endpoints is None else sorted(endpoints),
              "limit": limit, "offset": offset},
         )
-        return [asdict(EntityView(*row)) for row in rows]
+        return [
+            asdict(EntityView(*columns)) | ({"declared_only": True} if declared_only else {})
+            for *columns, declared_only in rows
+        ]
 
     def counts(self) -> dict:
         entities, interactions = self.tx.fetch_one(
             f"""
-            WITH members AS ({_MEMBERS})
+            WITH {self.publications}, members AS ({_MEMBERS})
             SELECT (SELECT count(*) FROM members),
-                   (SELECT count(*) FROM capture_publications p JOIN interactions i ON i.id = p.interaction_id
-                    WHERE p.source_id = %(source)s)
+                   (SELECT count(*) FROM publications p JOIN interactions i ON i.id = p.interaction_id)
             """,
-            {"source": self.source_id},
+            self.params,
         )
         return {"entities": entities, "interactions": interactions}
 
     def facts(self, plural: str, ids: list[str]) -> dict:
         counts = self.tx.fetch_all(
-            _EVIDENCE + "SELECT native_id, count(*) FROM evidence GROUP BY native_id",
-            {"source": self.source_id, "kind": {"entities": "entity", "interactions": "interaction"}[plural], "ids": ids},
+            f"WITH {self.publications}" + _EVIDENCE + "SELECT native_id, count(*) FROM evidence GROUP BY native_id",
+            self.params | {"kind": {"entities": "entity", "interactions": "interaction"}[plural], "ids": ids},
         )
         by_id = dict(counts)
         return {
             native_id: {
                 "source_id": self.source_id,
                 "evidence_count": by_id.get(native_id, 0),
-                "links": {"detail": f"/api/sources/{self.source_id}/{plural}/{native_id}"},
+                "links": {"detail": entity_link(self.source_id, native_id, self.session_id) if plural == "entities"
+                          else interaction_link(self.source_id, native_id)},
             }
             for native_id in ids
         }
@@ -278,15 +308,16 @@ class Browse:
             return (rows[0], {"id": record_id}) if rows else None
         row = self.tx.fetch_one(
             f"""
+            WITH {self.publications}
             SELECT {_IDENTITY}, p.kind, p.revision, p.instance_id, p.exchange_id,
                    p.owner_interaction_id, p.evidence - 'phases' - 'proposal' - 'lookup_key' - 'proposal_payload_hash' - 'occurrence_fingerprint'
-            FROM capture_publications p LEFT JOIN interactions i ON i.id = p.interaction_id
-            WHERE p.source_id = %s AND p.interaction_id = %s
+            FROM publications p LEFT JOIN interactions i ON i.id = p.interaction_id
+            WHERE p.interaction_id = %(record)s
               AND (i.id IS NOT NULL OR p.evidence->>'has_tool_activity' = 'true'
                    OR p.evidence ? 'resolution' OR p.evidence ? 'withdrawn'
                    OR p.evidence->'proposal'->>'raw_availability' = 'removed')
             """,
-            (self.source_id, record_id),
+            self.params | {"record": record_id},
         )
         if row is None:
             return None
@@ -323,7 +354,7 @@ class Browse:
             facts[role] = {
                 "id": entity_id, "kind": entity_kind,
                 "display_name": evidence.get("identity", {}).get("agent_name", name),
-                "evidence": evidence, "links": {"self": entity_link(self.source_id, entity_id)},
+                "evidence": evidence, "links": {"self": entity_link(self.source_id, entity_id, self.session_id)},
             }
         if native is not None:
             hashes = [leg["payload_hash"] for leg in native["legs"] if leg["payload_hash"]]
@@ -342,10 +373,11 @@ class Browse:
         return native, facts
 
     def evidence(self, kind: str, record_id: str, limit: int, offset: int) -> tuple[int, list[dict]]:
-        parameters = {"source": self.source_id, "kind": kind, "ids": [record_id], "limit": limit, "offset": offset}
-        count = self.tx.fetch_one(_EVIDENCE + "SELECT count(*) FROM evidence", parameters)[0]
+        parameters = self.params | {"kind": kind, "ids": [record_id], "limit": limit, "offset": offset}
+        evidence = f"WITH {self.publications}" + _EVIDENCE
+        count = self.tx.fetch_one(evidence + "SELECT count(*) FROM evidence", parameters)[0]
         encoded = self.tx.fetch_all(
-            _EVIDENCE + """
+            evidence + """
             SELECT interaction_id, evidence_id, origin_leg, native_leg, kind, facts::text, entity_id
             FROM evidence
             ORDER BY origin_leg, COALESCE((facts->>'order')::int, (facts->>'ordinal')::int, 0),
@@ -372,14 +404,19 @@ class Browse:
             lineage_inputs = {
                 interaction_id: (trace, natural_key)
                 for interaction_id, trace, natural_key in self.tx.fetch_all(
-                    """
+                    f"""
+                    WITH {self.publications}
                     SELECT p.interaction_id, p.trace_id, origin.natural_key
-                    FROM capture_publications p
+                    FROM publications p
                     JOIN interactions i ON i.id = p.interaction_id
                     JOIN entities origin ON origin.id = i.caller_entity_id
-                    WHERE p.source_id = %s AND p.interaction_id = ANY(%s)
+                    WHERE p.interaction_id = ANY(%(ids)s)
+                      AND (%(session)s::uuid IS NULL OR NOT EXISTS (
+                          SELECT FROM capture_publications other WHERE other.trace_id = p.trace_id
+                            AND NOT EXISTS (SELECT FROM publications scoped WHERE scoped.interaction_id = other.interaction_id)
+                      ))
                     """,
-                    (self.source_id, list({row[0] for row in rows if "role" in row[5]})),
+                    self.params | {"ids": list({row[0] for row in rows if "role" in row[5]})},
                 )
             }
         items = []
@@ -396,7 +433,7 @@ class Browse:
             if cancelled_at is not None and "cancellation_observed_at" in observation:
                 observation["cancellation_observed_at"] = cancelled_at.isoformat()
             if entity_id:
-                links["entity"] = entity_link(self.source_id, entity_id)
+                links["entity"] = entity_link(self.source_id, entity_id, self.session_id)
             if "role" in facts and (inputs := lineage_inputs.get(interaction_id)):
                 trace, natural_key = inputs
                 links["lineage"] = entity_lineage_link(
@@ -405,7 +442,7 @@ class Browse:
                 )
             if available:
                 links["raw"] = f"{diagnostic}/raw?prefix_token={capture_id}.{facts['body_bytes']}"
-            if session and thread and exchange:
+            if session and thread and exchange and (self.session_id is None or self.session_id == session):
                 leg = Location(session, thread, exchange).leg(self.source_id, phase)
                 links["leg"] = leg
                 if content_token and available and not facts.get("archived"):
@@ -416,7 +453,7 @@ class Browse:
                     for field, link in (("value_id", "value"), ("error_value_id", "error_value")):
                         if identifier := facts.get(field):
                             links[link] = f"{leg}/values/{identifier}?expected_change_token={content_token}"
-            if reference_id := facts.get("reference_id"):
+            if (reference_id := facts.get("reference_id")) and self.session_id is None:
                 links["reference"] = interaction_link(self.source_id, reference_id)
             location = facts.get("value_source") or facts.get("error_source") or source
             items.append({

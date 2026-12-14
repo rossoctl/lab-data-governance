@@ -25,7 +25,7 @@ function changesView(path: string, base: string, notice: Notice, previous?: Noti
   if (/^\/api\/sources\/[^/]+\/(interactions|entities)\/[^/]+\/analysis\//.test(path)) {
     return changed('analysis') || changed('native');
   }
-  if (/^\/api\/sources\/[^/]+\/sessions\/[^/]+\/interactions$/.test(path)) {
+  if (/^\/api\/sources\/[^/]+\/sessions\/[^/]+\/(interactions|entities)(\/|$)/.test(path)) {
     return changed('native') || changed('metadata');
   }
   if (/^\/api\/sources\/[^/]+\/(interactions|entities)(\/|$)/.test(path)) return changed('native');

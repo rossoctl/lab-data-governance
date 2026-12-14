@@ -391,7 +391,7 @@ function SourceDestination({ url, native }: { url: string; native: boolean }) {
   );
 }
 
-function SessionDestination({ url, source, tab }: { url: string; source: string; tab: 'threads' | 'interactions' }) {
+function SessionDestination({ url, source, tab }: { url: string; source: string; tab: 'threads' | 'entities' | 'interactions' }) {
   const sourceQuery = useRead<CatalogueItem>(source);
   const query = useRead<Metadata>(url);
   const { state } = useLocation();
@@ -400,6 +400,7 @@ function SessionDestination({ url, source, tab }: { url: string; source: string;
   const { data, links } = query.data;
   if (!data) return null;
   const interactions = links.interactions ?? `${url}/interactions`;
+  const entities = links.entities ?? `${url}/entities`;
   const owningSource = sourceQuery.data?.data;
   return (
     <Stack hasGutter>
@@ -409,14 +410,15 @@ function SessionDestination({ url, source, tab }: { url: string; source: string;
       <StackItem>
         <Flex component="nav" aria-label="Session views" className="dg-source-view-nav" gap={{ default: 'gapMd' }}>
           <Link to={uiPath(links.self ?? url)} state={state} aria-current={tab === 'threads' ? 'page' : undefined}>Threads</Link>
+          <Link to={uiPath(entities)} state={state} aria-current={tab === 'entities' ? 'page' : undefined}>Entities</Link>
           <Link to={uiPath(interactions)} state={state} aria-current={tab === 'interactions' ? 'page' : undefined}>Interactions</Link>
         </Flex>
       </StackItem>
       {query.isError && <StackItem><Problem error={query.error} /></StackItem>}
       <StackItem>
-        {tab === 'interactions'
-          ? <SourceSessionView url={interactions} source={source} />
-          : <SourceCatalogue url={links.threads ?? `${url}/threads`} kind="thread" />}
+        {tab === 'threads' && <SourceCatalogue url={links.threads ?? `${url}/threads`} kind="thread" />}
+        {tab === 'entities' && <SourceEntitiesView url={entities} />}
+        {tab === 'interactions' && <SourceSessionView url={interactions} source={source} />}
       </StackItem>
     </Stack>
   );
@@ -480,13 +482,14 @@ export function SourcesPage() {
     const native = legacyNative || (parts.length === 3 && last !== 'sessions');
     view = <SourceDestination key={source} url={source} native={native} />;
   } else if (parts[2] === 'sessions' &&
-    (parts.length === 4 || (parts.length === 5 && (last === 'threads' || last === 'interactions')))) {
+    (parts.length === 4 || (parts.length === 5 && ['threads', 'entities', 'interactions'].includes(last)))) {
     const session = `${source}/sessions/${parts[3]}`;
     const parameters = new URLSearchParams(search);
     const legacySelection = parts.length === 4 && (parameters.has('record') || parameters.has('session_interactions_page'));
+    const tab = last === 'entities' || last === 'interactions' ? last : 'threads';
     view = legacySelection
       ? <Navigate to={uiPath(`${session}/interactions`, search)} state={state} replace />
-      : <SessionDestination key={session} url={session} source={source} tab={last === 'interactions' ? 'interactions' : 'threads'} />;
+      : <SessionDestination key={session} url={session} source={source} tab={tab} />;
   } else if (parts.length === 7 && parts[2] === 'sessions' && parts[4] === 'threads' && last === 'exchanges') {
     view = <Detail key={url} url={url.slice(0, -'/exchanges'.length)} kind="thread" />;
   } else if (last === 'diagnostics') {
@@ -498,7 +501,8 @@ export function SourcesPage() {
         <StackItem><Records key={url} url={url} heading={heading} empty={`No ${last} observed.`} /></StackItem>
       </Stack>
     );
-  } else if (parts.length === 4 && ['interactions', 'entities'].includes(parts[2])) {
+  } else if ((parts.length === 4 && ['interactions', 'entities'].includes(parts[2])) ||
+    (parts.length === 6 && parts[2] === 'sessions' && parts[4] === 'entities')) {
     view = <SourceNativeDetail key={url} url={url} />;
   } else if (exchangeUrl) {
     view = <Exchange key={`${parts[1]}/${last}`} url={url} />;

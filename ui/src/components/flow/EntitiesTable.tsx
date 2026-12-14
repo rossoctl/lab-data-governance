@@ -1,3 +1,4 @@
+import { Label } from '@patternfly/react-core';
 import { Table, Thead, Tbody, Tr, Th, Td } from '@patternfly/react-table';
 
 import type { Entity } from '../../types';
@@ -39,7 +40,10 @@ export function EntitiesTable({
             <Td>
               <PinDot color={pinColor.get(`entity:${e.id}`)} />
             </Td>
-            <Td dataLabel="Display name">{e.display_name}</Td>
+            <Td dataLabel="Display name">
+              <span>{e.display_name}</span>
+              {e.declared_only && <Label isCompact className="pf-v5-u-ml-sm">Declared only</Label>}
+            </Td>
             <Td dataLabel="Namespace">{e.namespace ?? ''}</Td>
             <Td dataLabel="Detected from" style={{ color: 'var(--dg-color-muted)' }}>
               {e.detected_from}

@@ -132,7 +132,9 @@ test('Source entity catalogue opens a declaration-only tool and its original ite
     await expect(page).not.toHaveURL(previous);
     await expect(grid).toBeVisible();
   }
-  await grid.getByText(tool, { exact: true }).click();
+  const toolRow = grid.getByRole('row').filter({ has: page.getByText(tool, { exact: true }) });
+  await expect(toolRow.getByText('Declared only', { exact: true })).toBeVisible();
+  await toolRow.click();
   await expect(page.getByRole('heading', { name: tool, exact: true })).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Source evidence (1)' })).toBeVisible();
   await page.getByRole('link', { name: 'Captured item' }).click();
