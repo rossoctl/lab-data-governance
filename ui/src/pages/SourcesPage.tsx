@@ -350,17 +350,18 @@ function SourceDestination({ url, native }: { url: string; native: boolean }) {
   const { data, links } = query.data;
   if (!data) return null;
   const sessions = links.sessions ?? `${url}/sessions`;
+  const viewingEntities = pathname.replace(/\/$/, '') === uiPath(links.entities ?? `${url}/entities`);
   const navigation: [string | undefined, string, boolean][] = [
     [links.self ?? url, 'Sessions', !native],
-    [links.interactions, 'Native interactions', native && !pathname.endsWith('/entities')],
-    [links.entities, 'Entities', native && pathname.endsWith('/entities')],
+    [links.interactions, 'Native interactions', native && !viewingEntities],
+    [links.entities, 'Entities', native && viewingEntities],
     [links.diagnostics, 'Diagnostics', false],
   ];
   return (
     <Stack hasGutter>
       <StackItem><DestinationTitle>{sourceName(data)}</DestinationTitle></StackItem>
       <StackItem>
-        <Flex component="nav" aria-label="Source views" gap={{ default: 'gapMd' }}>
+        <Flex component="nav" aria-label="Source views" className="dg-source-view-nav" gap={{ default: 'gapMd' }}>
           {navigation.map(([link, label, current]) => link && (
             <Link key={label} to={uiPath(link)} aria-current={current ? 'page' : undefined}>{label}</Link>
           ))}

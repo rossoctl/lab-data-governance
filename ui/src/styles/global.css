@@ -1549,6 +1549,13 @@ tr[data-dg-track='lit'] > td:first-child {
   overflow-wrap: anywhere;
 }
 
+.dg-source-view-nav a[aria-current='page'] {
+  color: var(--pf-v5-global--Color--100);
+  font-weight: var(--pf-v5-global--FontWeight--bold);
+  text-decoration: underline;
+  text-underline-offset: 0.25em;
+}
+
 /* Both grid tracks stay in place as details open so a second click hits the
    same cell, including on the right edge of the table. */
 .dg-catalogue-row {
@@ -1563,6 +1570,11 @@ tr[data-dg-track='lit'] > td:first-child {
   max-inline-size: 100%;
   text-align: start;
   overflow-wrap: anywhere;
+}
+
+.dg-catalogue-row[data-dg-selected] .pf-v5-c-button {
+  color: var(--pf-v5-global--Color--100);
+  text-decoration: underline;
 }
 
 .dg-catalogue-row time {

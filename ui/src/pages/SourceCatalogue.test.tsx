@@ -134,3 +134,24 @@ it('shows an unavailable Session for a valid selection missing from the scoped r
   expect(fetch.mock.calls.map(([url]) => url)).toContain(sessions + '/' + missing);
   expect(location()).toBe(route);
 });
+
+it('reads a pinned legacy session when its source ID is entities', async () => {
+  const sourceUrl = sources + '/entities';
+  const pin = sourceUrl + '/sessions/' + sessionId;
+  const sourceLinks = {
+    sessions: sourceUrl + '/sessions', interactions: sourceUrl + '/interactions', entities: sourceUrl + '/entities',
+  };
+  const fetch = vi.fn(async (url: string) => {
+    switch (url) {
+      case sourceUrl: return Response.json({ data: { ...bookshop, id: 'entities' }, links: sourceLinks });
+      case pin: return Response.json({ data: opening, links: { self: pin, interactions: pin + '/interactions' } });
+      case pin + '/interactions': return Response.json({ items: [], links: {} });
+      default: throw new Error('Unexpected URL ' + url);
+    }
+  });
+  vi.stubGlobal('fetch', fetch);
+  renderWithProviders(<SourcesPage />, { route: '/sources/entities?session=' + sessionId });
+  expect(await screen.findByText('No interactions observed in this session.')).toBeVisible();
+  expect(screen.getByRole('tab', { name: 'Interactions', selected: true })).toBeVisible();
+  expect(fetch.mock.calls.map(([url]) => url)).not.toContain(sourceLinks.entities);
+});

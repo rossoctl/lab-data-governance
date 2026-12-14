@@ -201,13 +201,14 @@ export function SourceNativeViews({ interactionsUrl, entitiesUrl, sessionsUrl }:
   const { pathname } = useLocation();
   const { selection, select, detailAddress } = useNativeSelection(interactionsUrl, entitiesUrl);
   const selectedId = selection?.split('/').at(-1) ?? null;
-  const initialTab = pathname.endsWith('/entities') ? 'entities' : 'interactions';
+  const currentPath = pathname.replace(/\/$/, '');
+  const initialTab = currentPath === sourceUiPath(entitiesUrl) ? 'entities' : 'interactions';
   const selectedTab = search.get('native_view');
   const tab = selectedTab && ['interactions', 'graph', 'diagram', 'entities'].includes(selectedTab) ? selectedTab : initialTab;
   const [page, setPage] = useSourcePage(interactionsUrl, 'interactions_page');
   const order = search.get('interaction_order');
   const catalogue = !sessionsUrl || order === 'recent' ||
-    (order !== 'session' && (pathname.endsWith('/interactions') || (Boolean(page) && !search.has('session'))));
+    (order !== 'session' && (currentPath === sourceUiPath(interactionsUrl) || (Boolean(page) && !search.has('session'))));
   const sessionView = tab === 'interactions' && !catalogue;
   const client = useQueryClient();
   const queryKey = ['source-native-window', interactionsUrl, page ?? interactionsUrl];
