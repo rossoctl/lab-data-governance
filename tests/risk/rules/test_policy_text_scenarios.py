@@ -16,7 +16,10 @@ in force: no shipped catalogue rule, no other scenario's.
 
 sentry runs the same scenarios against its own compiler and OPA
 (``tests/data_rules/test_policy_text_scenarios.py``); this is the same check through
-dg's pipeline.
+dg's pipeline, from the same fixture: sentry's ``tests/fixtures/policy_text/scenarios.json``,
+byte for byte (agents as dg stores them, ``team1:<agent>``; :func:`_http_body` puts them in the
+HTTP form). Every scenario's expected output is a write dg's endpoint takes (each ``_put`` asserts
+its 200), and one sentry's checker passes, which holds an output to the write's check first.
 """
 
 from __future__ import annotations
@@ -87,17 +90,27 @@ def _put(client: TestClient, path: str, body: dict) -> None:
     assert response.status_code == 200, f"{path}: {response.status_code} {response.text}"
 
 
+def _http_body(scenario) -> dict:
+    """The scenario's expected output as a write to dg's endpoint: the fixture names each agent
+    as dg stores it, ``team1:<agent>`` (sentry's form; the fixture is sentry's, byte for byte),
+    and dg's HTTP boundary takes ``team1/<agent>`` (:func:`agents.presented_body`)."""
+    from data_governance.risk.rules import agents
+
+    return agents.presented_body({
+        "policy": {"name": "Security policy", "version": f"scenario-{scenario['id']}"},
+        "scope": scenario["scope"], "writer": "fixture", "rules": scenario["expected_rules"],
+        "unclear": scenario["expected_unclear"]})
+
+
 def _write(client: TestClient, scenario) -> None:
     """The scenario's expected rules as its scope's write, through dg's public write
-    endpoint; for an agent's scenario an empty organisation write first, so the shipped
-    catalogue is not in force."""
-    body = {"policy": {"name": "Security policy", "version": f"scenario-{scenario['id']}"},
-            "scope": scenario["scope"], "writer": "fixture", "rules": scenario["expected_rules"],
-            "unclear": scenario["expected_unclear"]}
+    endpoint (each agent in the HTTP form, :func:`_http_body`); for an agent's scenario an
+    empty organisation write first, so the shipped catalogue is not in force."""
+    body = _http_body(scenario)
     if scenario["scope"]["kind"] == "organisation":
         _put(client, "/risk/rules/written/organisation", body)
         return
-    agent = scenario["scope"]["processing_agents"][0]  # namespace/name, as the endpoint takes it
+    agent = body["scope"]["processing_agents"][0]  # namespace/name, as the endpoint takes it
     _put(client, "/risk/rules/written/organisation",
          {**body, "scope": {"kind": "organisation"}, "rules": [], "unclear": []})
     _put(client, f"/risk/rules/written/agents/{agent}", body)
@@ -145,8 +158,22 @@ def test_every_agent_the_scenarios_name_is_a_workload_identity():
     from data_governance.risk.rules import agents
 
     for scenario in SCENARIOS:
-        _body, errors = agents.stored_body({"scope": scenario["scope"], "rules": scenario["expected_rules"]})
+        body = _http_body(scenario)
+        stored, errors = agents.stored_body(body)
         assert not errors, (scenario["id"], errors)
+        # The HTTP form is the stored form at the boundary: the fixture's own names come back.
+        assert stored["scope"] == scenario["scope"] and stored["rules"] == scenario["expected_rules"], scenario["id"]
+
+
+def test_the_fixture_names_each_agent_as_dg_stores_it():
+    """#420 review 3, 11: one fixture with sentry's (tests/fixtures/policy_text/scenarios.json at the pinned
+    sentry commit: sentry does not ship it, so change both together, byte for byte). Every agent is
+    ``team1:<agent>``, so sentry's checker and split read the names dg stores, and dg's tests put them in
+    the HTTP form at the boundary."""
+    named = set(FIXTURE["environment"]["agents"])
+    for scenario in SCENARIOS:
+        named |= set(scenario["scope"].get("processing_agents") or [])
+    assert named == {"team1:qa-signoff", "team1:issue-workbench", "team1:support-bot"}
 
 
 def test_a_refusal_quotes_the_sentence_in_dgs_own_explanation(dg, opa_client):

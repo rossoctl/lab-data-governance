@@ -185,9 +185,9 @@
       }
     },
     "agents": [
-      "team1/qa-signoff",
-      "team1/issue-workbench",
-      "team1/support-bot"
+      "team1:qa-signoff",
+      "team1:issue-workbench",
+      "team1:support-bot"
     ],
     "people": {
       "alice": {
@@ -10595,7 +10595,7 @@
           ],
           "unless": {
             "processing_agents": [
-              "team1/support-bot"
+              "team1:support-bot"
             ]
           },
           "rule_decision": {
@@ -10650,7 +10650,7 @@
             "unless": {
               "equals": {
                 "processing_agents": [
-                  "team1/support-bot"
+                  "team1:support-bot"
                 ]
               }
             },
@@ -11115,7 +11115,7 @@
       "scope": {
         "kind": "agent",
         "processing_agents": [
-          "team1/qa-signoff"
+          "team1:qa-signoff"
         ]
       },
       "expected_rules": [
@@ -11148,7 +11148,7 @@
           ],
           "processing_agents": [
             {
-              "agent_name": "team1/qa-signoff"
+              "agent_name": "team1:qa-signoff"
             }
           ],
           "rule_decision": {
@@ -11198,7 +11198,7 @@
             ],
             "processing_agents": {
               "equals": [
-                "team1/qa-signoff"
+                "team1:qa-signoff"
               ]
             },
             "unless": {
@@ -11397,7 +11397,7 @@
       "scope": {
         "kind": "agent",
         "processing_agents": [
-          "team1/issue-workbench"
+          "team1:issue-workbench"
         ]
       },
       "expected_rules": [
@@ -11431,7 +11431,7 @@
           ],
           "processing_agents": [
             {
-              "agent_name": "team1/issue-workbench"
+              "agent_name": "team1:issue-workbench"
             }
           ],
           "rule_decision": {
@@ -11482,7 +11482,7 @@
             ],
             "processing_agents": {
               "equals": [
-                "team1/issue-workbench"
+                "team1:issue-workbench"
               ]
             },
             "unless": {
