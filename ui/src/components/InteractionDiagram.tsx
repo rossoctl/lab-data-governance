@@ -249,6 +249,7 @@ export interface InteractionDiagramProps {
   entities: readonly Entity[];
   interactions: readonly Interaction[];
   legOrder?: readonly LegOrderKey[];
+  scope?: 'trace' | 'session';
   /** The selected INTERACTION's id — legs have no selection of their own. */
   selectedId: string | null;
   /**
@@ -297,6 +298,7 @@ export function InteractionDiagram({
   interactions,
   // Keep the memoized diagram stable when an older caller omits the order.
   legOrder = NO_LEG_ORDER,
+  scope = 'trace',
   selectedId,
   onSelect,
   riskLevelByInteraction,
@@ -337,11 +339,13 @@ export function InteractionDiagram({
   if (spec.lifelines.length === 0) {
     return (
       <div data-testid="interaction-diagram">
-        <Disclosures spec={spec} />
+        <Disclosures spec={spec} scope={scope} />
         <EmptyState>
           <EmptyStateHeader titleText="No interaction diagram" headingLevel="h4" />
           <EmptyStateBody>
-            {'No interaction has two resolved participants for this trace yet, so there are no lifelines to draw. The interactions processor derives them from the spans table as spans arrive; this trace may still be draining.'}
+            {scope === 'session'
+              ? 'No interaction has two resolved participants for this session yet, so there are no lifelines to draw.'
+              : 'No interaction has two resolved participants for this trace yet, so there are no lifelines to draw. The interactions processor derives them from the spans table as spans arrive; this trace may still be draining.'}
           </EmptyStateBody>
         </EmptyState>
       </div>
@@ -350,7 +354,7 @@ export function InteractionDiagram({
 
   return (
     <div data-testid="interaction-diagram">
-      <Disclosures spec={spec} />
+      <Disclosures spec={spec} scope={scope} />
       <div className="dg-seq-scroll">
         <svg
           className="dg-seq-svg"
@@ -450,7 +454,10 @@ export function InteractionDiagram({
  * the SAME ones: a trace whose every interaction was dropped has no lifelines, and
  * that is precisely when the reader most needs to be told why.
  */
-function Disclosures({ spec }: { spec: ReturnType<typeof deriveSequenceDiagram> }) {
+function Disclosures({ spec, scope }: {
+  spec: ReturnType<typeof deriveSequenceDiagram>;
+  scope: 'trace' | 'session';
+}) {
   return (
     <>
       {/* EDGE CASE, disclosed in the UI rather than only in a comment: an
@@ -473,7 +480,7 @@ function Disclosures({ spec }: { spec: ReturnType<typeof deriveSequenceDiagram> 
               (d) =>
                 `${d.label} (missing ${d.missing}, ${d.legCount} leg${d.legCount === 1 ? '' : 's'})`,
             )
-            .join('; ')}. They are still listed in full on the Flat tab.`}
+            .join('; ')}. ${scope === 'session' ? 'See the Interactions tab.' : 'They are still listed in full on the Flat tab.'}`}
         </Alert>
       )}
       {/* EDGE CASE: entities that no interaction names. Unlike the Execution Flow
@@ -494,7 +501,9 @@ function Disclosures({ spec }: { spec: ReturnType<typeof deriveSequenceDiagram> 
             spec.isolated.length === 1 ? 'it' : 'them'
           } and ${spec.isolated.length === 1 ? 'it has' : 'they have'} no lifeline here: ${spec.isolated
             .map((e) => e.label)
-            .join(', ')}. They are listed in full in the Entities table above, and the Execution Flow tab draws them as unconnected nodes.`}
+            .join(', ')}. ${scope === 'session'
+            ? 'See the Entities tab for the session catalogue.'
+            : 'They are listed in full in the Entities table above, and the Execution Flow tab draws them as unconnected nodes.'}`}
         </Alert>
       )}
     </>

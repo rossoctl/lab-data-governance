@@ -416,7 +416,11 @@ function SourceDestination({ url, native, captures }: { url: string; native: boo
   );
 }
 
-function SessionDestination({ url, source, tab }: { url: string; source: string; tab: 'threads' | 'entities' | 'interactions' | 'graph' }) {
+function SessionDestination({ url, source, tab }: {
+  url: string;
+  source: string;
+  tab: 'threads' | 'entities' | 'interactions' | 'graph' | 'diagram';
+}) {
   const sourceQuery = useRead<CatalogueItem>(source);
   const query = useRead<Metadata>(url);
   const { state } = useLocation();
@@ -438,6 +442,7 @@ function SessionDestination({ url, source, tab }: { url: string; source: string;
           <Link to={uiPath(entities)} state={state} aria-current={tab === 'entities' ? 'page' : undefined}>Entities</Link>
           <Link to={uiPath(interactions)} state={state} aria-current={tab === 'interactions' ? 'page' : undefined}>Interactions</Link>
           <Link to={uiPath(url + '/graph')} state={state} aria-current={tab === 'graph' ? 'page' : undefined}>Graph</Link>
+          <Link to={uiPath(url + '/diagram')} state={state} aria-current={tab === 'diagram' ? 'page' : undefined}>Diagram</Link>
         </Flex>
       </StackItem>
       {query.isError && <StackItem><Problem error={query.error} /></StackItem>}
@@ -445,7 +450,9 @@ function SessionDestination({ url, source, tab }: { url: string; source: string;
         {tab === 'threads' && <SourceCatalogue url={links.threads ?? `${url}/threads`} kind="thread" />}
         {tab === 'entities' && <SourceEntitiesView url={entities} />}
         {tab === 'interactions' && <SourceSessionView url={interactions} source={source} />}
-        {tab === 'graph' && <SourceSessionFlow url={links.flow ?? url + '/flow'} session={url} />}
+        {(tab === 'graph' || tab === 'diagram') && (
+          <SourceSessionFlow url={links.flow ?? url + '/flow'} session={url} view={tab} />
+        )}
       </StackItem>
     </Stack>
   );
@@ -510,11 +517,12 @@ export function SourcesPage() {
     const native = legacyNative || (parts.length === 3 && !captures && last !== 'sessions');
     view = <SourceDestination key={source} url={source} native={native} captures={captures} />;
   } else if (parts[2] === 'sessions' &&
-    (parts.length === 4 || (parts.length === 5 && ['threads', 'entities', 'interactions', 'graph'].includes(last)))) {
+    (parts.length === 4 || (parts.length === 5 && ['threads', 'entities', 'interactions', 'graph', 'diagram'].includes(last)))) {
     const session = `${source}/sessions/${parts[3]}`;
     const parameters = new URLSearchParams(search);
     const legacySelection = parts.length === 4 && (parameters.has('record') || parameters.has('session_interactions_page'));
-    const tab = last === 'entities' || last === 'interactions' || last === 'graph' ? last : 'threads';
+    const tab = parts.length === 5 && (last === 'entities' || last === 'interactions' || last === 'graph' || last === 'diagram')
+      ? last : 'threads';
     view = legacySelection
       ? <Navigate to={uiPath(`${session}/interactions`, search)} state={state} replace />
       : <SessionDestination key={session} url={session} source={source} tab={tab} />;

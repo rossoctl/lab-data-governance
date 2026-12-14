@@ -237,7 +237,7 @@ function SessionGraph({ flow, url, selectedId, selectInteraction, selectEntity }
   );
 }
 
-export function SourceSessionFlow({ url, session }: { url: string; session: string }) {
+export function SourceSessionFlow({ url, session, view }: { url: string; session: string; view: 'graph' | 'diagram' }) {
   const interactions = session + '/interactions';
   const entities = session + '/entities';
   const { selection, select } = useNativeSelection(interactions, entities);
@@ -251,6 +251,8 @@ export function SourceSessionFlow({ url, session }: { url: string; session: stri
   );
   const shownLegs = flow.leg_order.length;
   const shownEntities = flow.entities.length;
+  const selectedId = selection?.split('/').at(-1) ?? null;
+  const selectInteraction = (id: string | null) => select(id ? interactions + '/' + id : undefined);
   return (
     <Stack hasGutter>
       {shownLegs < flow.coverage.total_legs && (
@@ -261,9 +263,13 @@ export function SourceSessionFlow({ url, session }: { url: string; session: stri
           All endpoints within the displayed range are included.</p></StackItem>
       )}
       <StackItem>
-        <SessionGraph flow={flow} url={url} selectedId={selection?.split('/').at(-1) ?? null}
-          selectInteraction={id => select(id ? interactions + '/' + id : undefined)}
-          selectEntity={id => select(id ? entities + '/' + id : undefined)} />
+        {view === 'diagram' ? (
+          <InteractionDiagram scope="session" entities={flow.entities} interactions={flow.interactions}
+            legOrder={flow.leg_order} selectedId={selectedId} onSelect={item => selectInteraction(item.id)} />
+        ) : (
+          <SessionGraph flow={flow} url={url} selectedId={selectedId} selectInteraction={selectInteraction}
+            selectEntity={id => select(id ? entities + '/' + id : undefined)} />
+        )}
       </StackItem>
       {selection && <StackItem><SourceNativeDetail key={selection} url={selection} onClose={() => select()} focusOnOpen /></StackItem>}
     </Stack>
