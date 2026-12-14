@@ -14,6 +14,10 @@ documented exception for metrics endpoints) and no body here ever carries a
 `http.resolve_window`. Only `/summary` echoes `from`/`to`; the other five
 echo `window` alone (PRD §7.4's asymmetry, not this module's choice).
 
+Each aggregate runs in Starlette's thread pool (``run_in_threadpool``): its PostgreSQL reads,
+and the served rules' composition the leaderboards read with written policies on, never block
+the event loop (#419's re-review).
+
 The top-traces leaderboard reuses `risk_routes.trace_risk_to_json` rather
 than re-serializing `TraceRiskView` itself — see that function's docstring.
 """
@@ -22,6 +26,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 from starlette.responses import Response
 from starlette.routing import BaseRoute, Route
@@ -66,8 +71,8 @@ async def _summary_handler(request: Request) -> Response:
     except http.ApiError as exc:
         return http.error_response(exc)
 
-    metrics = aggregate.get_summary(
-        time_from=window.time_from, time_to=window.time_to
+    metrics = await run_in_threadpool(
+        aggregate.get_summary, time_from=window.time_from, time_to=window.time_to
     )
     return http.json_ok(
         {
@@ -98,8 +103,8 @@ async def _risk_distribution_handler(request: Request) -> Response:
     except http.ApiError as exc:
         return http.error_response(exc)
 
-    dist = aggregate.get_risk_distribution(
-        time_from=window.time_from, time_to=window.time_to
+    dist = await run_in_threadpool(
+        aggregate.get_risk_distribution, time_from=window.time_from, time_to=window.time_to
     )
     return http.json_ok(
         {
@@ -128,8 +133,8 @@ async def _enforcement_distribution_handler(request: Request) -> Response:
     except http.ApiError as exc:
         return http.error_response(exc)
 
-    dist = aggregate.get_enforcement_distribution(
-        time_from=window.time_from, time_to=window.time_to
+    dist = await run_in_threadpool(
+        aggregate.get_enforcement_distribution, time_from=window.time_from, time_to=window.time_to
     )
     pct = dist.pct
     distribution = {
@@ -163,8 +168,8 @@ async def _top_rules_handler(request: Request) -> Response:
     except http.ApiError as exc:
         return http.error_response(exc)
 
-    items = aggregate.get_top_rules(
-        time_from=window.time_from, time_to=window.time_to, limit=limit
+    items = await run_in_threadpool(
+        aggregate.get_top_rules, time_from=window.time_from, time_to=window.time_to, limit=limit
     )
     return http.json_ok(
         {
@@ -191,8 +196,8 @@ async def _top_traces_handler(request: Request) -> Response:
     except http.ApiError as exc:
         return http.error_response(exc)
 
-    items = aggregate.get_top_traces(
-        time_from=window.time_from, time_to=window.time_to, limit=limit
+    items = await run_in_threadpool(
+        aggregate.get_top_traces, time_from=window.time_from, time_to=window.time_to, limit=limit
     )
     return http.json_ok(
         {
@@ -213,8 +218,8 @@ async def _risk_by_category_handler(request: Request) -> Response:
     except http.ApiError as exc:
         return http.error_response(exc)
 
-    items = aggregate.get_risk_by_category(
-        time_from=window.time_from, time_to=window.time_to
+    items = await run_in_threadpool(
+        aggregate.get_risk_by_category, time_from=window.time_from, time_to=window.time_to
     )
     return http.json_ok(
         {
