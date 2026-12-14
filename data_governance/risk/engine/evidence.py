@@ -320,14 +320,19 @@ def _fetch_agent_names(
     is no processing agent.
 
     Second, the same names with an unverified callee replaced by the agent its
-    in-cluster destination host names (:func:`agents.service_identity`,
-    ``<service>.<namespace>.svc``), or ``None`` when there is no such callee:
+    in-cluster destination host names (:func:`agents.service_identity`: every
+    Kubernetes DNS spelling of a Service, a short name in the caller's verified
+    namespace), or ``None`` when there is no such callee:
     a held call to a callee no echo identifies still meets that agent's
     restrictive rules (see :attr:`Evidence.restrictive_agent_names`)."""
     ids = [i for i in (caller_entity_id, callee_entity_id) if i is not None]
     if not ids:
         return (), None
     found = {row[0]: (row[1], row[2], row[3]) for row in tx.fetch_all(_ENTITY_NAMES_SQL, (ids,))}
+    # The caller's verified namespace, against which a short Service name (``reviewer``) resolves.
+    _kind, caller_name, caller_namespace = found.get(caller_entity_id, (None, None, None))
+    if agents.identity(caller_namespace, caller_name) == agents.UNKNOWN_AGENT:
+        caller_namespace = None
     names: list[str] = []
     restrictive: list[str] = []
     resolved = False
@@ -340,7 +345,7 @@ def _fetch_agent_names(
             names.append(agent)
         stand_in = agent
         if agent == agents.UNKNOWN_AGENT and entity_id == callee_entity_id and namespace is None:
-            by_host = agents.service_identity(name)
+            by_host = agents.service_identity(name, caller_namespace)
             if by_host is not None:
                 stand_in, resolved = by_host, True
         if stand_in not in restrictive:

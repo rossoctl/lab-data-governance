@@ -48,23 +48,43 @@ def identity(namespace: Any, name: Any) -> str:
     return UNKNOWN_AGENT
 
 
-# An in-cluster Service host: <service>.<namespace>.svc, or .svc.cluster.local, with an optional port.
-_SERVICE_HOST = re.compile(
-    r"(?P<service>[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)\.(?P<namespace>[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)"
-    r"\.svc(\.cluster\.local)?\.?(:[0-9]{1,5})?")
+# An in-cluster Service host, each with an optional trailing dot and port: <service>.<namespace>.svc, or
+# .svc.cluster.local; <service>.<namespace>; or <service> alone, in the caller's own namespace.
+_LABEL = r"[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?"
+_PORT = r"\.?(:[0-9]{1,5})?"
+_SERVICE_HOST = re.compile(rf"(?P<service>{_LABEL})\.(?P<namespace>{_LABEL})\.svc(\.cluster\.local)?{_PORT}")
+_SERVICE_NAMESPACE_HOST = re.compile(rf"(?P<service>{_LABEL})\.(?P<namespace>{_LABEL}){_PORT}")
+_SERVICE_ONLY_HOST = re.compile(rf"(?P<service>{_LABEL}){_PORT}")
 
 
-def service_identity(host: Any) -> str | None:
+def service_identity(host: Any, caller_namespace: Any = None) -> str | None:
     """The agent an in-cluster destination host names, ``namespace:name`` (the Service's name
     taken as its workload's), or ``None`` for any other host. It is the host the caller sent to,
     not an identity the callee proved: the engine applies only that agent's restrictive rules
-    with it, never its exemptions (data_governance/risk/engine/evidence.py)."""
+    with it, never its exemptions (data_governance/risk/engine/evidence.py).
+
+    Every spelling Kubernetes DNS resolves for a Service (#419's re-review), each with an optional
+    port: ``<service>.<namespace>.svc`` and ``.svc.cluster.local``; ``<service>.<namespace>``;
+    and the short ``<service>``, in *caller_namespace*, the caller's verified namespace (``None``
+    when it has none: a short name then names no agent).
+
+    The two shorter spellings also match hosts outside the cluster (``github.com`` reads as
+    Service ``github`` in namespace ``com``; ``localhost`` as Service ``localhost``). That is
+    fail-safe: a stand-in only ever adds the restrictive rules of the agent it names (the engine
+    keeps the stricter of the two answers, and the stand-in never meets an exemption), so a false
+    match can refuse more, never allow more, and only when an agent of that name has a policy."""
     if not isinstance(host, str):
         return None
-    found = _SERVICE_HOST.fullmatch(host.strip().lower())
-    if found is None:
-        return None
-    named = identity(found["namespace"], found["service"])
+    host = host.strip().lower()
+    found = _SERVICE_HOST.fullmatch(host) or _SERVICE_NAMESPACE_HOST.fullmatch(host)
+    if found is not None:
+        namespace, service = found["namespace"], found["service"]
+    else:
+        found = _SERVICE_ONLY_HOST.fullmatch(host)
+        if found is None or not isinstance(caller_namespace, str):
+            return None
+        namespace, service = caller_namespace, found["service"]
+    named = identity(namespace, service)
     return None if named == UNKNOWN_AGENT else named
 
 

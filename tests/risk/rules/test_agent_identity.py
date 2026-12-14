@@ -446,3 +446,40 @@ def test_two_revisions_asked_again_and_not_answered_keep_the_first_answers(confi
     opa = _Scripted([("allow", "v1"), OpaTimeoutError("slow")], [("block", "v2")])
     decision, _tier = _decide_with(opa, evidence)
     assert decision.enforcement_type == "block" and decision.policy_versions == ("v1", "v2")
+
+
+# --- every Kubernetes DNS spelling of the callee's Service (#419's re-review) ---------------------------
+
+
+@pytest.mark.parametrize("host, caller_namespace, expected", [
+    ("reviewer.team1.svc.cluster.local:8080", None, "team1:reviewer"),
+    ("reviewer.team1.svc.cluster.local.", None, "team1:reviewer"),
+    ("reviewer.team1.svc", None, "team1:reviewer"),
+    ("reviewer.team1", None, "team1:reviewer"),
+    ("Reviewer.Team1:8080", None, "team1:reviewer"),
+    ("reviewer", "team1", "team1:reviewer"),
+    ("reviewer:8080", "team1", "team1:reviewer"),
+    ("reviewer.team2", "team1", "team2:reviewer"),       # the namespace it names, not the caller's
+    ("reviewer", None, None),                            # a short name with no verified caller namespace
+    ("api.github.com", "team1", None),
+    ("reviewer.team1.svc.example.com", None, None),
+    (None, "team1", None),
+])
+def test_a_service_host_is_resolved_in_every_dns_spelling(host, caller_namespace, expected) -> None:
+    assert agents.service_identity(host, caller_namespace) == expected
+
+
+@pytest.mark.parametrize("host", ["reviewer.team1:8080", "reviewer:8080"])
+def test_a_held_call_to_a_shorter_service_spelling_meets_the_callee_s_block(client, opa_client, configured_db,
+                                                                            host) -> None:
+    """The same workload's restrictive policy applies however the caller spelled its Service: two labels, or
+    the short name in the caller's own (verified) namespace."""
+    _write(client, "/risk/rules/written/organisation", {"kind": "organisation"})
+    _write(client, "/risk/rules/written/agents/team1/reviewer", {"kind": "agent", "processing_agents": ["team1/reviewer"]},
+           _ssn_rule("The reviewer must never receive SSNs."))
+    call = _outbound(_HELD, GHOST, "qa-bot", host, protocol="a2a")
+    call[3].update(_pod("team1", "qa-bot"))
+    _derive(configured_db, [call])
+    evidence, decision = _decide_held(opa_client)
+    assert evidence.restrictive_agent_names == ("team1:qa-bot", "team1:reviewer")
+    assert decision.enforcement_type == "block" and decision.triggered_rules == ["agent/team1:reviewer/R1"]

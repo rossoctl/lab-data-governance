@@ -133,12 +133,15 @@ Both parts are optional, and at least one is given. The rule applies to everyone
   name, and the one rule keys carry, `agent/team1:qa-bot/R1`). An agent with no verified identity (a callee named by its
   host because no echo of it was seen, or a pod whose producer reports no namespace) is an unknown agent: no
   exemption applies to it, so a call to one never meets an agent exemption, while a rule about any agent still
-  applies. A call held at the gate to an in-cluster Service (`<service>.<namespace>.svc`, or
-  `.svc.cluster.local`) has no echo yet: dg takes the Service's name as its workload's, `namespace/service`, and
+  applies. A call held at the gate to an in-cluster Service (`<service>.<namespace>.svc`, `.svc.cluster.local`,
+  `<service>.<namespace>`, or the short `<service>` in the caller's own verified namespace, each with an optional
+  port) has no echo yet: dg takes the Service's name as its workload's, `namespace/service`, and
   applies that agent's **restrictive** rules to the call ("the reviewer must never receive SSNs" blocks it), never
   its exemptions or permissive outcomes, since the host is the caller's word, not an identity the callee proved: dg
   decides the call as with the callee unknown and as with that agent, and keeps the stricter answer. A Service
-  named otherwise than its workload is not matched (the call is decided with the callee unknown). A policy stored before #419 names agents without a `:` (`qa-bot`, or a dotted `team.bot`), so it can never equal a
+  named otherwise than its workload is not matched (the call is decided with the callee unknown). The two shorter
+  spellings also match some hosts outside the cluster (`github.com` reads as Service `github` in namespace `com`); that
+  is fail-safe, since the stand-in only ever adds that agent's restrictive rules and never meets an exemption. A policy stored before #419 names agents without a `:` (`qa-bot`, or a dotted `team.bot`), so it can never equal a
   workload identity: it matches no agent until it is written again as `namespace/name`, and the API logs such names
   once at start. `processing_agents` is met when every processing agent the flow
   names is in the list. A call between two
