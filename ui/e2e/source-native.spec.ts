@@ -72,6 +72,13 @@ test('Source graph keeps its coherent endpoints and selected interaction during 
   await page.getByRole('tab', { name: 'Graph' }).click();
   await expect(page.getByRole('group', { name: 'Entity shape legend' })).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Selected exchange' })).toBeVisible();
+
+  const bookmark = new URL(selectedUrl);
+  bookmark.pathname = '/ui/sources/cortex';
+  bookmark.searchParams.set('native_view', 'graph');
+  await page.goto(bookmark.href);
+  await expect(page.getByRole('group', { name: 'Entity shape legend' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Selected exchange' })).toBeVisible();
 });
 
 test('Source entity catalogue opens a declaration-only tool and its original item', async ({ page, request }) => {
@@ -109,7 +116,8 @@ test('Source entity catalogue opens a declaration-only tool and its original ite
   }).toBe(true);
 
   await page.goto('/ui/sources/cortex');
-  await page.getByRole('tab', { name: 'Entities' }).click();
+  await page.getByRole('link', { name: 'Entities', exact: true }).click();
+  await expect(page).toHaveURL('/ui/sources/cortex/entities');
   const grid = page.getByRole('grid', { name: 'Entities' });
   for (let number = 1; number < targetPage; number++) {
     const previous = page.url();
