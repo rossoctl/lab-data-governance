@@ -17,6 +17,7 @@ what ``opa_input`` already consumes.
 from __future__ import annotations
 
 import dataclasses
+import re
 
 from sentry.classification.verdict import Verdict
 from sentry.data_rules import labels, opa_input as oi
@@ -218,6 +219,50 @@ def _inbound_principal(
     return inbound
 
 
+# The wire-contract version a producer states on its spans (v1.9.0 on). Absent: a
+# producer older than 1.9.0. Its spans state no principal on an outbound request.
+CONTRACT_VERSION_KEY = "lineage.contract.version"
+_OWN_PRINCIPAL_SINCE = (1, 9, 0)
+_VERSION_RE = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
+_MALFORMED = object()
+
+
+def _contract_version(attributes: dict) -> tuple[int, int, int] | None | object:
+    """The producer's ``lineage.contract.version`` as a ``(major, minor, patch)``
+    tuple, compared numerically (1.10.0 > 1.9.0). ``None`` when the span states
+    none (a pre-1.9.0 producer). :data:`_MALFORMED` for a value that is not a
+    plain ``MAJOR.MINOR.PATCH`` string: a contract violation."""
+    if CONTRACT_VERSION_KEY not in attributes:
+        return None
+    value = attributes[CONTRACT_VERSION_KEY]
+    match = _VERSION_RE.fullmatch(value) if isinstance(value, str) else None
+    if match is None:
+        return _MALFORMED
+    return (int(match[1]), int(match[2]), int(match[3]))
+
+
+def _outbound_principal(
+    tx: db.Transaction, trace_id: str, anchor_span_id: str, anchor: dict, parent_interaction_id: str | None
+) -> dict:
+    """The attributes carrying the principal an outbound call acts for, or ``{}``.
+
+    From a producer at contract v1.9.0 or later (dg#423) the outbound request
+    span carries it itself: the principal the sidecar validated on the inbound
+    request this call belongs to, absent when the sidecar tied the call to none.
+    dg reads that span only and never walks the parent chain, which the
+    application controls (its ``traceparent``), so a reparented call borrows
+    nothing. An older producer (no version stated) states none of its own: the
+    call keeps the parent-chain inheritance of :func:`_inbound_principal`, with
+    the residual risk ``docs/policy-text-rules.md`` records. A malformed version
+    is trusted for neither and the call acts for nobody (fail closed)."""
+    version = _contract_version(anchor)
+    if version is _MALFORMED:
+        return {}
+    if version is not None and version >= _OWN_PRINCIPAL_SINCE:
+        return anchor
+    return _inbound_principal(tx, trace_id, anchor_span_id, anchor, parent_interaction_id)
+
+
 def _fetch_anchor(
     tx: db.Transaction, interaction_id: str, trace_id: str | None = None, parent_interaction_id: str | None = None
 ) -> oi.AnchorFacts | None:
@@ -228,8 +273,8 @@ def _fetch_anchor(
 
     The validated principal (``lineage.principal.sub``, ``.roles``) is the
     anchor's own on an inbound request, where the wire contract puts it. On an
-    outbound request it is the principal of the inbound request the call was made
-    under (:func:`_inbound_principal`), never one the outbound span states itself."""
+    outbound request it is :func:`_outbound_principal`'s: the span's own from a
+    v1.9.0 producer, else the inbound request's the call was made under."""
     row = tx.fetch_one(_ANCHOR_SQL, (interaction_id,))
     if row is None:
         return None
@@ -238,7 +283,7 @@ def _fetch_anchor(
     if direction is not None and direction.lower() == "inbound":
         principal = attributes
     elif trace_id is not None:
-        principal = _inbound_principal(tx, trace_id, anchor_span_id, attributes, parent_interaction_id)
+        principal = _outbound_principal(tx, trace_id, anchor_span_id, attributes, parent_interaction_id)
     else:
         principal = {}
     facts = oi.AnchorFacts(
