@@ -6,6 +6,8 @@ import { PolicyDecisionPanel } from './PolicyDecisionPanel';
 import { LabelTrackContext } from '../components/flow/labelTrack';
 import type { Entity } from '../lib/flow';
 import type { ForestInteraction, InteractionRisk, RuleListItem } from '../risk-api/types';
+import { SCOPED_RULE_IDS, stubRuleDetailFetch, expectRuleDetail } from '../test/ruleDetailRoute';
+import { renderWithRuleDetailRoute } from '../test/renderWithRuleDetailRoute';
 
 /** A minimal but complete `InteractionRisk`, overridable per test. */
 function mkRisk(over: Partial<InteractionRisk> = {}): InteractionRisk {
@@ -404,6 +406,21 @@ describe('PolicyDecisionPanel — values on this payload', () => {
     ['DG-004', mkRule({ rule_id: 'DG-004', rule_name: 'restricted_external_sharing', data_items: [{ classification_level: 'RESTRICTED' }] })],
   ]);
 
+  it.each(SCOPED_RULE_IDS)('links scoped rule $id in the fired-rules table to its detail route', async ({ id }) => {
+    renderWithProviders(
+      <PolicyDecisionPanel
+        violation={mkViolation({}, { triggered_rule_ids: [id], classification_summary: SUMMARY })}
+        ruleIndex={new Map([[id, mkRule({ rule_id: id, rule_name: 'scoped rule', data_items: [{ regulatory_tags: ['PII'] }] })]])}
+        entities={ENTITIES}
+      />,
+      { route: '/traces/t1/graph?risk=1&violation=2' },
+    );
+    await userEvent.click(screen.getByRole('button', { name: 'Show the values and where each came from' }));
+    const panel = await screen.findByTestId('values-on-payload');
+    const rules = within(panel).getByRole('grid', { name: 'Fired rules and their criteria' });
+    expect(within(rules).getByRole('link', { name: id })).toHaveAttribute('href', `/risk/rules/${encodeURIComponent(id)}`);
+  });
+
   it('opens from the Crossed in row when the record carries only crossed labels', async () => {
     const crossedOnly = { request: { sensitivity_level: 'INTERNAL', regulatory_tags: ['PI'], crossed: { levels: ['value_only'], ambiguous: false, count: 1, regulatory_tags: ['PII'], max_level: 'RESTRICTED' } } };
     renderWithProviders(
@@ -518,5 +535,19 @@ describe('PolicyDecisionPanel — values on this payload', () => {
     await userEvent.click(screen.getByRole('button', { name: /Show the values/ }));
     expect(await screen.findByText('The labels read failed.')).toBeInTheDocument();
     expect(screen.queryByTestId('label-lineage')).toBeNull();
+  });
+});
+
+// #420 review: a scoped id (`org/R1`) must reach the one-param detail route.
+describe('PolicyDecisionPanel scoped rule links', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it.each(SCOPED_RULE_IDS)('opens the detail page for $id from the triggered-rules row', async ({ id, api }) => {
+    const fetchFn = stubRuleDetailFetch();
+    renderWithRuleDetailRoute(
+      <PolicyDecisionPanel violation={mkViolation({}, { triggered_rule_ids: [id] })} ruleIndex={new Map()} entities={ENTITIES} />,
+    );
+    await userEvent.click(screen.getByRole('link', { name: id }));
+    await expectRuleDetail(fetchFn, id, api);
   });
 });

@@ -1,8 +1,11 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
+import userEvent from '@testing-library/user-event';
 import { render, screen, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { TopRulesCard } from './TopRulesCard';
 import type { TopRuleItem } from '../../../risk-api/types';
+import { SCOPED_RULE_IDS, stubRuleDetailFetch, expectRuleDetail } from '../../../test/ruleDetailRoute';
+import { renderWithRuleDetailRoute } from '../../../test/renderWithRuleDetailRoute';
 
 function renderCard(items: TopRuleItem[]) {
   return render(
@@ -66,5 +69,21 @@ describe('TopRulesCard', () => {
 
     const link = screen.getByRole('link', { name: /all rules/i });
     expect(link).toHaveAttribute('href', '/risk/rules');
+  });
+});
+
+// #420 review: a scoped id (`org/R1`) must reach the one-param detail route.
+describe('TopRulesCard scoped rule links', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it.each(SCOPED_RULE_IDS)('opens the detail page for $id', async ({ id, api }) => {
+    const fetchFn = stubRuleDetailFetch();
+    renderWithRuleDetailRoute(
+      <TopRulesCard
+        items={[{ rule_id: id, rule_name: null, count: 1, trace_count: 1, risk_level: 'high', risk_level_distribution: { high: 1 } }]}
+      />,
+    );
+    await userEvent.click(screen.getByRole('link', { name: id }));
+    await expectRuleDetail(fetchFn, id, api);
   });
 });

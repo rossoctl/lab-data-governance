@@ -5,6 +5,8 @@ import { Routes, Route } from 'react-router-dom';
 import { renderWithProviders } from '../../test/renderWithProviders';
 import { LocationProbe } from '../../test/LocationProbe';
 import { RiskRuleDetailPage } from './RiskRuleDetailPage';
+import { SCOPED_RULE_IDS, stubRuleDetailFetch, expectRuleDetail } from '../../test/ruleDetailRoute';
+import { ruleDetailPath } from '../../lib/ruleLinks';
 
 // Mounted under a real :ruleId route so useParams resolves, mirroring
 // TraceDetailPage.test.tsx's harness() convention for the same requirement.
@@ -151,5 +153,18 @@ describe('RiskRuleDetailPage content (#171)', () => {
 
     await waitFor(() => expect(screen.getByText(/cold_open_rule/)).toBeInTheDocument());
     expect(screen.getAllByText(/DG-004/).length).toBeGreaterThan(0);
+  });
+});
+
+// #420 review: a scoped id arrives encoded as one segment; the page decodes it
+// and requests the API's `{rule_id:path}` form.
+describe('RiskRuleDetailPage scoped rule ids', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it.each(SCOPED_RULE_IDS)('requests $api for $id', async ({ id, api }) => {
+    const fetchFn = stubRuleDetailFetch();
+    renderWithProviders(harness(), { route: ruleDetailPath(id) });
+    await expectRuleDetail(fetchFn, id, api);
+    expect(fetchFn).toHaveBeenCalledTimes(1);
   });
 });

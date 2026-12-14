@@ -21,6 +21,7 @@ import { LabelLineageTable } from '../components/LabelLineageTable';
 import { useLabelTrack } from '../components/flow/labelTrack';
 import { namedByRules, trackedValueOf } from '../lib/labelTrack';
 import { crossedLevelsText, type HopLinks } from '../lib/hopLinks';
+import { ruleDetailPath } from '../lib/ruleLinks';
 import { useLegLabels } from '../api/hooks';
 import { regulatoryTagsOf, classificationLevelsOf, carriedOfSummary, crossedOfSummary } from '../lib/classificationSummary';
 import type { Entity } from '../lib/flow';
@@ -39,7 +40,7 @@ function RuleLinks({ ruleIds, ruleIndex }: { ruleIds: readonly string[]; ruleInd
               stale/renamed id) still LINKS — the navigation always works —
               just labelled with the bare id instead of its catalog name.
               See `useRuleCatalogIndex`'s documented degrade. */}
-          <Link to={`/risk/rules/${id}`}>{ruleIndex?.get(id)?.rule_name ?? id}</Link>
+          <Link to={ruleDetailPath(id)}>{ruleIndex?.get(id)?.rule_name ?? id}</Link>
         </span>
       ))}
     </>
@@ -328,7 +329,7 @@ function ValuesOnPayload({
             {rules.map((r) => (
               <Tr key={r.rule_id}>
                 <Td dataLabel="Rule">
-                  <Link to={`/risk/rules/${r.rule_id}`}>{r.rule_id}</Link>
+                  <Link to={ruleDetailPath(r.rule_id)}>{r.rule_id}</Link>
                 </Td>
                 <Td dataLabel="Looks for">{dataItemCriteria(r)}</Td>
                 <Td dataLabel="Destination">{destinationCriteria(r)}</Td>
