@@ -13,6 +13,7 @@ from uuid import UUID
 from data_governance import db
 
 from . import store
+from .native_identity import native_id
 
 # Use the current request's interpretation when present, matching Source navigation.
 # Otherwise the response can establish the exchange's location on its own.
@@ -47,17 +48,18 @@ _OWNERS = f"""
 """
 
 _CONTEXTS = _OWNERS + """
-    SELECT interaction_id, thread_key, request_identity->>'thread_id', request_identity->>'agent_name',
+    SELECT interaction_id, thread_key, request_identity->>'session_id',
+           request_identity->>'thread_id', request_identity->>'agent_name',
            request_identity->>'turn_id', request_identity->>'parent_thread_id', request_identity->>'parent_turn_id'
     FROM owners
 """
 
 _INTERACTIONS = _OWNERS + """
     , publications AS (
-        SELECT owner.thread_key, owner.first_observed_at, owner.interaction_id
+        SELECT owner.first_observed_at, owner.interaction_id
         FROM owners owner
         UNION ALL
-        SELECT owner.thread_key, owner.first_observed_at, member.interaction_id
+        SELECT owner.first_observed_at, member.interaction_id
         FROM owners owner
         JOIN capture_publications member ON member.owner_interaction_id = owner.interaction_id
                                         AND member.source_id = owner.source_id
@@ -71,7 +73,7 @@ _INTERACTIONS = _OWNERS + """
                     scope.first_observed_at) AS observed,
            caller.id, COALESCE(c.evidence #>> '{identity,agent_name}', caller.display_name),
            callee.id, COALESCE(t.evidence #>> '{identity,agent_name}', callee.display_name),
-           i.parent_interaction_id, scope.thread_key,
+           i.parent_interaction_id,
            CASE WHEN p.kind = 'tool' AND p.evidence->>'provenance' = 'proposed'
                      AND t.evidence->>'namespace' = 'collaboration' AND t.evidence->>'name' = 'spawn_agent'
                 THEN p.owner_interaction_id END AS spawn_owner
@@ -114,6 +116,7 @@ _SPAWN_RETURNS = """
 class _Context:
     owner_id: str | None
     thread_key: UUID
+    session_id: str | None
     thread_id: str | None
     agent_name: str | None
     turn_id: str | None
@@ -131,7 +134,6 @@ class _Native:
     callee_id: str
     callee_name: str
     native_parent: str | None
-    thread_key: UUID
     spawn_owner: str | None
 
 
@@ -213,6 +215,8 @@ def _thread_anchors(
     parents_for_turn: dict[tuple[UUID, str], set[str]] = defaultdict(set)
     claims: dict[tuple[str, str, str], set[UUID]] = defaultdict(set)
     for ctx in contexts:
+        if not ctx.session_id or not ctx.thread_id:
+            continue
         if ctx.agent_name:
             threads_by_name[ctx.agent_name].add(ctx.thread_key)
             names_by_thread[ctx.thread_key].add(ctx.agent_name)
@@ -262,13 +266,13 @@ def _cycle_members(parents: dict[str, str]) -> set[str]:
     return cycles
 
 
-def _ordered(rows: list[_Native], anchors: dict[UUID, str], names: dict[str, str]) -> list[Interaction]:
+def _ordered(rows: list[_Native], anchors: dict[str, str], names: dict[str, str]) -> list[Interaction]:
     ids = {row.id for row in rows}
     native = {row.id: row.native_parent for row in rows if row.native_parent and row.native_parent in ids}
     # Break malformed native cycles before applying the presentation-only edges.
     for member in _cycle_members(native):
         native.pop(member)
-    spawned = {row.id: anchors[row.thread_key] for row in rows if row.thread_key in anchors and row.id not in native}
+    spawned = {row.id: anchors[row.caller_id] for row in rows if row.caller_id in anchors and row.id not in native}
     for member in _cycle_members(native | spawned):
         if parent := spawned.get(member):
             # A contradictory chain makes the corresponding whole-thread anchor ambiguous.
@@ -306,7 +310,16 @@ def read(source_id: str, session_id: UUID) -> list[Interaction] | None:
         }
         results = _spawn_results(tx, source_id, candidates, owners)
     origins = {spawn: owners[candidates[spawn].spawn_owner] for spawn in results}
-    return _ordered(rows, *_thread_anchors(contexts, origins, results))
+    thread_anchors, names = _thread_anchors(contexts, origins, results)
+    # An envelope may report activity by a different agent. Match the native
+    # caller to a current scoped identity, and keep native nested legs with it.
+    identities = {
+        ctx.thread_key: (ctx.session_id, ctx.thread_id) for ctx in contexts if ctx.session_id and ctx.thread_id
+    }
+    caller_anchors = {
+        native_id("agent", source_id, *identities[thread]): anchor for thread, anchor in thread_anchors.items()
+    }
+    return _ordered(rows, caller_anchors, names)
 
 
 def change_state(interactions: list[Interaction]) -> str:

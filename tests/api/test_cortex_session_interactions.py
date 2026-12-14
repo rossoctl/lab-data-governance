@@ -144,11 +144,13 @@ def test_spawn_groups_whole_child_thread_and_keeps_authoritative_message_pair(ap
             "content": [{"type": "input_text", "text": "Fixture report"}],
         }
         later = _capture(
-            api, process, "child-later", thread="reviewer", turn_id="child-later", items=[message],
+            api, process, "child-later", thread="reviewer", turn_id="child-later",
+            items=[message | {"id": "unknown-author", "author": "unknown-thread"}],
             output=[_call("exec", name="exec_command", namespace="functions")],
             **_child_claims(turn="later", parent="followup-sender"),
         )
         exec_tool, = _proposals(api, later)
+        _capture(api, process, "received-by-parent", agent_name="/root", turn_id="later", items=[message])
         rows = _reading_view(api)
         by_link = {row["links"]["detail"]: row for row in rows}
         assert rows[0]["links"]["detail"] == parent
@@ -160,18 +162,19 @@ def test_spawn_groups_whole_child_thread_and_keeps_authoritative_message_pair(ap
             assert entry["relationship"] == "spawned_thread"
             assert entry["display_parent_id"] == by_link[spawn]["id"]
             assert api.get(link).json()["data"]["parent_interaction_id"] is None
-        outer, inner = [row for row in rows if row["summary"] == "Agent message"]
+        messages = [row for row in rows if row["summary"] == "Agent message"]
+        outer, = [row for row in messages if row["caller"]["display_name"] == "/root/reviewer"]
         assert outer["display_parent_id"] == by_link[spawn]["id"]
-        assert inner["display_parent_id"] == outer["id"]
+        inner, = [row for row in messages if row["display_parent_id"] == outer["id"]]
         assert inner["depth"] == 2 and inner["relationship"] == "native_parent"
         assert api.get(inner["links"]["detail"]).json()["data"]["parent_interaction_id"] == outer["id"]
+        unknown, = [row for row in messages if row["caller"]["display_name"] == "Unknown agent"]
+        assert unknown["depth"] == 0
+
         ordered_links = [row["links"]["detail"] for row in rows]
-        assert ordered_links[:3] == [parent, spawn, child]
-        assert ordered_links[3:6] in (
-            [outer["links"]["detail"], inner["links"]["detail"], later],
-            [later, outer["links"]["detail"], inner["links"]["detail"]],
-        )
-        assert ordered_links[6:8] == [exec_tool, returned]
+        assert ordered_links[:8] == [
+            parent, spawn, child, later, exec_tool, outer["links"]["detail"], inner["links"]["detail"], returned,
+        ]
 
         url = _session(api, "reading")["links"]["interactions"]
         first_page = api.get(url, params={"limit": 2}).json()
