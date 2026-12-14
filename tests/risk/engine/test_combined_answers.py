@@ -43,3 +43,31 @@ def test_a_rule_any_answer_states_written_stays_written() -> None:
                                rule_origins={"X1": "written"})
     assert compute._combined(verified, by_host).rule_origins == {"X1": "written", "DG-001": "operator"}
     assert compute._combined(by_host, verified).rule_origins == {"X1": "written", "DG-001": "operator"}
+
+
+def test_with_written_policies_on_an_answer_from_a_policy_compiled_before_origins_is_not_a_decision(
+        monkeypatch) -> None:
+    """Self-review of #420 review 3, 12: after an upgrade, OPA may still serve a policy compiled before its decisions
+    stated rule_origins (and policy_revision), until the API republishes. A written rule's mask would then read as
+    an operator's, pass the gate and be cached: with written policies on, such an answer is not a decision (the
+    engine defers it). With them off there is no written rule, and it is taken as before."""
+    import pytest
+    from sentry.data_rules.opa import OpaDecision, OpaResponseError
+
+    from data_governance.risk import config
+
+    class _Opa:
+        def __init__(self, revision):
+            self.revision = revision
+
+        def evaluate(self, *, interaction_id, opa_input):
+            return OpaDecision(risk_level="high", enforcement_type="mask", allowed_actions=[], explanation=None,
+                               triggered_rules=["org/R1"], confidence=1.0, policy_version="v1",
+                               policy_revision=self.revision)
+
+    monkeypatch.setattr(config, "WRITTEN_POLICIES", True)
+    with pytest.raises(OpaResponseError, match="compiled before rule_origins"):
+        compute._ask(_Opa(None), "ix", {})
+    assert compute._ask(_Opa("abc"), "ix", {}).policy_revision == "abc"
+    monkeypatch.setattr(config, "WRITTEN_POLICIES", False)
+    assert compute._ask(_Opa(None), "ix", {}).enforcement_type == "mask"

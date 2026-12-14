@@ -59,13 +59,13 @@ import json
 from collections.abc import Callable
 
 from sentry.data_rules import labels, opa_input as oi
-from sentry.data_rules.opa import OpaClient, OpaError
+from sentry.data_rules.opa import OpaClient, OpaError, OpaResponseError
 from sentry.data_rules.rego import FALLBACK_RULE_ID, ORIGIN_WRITTEN
 from sentry.severity import RISK_LEVEL_ORDER
 
 from data_governance import db
 from data_governance.processors.leg_ready import metrics as leg_ready_metrics
-from data_governance.risk import destinations, refusal
+from data_governance.risk import config, destinations, refusal
 from data_governance.risk.engine.evidence import gather_evidence
 
 __all__ = ["RecordWrite", "compute_interaction_risk", "prepare_early_block", "prepare_interaction_risk"]
@@ -437,6 +437,13 @@ def _ask(opa_client: OpaClient, interaction_id: str, opa_input: dict) -> Decisio
     """OPA's decision, with the sentences and the origins of the fired rules OPA states
     (``rule_explanations``, ``rule_origins``, kept for the triggered rules only)."""
     opa_decision = opa_client.evaluate(interaction_id=interaction_id, opa_input=opa_input)
+    if config.WRITTEN_POLICIES and getattr(opa_decision, "policy_revision", None) is None:
+        # A policy compiled before its decisions stated their rules' origins (and revision): a
+        # written rule's mask would read as an operator's and pass the gate, and be cached so.
+        # Not a decision: deferred (the gate's fallback) until OPA serves the policy the API
+        # publishes at start and its watcher puts back (RISK_WRITTEN_POLICY_CHECK_SECONDS).
+        raise OpaResponseError("OPA serves a policy compiled before rule_origins and policy_revision: "
+                               "a written rule could not be told; asked again once the API republishes")
     said = getattr(opa_decision, "rule_explanations", None) or {}
     origins = getattr(opa_decision, "rule_origins", None) or {}
     return Decision(
