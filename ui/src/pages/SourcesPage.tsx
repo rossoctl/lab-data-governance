@@ -25,7 +25,7 @@ import { SourceCaptures } from './SourceCaptures';
 import { SourceContent, type ContentSelection } from './SourceContent';
 import { NativeEntityLineage } from './SourceAnalysis';
 import { SourceRaw } from './SourceRaw';
-import { SourceEntitiesView, SourceNativeDetail, SourceNativeViews, SourceSessionView } from './SourceNative';
+import { SourceEntitiesView, SourceNativeDetail, SourceNativeViews, SourceSessionFlow, SourceSessionView } from './SourceNative';
 import { useSourceLive } from '../lib/sourceLive';
 import { sourceName, type CatalogueItem, useSourcePage, useSourcePageDisclosure, useSourceRead as useRead, sourceUiPath as uiPath, type Links, type Page, type ReadError } from '../lib/sourceRead';
 
@@ -416,7 +416,7 @@ function SourceDestination({ url, native, captures }: { url: string; native: boo
   );
 }
 
-function SessionDestination({ url, source, tab }: { url: string; source: string; tab: 'threads' | 'entities' | 'interactions' }) {
+function SessionDestination({ url, source, tab }: { url: string; source: string; tab: 'threads' | 'entities' | 'interactions' | 'graph' }) {
   const sourceQuery = useRead<CatalogueItem>(source);
   const query = useRead<Metadata>(url);
   const { state } = useLocation();
@@ -437,6 +437,7 @@ function SessionDestination({ url, source, tab }: { url: string; source: string;
           <Link to={uiPath(links.self ?? url)} state={state} aria-current={tab === 'threads' ? 'page' : undefined}>Threads</Link>
           <Link to={uiPath(entities)} state={state} aria-current={tab === 'entities' ? 'page' : undefined}>Entities</Link>
           <Link to={uiPath(interactions)} state={state} aria-current={tab === 'interactions' ? 'page' : undefined}>Interactions</Link>
+          <Link to={uiPath(url + '/graph')} state={state} aria-current={tab === 'graph' ? 'page' : undefined}>Graph</Link>
         </Flex>
       </StackItem>
       {query.isError && <StackItem><Problem error={query.error} /></StackItem>}
@@ -444,6 +445,7 @@ function SessionDestination({ url, source, tab }: { url: string; source: string;
         {tab === 'threads' && <SourceCatalogue url={links.threads ?? `${url}/threads`} kind="thread" />}
         {tab === 'entities' && <SourceEntitiesView url={entities} />}
         {tab === 'interactions' && <SourceSessionView url={interactions} source={source} />}
+        {tab === 'graph' && <SourceSessionFlow url={links.flow ?? url + '/flow'} session={url} />}
       </StackItem>
     </Stack>
   );
@@ -508,11 +510,11 @@ export function SourcesPage() {
     const native = legacyNative || (parts.length === 3 && !captures && last !== 'sessions');
     view = <SourceDestination key={source} url={source} native={native} captures={captures} />;
   } else if (parts[2] === 'sessions' &&
-    (parts.length === 4 || (parts.length === 5 && ['threads', 'entities', 'interactions'].includes(last)))) {
+    (parts.length === 4 || (parts.length === 5 && ['threads', 'entities', 'interactions', 'graph'].includes(last)))) {
     const session = `${source}/sessions/${parts[3]}`;
     const parameters = new URLSearchParams(search);
     const legacySelection = parts.length === 4 && (parameters.has('record') || parameters.has('session_interactions_page'));
-    const tab = last === 'entities' || last === 'interactions' ? last : 'threads';
+    const tab = last === 'entities' || last === 'interactions' || last === 'graph' ? last : 'threads';
     view = legacySelection
       ? <Navigate to={uiPath(`${session}/interactions`, search)} state={state} replace />
       : <SessionDestination key={session} url={session} source={source} tab={tab} />;

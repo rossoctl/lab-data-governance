@@ -1,7 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useLocation, useSearchParams, type To } from 'react-router-dom';
-import { Alert, Button, Label, Spinner, Stack, StackItem, Tab, Tabs, TabTitleText, Title } from '@patternfly/react-core';
+import { Alert, Button, Label, Spinner, Stack, StackItem, Tab, Tabs, TabTitleText, Title, ToggleGroup, ToggleGroupItem } from '@patternfly/react-core';
 
 import { DetailList } from '../components/DetailList';
 import { NativeAnalysisPanels } from './SourceAnalysis';
@@ -9,7 +9,7 @@ import { SessionInteractions } from './SessionInteractions';
 import { InteractionDiagram } from '../components/InteractionDiagram';
 import { EntitiesTable } from '../components/flow/EntitiesTable';
 import { InteractionsTable } from '../components/flow/InteractionsTable';
-import { computeInteractionDepths } from '../lib/flow';
+import { computeInteractionDepths, requestLegsOnly, type LegOrderKey } from '../lib/flow';
 import { deriveGraph } from '../lib/graph';
 import { revalidateSource, sourceUiPath, useSourcePage, useSourceRead, type Envelope, type Links, type ReadError } from '../lib/sourceRead';
 import type { Entity, Interaction } from '../types';
@@ -189,6 +189,82 @@ export function SourceSessionView({ url, source }: { url: string; source: string
   return (
     <Stack hasGutter>
       <StackItem><SessionInteractions url={url} selection={selection} detailAddress={detailAddress} /></StackItem>
+      {selection && <StackItem><SourceNativeDetail key={selection} url={selection} onClose={() => select()} focusOnOpen /></StackItem>}
+    </Stack>
+  );
+}
+
+type SessionFlow = {
+  entities: Entity[];
+  interactions: Interaction[];
+  leg_order: LegOrderKey[];
+  coverage: { total_legs: number; total_entities: number };
+};
+
+function SessionGraph({ flow, url, selectedId, selectInteraction, selectEntity }: {
+  flow: SessionFlow;
+  url: string;
+  selectedId: string | null;
+  selectInteraction: (id: string | null) => void;
+  selectEntity: (id: string | null) => void;
+}) {
+  const [search, setSearch] = useSearchParams();
+  const { state } = useLocation();
+  const perInteraction = search.get('edges') === 'interaction';
+  function setEdgeMode(enabled: boolean) {
+    const next = new URLSearchParams(search);
+    if (enabled) next.set('edges', 'interaction');
+    else next.delete('edges');
+    setSearch(next, { state, preventScrollReset: true });
+  }
+  const graph = useMemo(() => deriveGraph(
+    flow.entities, perInteraction ? requestLegsOnly(flow.interactions) : flow.interactions, flow.leg_order,
+  ), [flow, perInteraction]);
+  if (!graph.nodes.length) return <p>No session entities or interactions observed.</p>;
+  return (
+    <>
+      <ToggleGroup aria-label="Graph edges" isCompact className="pf-v5-u-mb-sm">
+        <ToggleGroupItem text="Edges per leg" buttonId="session-edges-leg"
+          isSelected={!perInteraction} onChange={() => setEdgeMode(false)} />
+        <ToggleGroupItem text="Edges per interaction" buttonId="session-edges-interaction"
+          isSelected={perInteraction} onChange={() => setEdgeMode(true)} />
+      </ToggleGroup>
+      <Suspense fallback={<Spinner aria-label="Loading graph" />}>
+        <EntityGraph spec={graph} traceId={url} selectedInteractionId={selectedId} selectedEntityId={selectedId}
+          onSelectInteraction={selectInteraction} onSelectEntity={selectEntity} hideParallelGroupsNotice={perInteraction} />
+      </Suspense>
+    </>
+  );
+}
+
+export function SourceSessionFlow({ url, session }: { url: string; session: string }) {
+  const interactions = session + '/interactions';
+  const entities = session + '/entities';
+  const { selection, select } = useNativeSelection(interactions, entities);
+  const query = useSourceRead<SessionFlow>(url);
+  const flow = query.data?.data;
+  if (query.isPending) return <Spinner aria-label="Loading session activity" />;
+  if (!flow) return (
+    <Alert isInline variant="warning" title={query.error?.message ?? 'Session activity is unavailable.'}>
+      <Button variant="secondary" onClick={() => void query.refetch()}>Retry session activity</Button>
+    </Alert>
+  );
+  const shownLegs = flow.leg_order.length;
+  const shownEntities = flow.entities.length;
+  return (
+    <Stack hasGutter>
+      {shownLegs < flow.coverage.total_legs && (
+        <StackItem><p>Showing causal steps 1–{shownLegs} of {flow.coverage.total_legs} observed legs.</p></StackItem>
+      )}
+      {shownEntities < flow.coverage.total_entities && (
+        <StackItem><p>Showing {shownEntities} of {flow.coverage.total_entities} session entities.
+          All endpoints within the displayed range are included.</p></StackItem>
+      )}
+      <StackItem>
+        <SessionGraph flow={flow} url={url} selectedId={selection?.split('/').at(-1) ?? null}
+          selectInteraction={id => select(id ? interactions + '/' + id : undefined)}
+          selectEntity={id => select(id ? entities + '/' + id : undefined)} />
+      </StackItem>
       {selection && <StackItem><SourceNativeDetail key={selection} url={selection} onClose={() => select()} focusOnOpen /></StackItem>}
     </Stack>
   );

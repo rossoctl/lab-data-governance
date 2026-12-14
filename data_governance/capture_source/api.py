@@ -200,7 +200,7 @@ def _source_links(source_id: str) -> dict:
     url = _source_link(source_id)
     return {
         "self": url, "sessions": f"{url}/sessions", "diagnostics": f"{url}/diagnostics",
-        "interactions": f"{url}/interactions", "entities": f"{url}/entities", "captures": f"{url}/captures",
+        "interactions": f"{url}/interactions", "entities": f"{url}/entities", "flow": f"{url}/flow", "captures": f"{url}/captures",
     }
 
 
@@ -334,7 +334,7 @@ def _session_links(source: str, session: str) -> dict:
     url = f"{parent}/sessions/{session}"
     return {
         "self": url, "source": parent, "threads": f"{url}/threads", "exchanges": f"{url}/exchanges",
-        "interactions": f"{url}/interactions", "entities": f"{url}/entities",
+        "interactions": f"{url}/interactions", "entities": f"{url}/entities", "flow": f"{url}/flow",
     }
 
 
@@ -389,6 +389,21 @@ def _session_interactions_read(request: Request) -> Response:
 @_source_read("session_interactions")
 async def _session_interactions(request: Request) -> Response:
     return await asyncio.to_thread(_session_interactions_read, request)
+
+
+def _session_flow_read(request: Request) -> Response:
+    scope, links, session = _native_scope(request)
+    scope["view"] = "session_flow"
+    with native_detail.read_native(scope["source_id"], session) as browse:
+        data = browse.session_flow()
+    if data is None:
+        return _metadata_error(scope, links, "not_found", 404)
+    return _metadata_reply(request, {"data": data, "scope": scope, "links": links}, _token(scope, data))
+
+
+@_source_read("session_flow")
+async def _session_flow(request: Request) -> Response:
+    return await asyncio.to_thread(_session_flow_read, request)
 
 
 def _thread_links(source: str, session: str, thread: str) -> dict:
@@ -1450,6 +1465,8 @@ def routes() -> list[Route]:
         Route(_THREADS, _catalogue_endpoint("threads"), methods=["GET"]),
         Route(_THREAD, _catalogue_endpoint("threads", detail=True), methods=["GET"]),
         Route(_SESSION + "/interactions", _session_interactions, methods=["GET"]),
+        Route(_SESSION + "/interactions/{interaction_id}", _native_detail_endpoint("interaction"), methods=["GET"]),
+        Route(_SESSION + "/flow", _session_flow, methods=["GET"]),
         Route(_SESSION + "/entities", _native_list_endpoint("entities"), methods=["GET"]),
         Route(_SESSION + "/entities/{entity_id}", _native_detail_endpoint("entity"), methods=["GET"]),
         Route(_SESSION + "/exchanges", _catalogue_endpoint("exchanges"), methods=["GET"]),

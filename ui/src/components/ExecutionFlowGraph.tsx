@@ -2122,6 +2122,9 @@ function DirectedEdge({
   // and PF's selection state is used for nothing but firing the event.
   Omit<WithSelectionProps, 'selected'>) {
   const data = element.getData() as EdgeData | undefined;
+  const direction = isEdge(element)
+    ? ` (${element.getSource().getLabel()} → ${element.getTarget().getLabel()})`
+    : '';
   // ERROR KEEPS PRECEDENCE (issue #170): a leg's `isError` is a fact about what
   // happened on the wire, not a risk grade, so it wins even over a critical risk
   // level. Risk colour is next, present only when the caller passed
@@ -2229,7 +2232,7 @@ function DirectedEdge({
       // label was only "edge" would be reachable and unidentifiable.
       aria-label={`Interaction leg, step ${data?.step ?? '?'}, ingest seq ${data?.seq ?? '?'}, ${data?.legType ?? ''}: ${
         data?.title ?? ''
-      }${data?.isError ? ' (failed)' : ''}${edgeClassificationSuffix(data)}${edgeLineageSuffix(data)}`}
+      }${direction}${data?.isError ? ' (failed)' : ''}${edgeClassificationSuffix(data)}${edgeLineageSuffix(data)}`}
       // Reflects the app's selection (per INTERACTION, so both legs read as pressed
       // together) — the state a sighted reader gets from the weight/dash treatment.
       aria-pressed={data?.isSelected ?? false}
@@ -3512,7 +3515,7 @@ export function EntityGraph({
                 (d) =>
                   `${d.label} (missing ${d.missing}, ${d.legCount} leg${d.legCount === 1 ? '' : 's'})`,
               )
-              .join('; ')}. They are still listed in full on the Interactions and Entities tab.`}
+              .join('; ')}. See Interactions for the available evidence.`}
           </Alert>
         )}
         {/* EDGE CASE: entities that no interaction names. They ARE drawn (an
@@ -3528,7 +3531,7 @@ export function EntityGraph({
             }`}
             style={{ marginBottom: '0.5rem' }}
           >
-            {'Drawn with a dashed outline: these entities were derived from the trace but no interaction names them as caller or callee, so they have no edges.'}
+            {'Drawn with a dashed outline: these entities have no edges in the displayed graph.'}
           </Alert>
         )}
         {/* EDGE CASE: two entities can interact more than once, and each
@@ -3552,7 +3555,7 @@ export function EntityGraph({
             title={`${spec.parallelGroups.length} entity pair${spec.parallelGroups.length === 1 ? '' : 's'} with multiple interactions`}
             style={{ marginBottom: '0.5rem' }}
           >
-            {'Each leg of each interaction is drawn as its own arrow rather than being merged into one, so the arrow count matches the leg count on the Flat tab.'}
+            {'Each displayed leg has its own arrow.'}
           </Alert>
         )}
       </div>

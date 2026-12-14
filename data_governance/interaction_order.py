@@ -44,6 +44,9 @@ class LegOrderEvent:
     parent_interaction_id: str | None
     occurred_at: dt.datetime | str | None
     seq: int
+    # An observed causal predecessor, such as a spawn, whose response does not
+    # establish a time bound for this interaction.
+    request_predecessor_id: str | None = None
 
     @property
     def key(self) -> LegOrderKey:
@@ -218,10 +221,12 @@ def _sort_ranks(by_key: Mapping[LegOrderKey, LegOrderEvent]) -> dict[LegOrderKey
 
 def _preceder(event: LegOrderEvent, by_key: Mapping[LegOrderKey, LegOrderEvent]) -> LegOrderKey | None:
     """The one present leg *event* must follow: its parent's request for a
-    request, its own request for a response."""
+    request (or an evidenced predecessor), its own request for a response."""
     if event.leg_type == "request":
         parent = event.parent_interaction_id
         before = LegOrderKey(parent, "request") if parent else None
+        if before not in by_key and event.request_predecessor_id:
+            before = LegOrderKey(event.request_predecessor_id, "request")
     elif event.leg_type == "response":
         before = LegOrderKey(event.interaction_id, "request")
     else:

@@ -8,9 +8,10 @@ from dataclasses import asdict
 from uuid import UUID
 
 from data_governance import db, json_numbers
+from data_governance.interaction_order import LegOrderEvent, LegOrderKey, order_legs
 from data_governance.retrieval.interactions import EntityView, assemble_interactions
 
-from . import store
+from . import session_interactions, store
 from .location import Location
 from .native_analysis import entity_lineage_link, interaction_links
 from .session_interactions import SESSION_EXCHANGES
@@ -57,6 +58,40 @@ _MEMBERS = """
     ) sightings
     GROUP BY entity_id
 """
+# Plan both visualizations from the same causal prefix. Retain every endpoint
+# of that prefix, then fill the node budget with other session entities.
+_FLOW_LEG_LIMIT = 200
+_FLOW_ENTITY_LIMIT = 500
+
+# Native projection can leave occurrence times unknown. Use retained capture
+# observations for ordering those legs without rewriting the stored timestamps.
+_FLOW_LEGS = """
+    , report_times AS (
+        SELECT r.interaction_id, r.evidence->>'native_leg' AS leg_type,
+               min(c.created_at) AS observed_at
+        FROM capture_tool_reports r
+        JOIN publications owner ON owner.interaction_id = r.owner_interaction_id
+        JOIN capture_inputs c ON c.capture_id = (r.evidence #>> '{source,capture_id}')::uuid
+        WHERE r.active
+        GROUP BY r.interaction_id, r.evidence->>'native_leg'
+    )
+    SELECT i.id, l.leg_type::text, i.parent_interaction_id,
+           COALESCE(l.occurred_at,
+                    (p.evidence #>> ARRAY['phases', l.leg_type::text, 'observed_at'])::timestamptz,
+                    CASE WHEN l.leg_type = 'request' THEN
+                        (p.evidence #>> '{proposal,timing,observation,observed_at}')::timestamptz
+                    END,
+                    (p.evidence->>'first_observed_at')::timestamptz,
+                    r.observed_at),
+           l.seq
+    FROM publications p
+    JOIN interactions i ON i.id = p.interaction_id
+    JOIN interaction_legs l ON l.interaction_id = i.id
+    LEFT JOIN report_times r ON r.interaction_id = i.id AND r.leg_type = l.leg_type::text
+    WHERE NOT (p.evidence ?| ARRAY['retracted', 'withdrawn'])
+      AND (l.content_kind IS DISTINCT FROM 'tool_call_result' OR r.interaction_id IS NOT NULL)
+"""
+
 _MESSAGE_STATE = f"""
     SELECT capture.capture_id, capture.phase, capture.raw_available,
            context.session_key, context.thread_key, context.exchange_key,
@@ -234,6 +269,54 @@ class Browse:
             """,
             self.params,
         )
+
+    def session_flow(self) -> dict | None:
+        """Read matching entities and observed legs independently of catalogue pages."""
+        assert self.session_id is not None
+        tree = session_interactions.read_in_snapshot(self.tx, self.source_id, self.session_id)
+        if tree is None:
+            return None
+        spawns = {row.id: row.display_parent_id for row in tree if row.relationship == "spawned_thread"}
+        events = self.tx.fetch_all(f"WITH {self.publications}" + _FLOW_LEGS, self.params)
+        order = order_legs(
+            LegOrderEvent(iid, leg, parent, at, seq, request_predecessor_id=spawns.get(iid))
+            for iid, leg, parent, at, seq in events
+        )
+        prefix = order[:_FLOW_LEG_LIMIT]
+        steps = set(prefix)
+        identities = self.tx.fetch_all(
+            f"SELECT {_IDENTITY} FROM interactions i WHERE i.id = ANY(%s) ORDER BY i.id",
+            (sorted({key.interaction_id for key in prefix}),),
+        )
+        interactions = [
+            asdict(ix) | {
+                "legs": [asdict(leg) for leg in ix.legs if LegOrderKey(ix.id, leg.leg_type) in steps],
+            }
+            for ix in assemble_interactions(self.tx, identities)
+        ]
+        endpoints = sorted({entity for row in identities for entity in row[2:4] if entity is not None})
+        members = self.tx.fetch_all(
+            f"""
+            WITH {self.publications}, members AS ({_MEMBERS})
+            SELECT {_ENTITIES}, m.declared_only, count(*) OVER ()
+            FROM entities e JOIN members m ON m.entity_id = e.id
+            ORDER BY (e.id = ANY(%(endpoints)s)) DESC, e.kind::text, e.display_name, e.id
+            LIMIT %(limit)s
+            """,
+            self.params | {"endpoints": endpoints, "limit": _FLOW_ENTITY_LIMIT},
+        )
+        return {
+            "entities": [
+                asdict(EntityView(*columns)) | ({"declared_only": True} if declared_only else {})
+                for *columns, declared_only, _ in members
+            ],
+            "interactions": interactions,
+            "leg_order": [asdict(key) for key in prefix],
+            "coverage": {
+                "total_legs": len(order),
+                "total_entities": members[0][-1] if members else 0,
+            },
+        }
 
     def interactions(self, limit: int, offset: int) -> list[dict]:
         rows = self.tx.fetch_all(

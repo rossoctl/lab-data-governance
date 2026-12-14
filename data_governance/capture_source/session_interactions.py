@@ -297,18 +297,22 @@ def _ordered(rows: list[_Native], anchors: dict[str, str], names: dict[str, str]
 
 
 def read(source_id: str, session_id: UUID) -> list[Interaction] | None:
-    params = {"source": source_id, "session": session_id}
     with store.read_snapshot() as tx:
-        contexts = [_Context(*row) for row in tx.fetch_all(_CONTEXTS, params)]
-        if not contexts:
-            return None
-        rows = [_Native(*row) for row in tx.fetch_all(_INTERACTIONS, params)]
-        owners = {ctx.owner_id: ctx for ctx in contexts if ctx.owner_id}
-        candidates = {
-            row.id: row for row in rows
-            if row.spawn_owner and row.spawn_owner in owners and owners[row.spawn_owner].turn_id
-        }
-        results = _spawn_results(tx, source_id, candidates, owners)
+        return read_in_snapshot(tx, source_id, session_id)
+
+
+def read_in_snapshot(tx: db.Transaction, source_id: str, session_id: UUID) -> list[Interaction] | None:
+    params = {"source": source_id, "session": session_id}
+    contexts = [_Context(*row) for row in tx.fetch_all(_CONTEXTS, params)]
+    if not contexts:
+        return None
+    rows = [_Native(*row) for row in tx.fetch_all(_INTERACTIONS, params)]
+    owners = {ctx.owner_id: ctx for ctx in contexts if ctx.owner_id}
+    candidates = {
+        row.id: row for row in rows
+        if row.spawn_owner and row.spawn_owner in owners and owners[row.spawn_owner].turn_id
+    }
+    results = _spawn_results(tx, source_id, candidates, owners)
     origins = {spawn: owners[candidates[spawn].spawn_owner] for spawn in results}
     thread_anchors, names = _thread_anchors(contexts, origins, results)
     # An envelope may report activity by a different agent. Match the native
