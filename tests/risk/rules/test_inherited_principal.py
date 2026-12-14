@@ -278,3 +278,22 @@ def test_scenario_38_end_to_end_with_a_v1_9_sidecar(configured_db, scenario_38, 
     decision = _decide(opa_client, GH_REQ)
     assert decision.enforcement_type == outcome
     assert ("org/R1" in decision.triggered_rules) == (outcome == "block")
+
+
+@pytest.mark.opa
+def test_a_tunnelled_https_call_gets_no_role_exemption(configured_db, scenario_38, opa_client) -> None:
+    """An HTTPS call through the forward proxy with its TLS bridge off is a CONNECT tunnel: its v1.9.0 outbound
+    span states no principal (wire contract §5, Limits), so the tester above it lends nothing and scenario 38's
+    exemption is never met: the call is blocked (fail closed). With the bridge on the call is an ordinary
+    outbound exchange carrying its principal (test_scenario_38_end_to_end_with_a_v1_9_sidecar)."""
+    tunnel = _v19(GH_REQ, IN_REQ, "qa-agent", "api.github.com")
+    tunnel[3].update({"http.method": "CONNECT", "url.scheme": "tcp"})
+    tunnel[3].pop("url.path", None)
+    _derive(configured_db, [
+        _inbound(IN_REQ, GHOST, "qa-agent", roles=["tester"], version="1.9.0"),
+        _response(IN_RESP, IN_REQ, "qa-agent", "inbound"),
+        tunnel,
+    ])
+    assert _principal(GH_REQ) == (None, None)
+    decision = _decide(opa_client, GH_REQ)
+    assert decision.enforcement_type == "block" and "org/R1" in decision.triggered_rules

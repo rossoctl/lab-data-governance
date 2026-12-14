@@ -130,9 +130,16 @@ Both parts are optional, and at least one is given. The rule applies to everyone
   is as strong as the agent's honesty about which request a call serves. A v1.9.0 sidecar closes this gap: a
   reparented call gains nothing. In both cases dg trusts a span as the sidecar's by its attributes (`lineage.role`,
   `lineage.direction`, its exchange id), not by a signature.
+  **HTTPS egress needs the forward proxy's TLS bridge.** Through the sidecar's forward proxy an HTTPS call is a
+  CONNECT tunnel, and the request inside it is opaque: its outbound span carries no `lineage.principal.*` (wire
+  contract §5, Limits), so the call acts for nobody and a role-based exemption never applies: the rule blocks,
+  fail closed. A deployment that grants role exemptions on HTTPS egress (scenario 38's call to `api.github.com`)
+  turns the proxy's TLS bridge on, which makes each tunnelled request an ordinary outbound exchange with its
+  principal; the Sentry setup does.
   **Scenario 38 end to end.** With a v1.9.0 sidecar (the Cortex fork's sentry branch with dg#423), a tester's
-  request, then the agent's call to GitHub, is allowed, because the tester's roles are on the outbound span. A
-  developer's call, or a call with no principal, is blocked. Older sidecars keep the parent-chain inheritance, with
+  request, then the agent's call to GitHub, is allowed, because the tester's roles are on the outbound span (over
+  HTTPS, with the forward proxy's TLS bridge on, above). A developer's call, a call with no principal, and an HTTPS
+  call tunnelled without the bridge (a v1.9.0 span with no principal) are blocked. Older sidecars keep the parent-chain inheritance, with
   its residual risk. The shipped pre-1.9.0 producer emits no `lineage.principal.roles`, so against it nobody holds
   a role and the exemption is never granted: the rule blocks every caller (fail closed). Both cases are tested
   through OPA in `tests/risk/rules/test_inherited_principal.py`.

@@ -60,9 +60,9 @@ One HTTP exchange through the sidecar produces two OTLP spans.
   emitting the response span was recovered by the pipeline (a WARN is logged); the response span
   was emitted but lost — the two halves enter a batching exporter an exchange apart, so a response
   can be lost after its request has flushed; or the exchange outlived a config hot-reload — old
-  pipelines stop a drain window (default 30 s) after the swap, and a response span emitted into
-  the old, already-shut-down provider is dropped, which is routine for SSE or LLM exchanges
-  longer than the window. The consumer renders it as in-flight, never as a wrong
+  pipelines stop once no request holds them or the drain window (default 10 min) expires, and a
+  response span emitted into the old, already-shut-down provider is dropped, which happens only
+  for exchanges longer than the window. The consumer renders it as in-flight, never as a wrong
   pairing. A response span whose `lineage.outcome` is absent derives with `error` NULL (honest
   unknown), never `false`.
 - **Scope of `denied`.** The lineage plugin runs after the gate plugins and the pipeline
@@ -72,9 +72,12 @@ One HTTP exchange through the sidecar produces two OTLP spans.
   Spans for gate-denied traffic are a named follow-up, not current behaviour.
 - **Bypass.** Requests whose path matches a `bypass_paths` glob, and outbound requests whose
   host matches a `bypass_hosts` glob (both `path.Match`; hosts port-stripped and case folded,
-  paths query-stripped and normalized), produce no spans
-  (defaults in §6). `bypass_hosts` is outbound-only: an inbound `Host` is the caller's own header,
-  so honouring it there would let a caller suppress the record of its own request.
+  paths canonical only), produce no spans
+  (defaults in §6). A path with a dot segment, a doubled slash, or a `;`, `\`, `%` or `?`
+  after decoding never matches, and a trailing slash matches only a glob that ends in one,
+  so such a request produces spans. `bypass_hosts` is outbound-only: an inbound `Host` is the
+  caller's own header, so honouring it there would let a caller suppress the record of its own
+  request.
 
 ## 3. Trace context on the wire
 
@@ -137,7 +140,8 @@ parent at the trace edge, by design.
 
 | header | when | value |
 |---|---|---|
-| `tracestate` | both directions, whenever a valid context exists after §3.3 — except a bypassed exchange (§6) or a not-yet-ready producer. A malformed or over-long (more than 32 members) inbound `tracestate` is dropped whole by the extractor before the stamp, per W3C, and the stamp is written as the only member; a list at exactly 32 members loses its right-most member to make room | the caller's members with `lineage-parent` set to this request span id |
+| `tracestate` | both directions, whenever a valid context exists after §3.3 — except a bypassed exchange (§6) or a not-yet-ready producer. A malformed or over-long (more than 32 members) inbound `tracestate` is dropped whole by the extractor before the stamp, per W3C, and the stamp is written as the only member; a list at exactly 32 members loses its right-most member to make room (two, when an inbound also writes `lineage-principal`) | the caller's members with `lineage-parent` set to this request span id; on an inbound with a validated principal, also `lineage-principal` (§3.6), right after the stamp |
+| `tracestate` member `lineage-principal` removed | both directions, on every request that carries it, bypassed and not-ready exchanges included; a header that does not carry it is left untouched | the list without that member; the header is removed when it was the only member |
 | `traceparent` | only when the request carried no valid one and `mint_traceparent` is on | `00-<trace id>-<this request span id>-<flags>` |
 
 Nothing else is written. The listener is responsible for carrying these header mutations to the
@@ -159,6 +163,45 @@ instead of being welded by a guess. The consequences per case:
 A bypassed exchange (§6) is a fifth case: no spans at that element and the stamp passes through
 unchanged, so the next element parents on the last element that did stamp — the bypassed hop is
 simply absent from the chain.
+
+### 3.6 The principal reference (v1.9.0)
+
+The outbound request span states the principal validated on the inbound exchange the call belongs
+to (§4). The application, not the sidecar, knows which inbound caused an outbound call, and the
+only link it hands back is the propagated context — which it controls. So the producer does not
+take the principal from that context; it takes from it only a **reference** it issued itself, and
+honours the reference only when it is consistent with the rest of the sidecar's own record:
+
+- **Issue.** On an inbound request with a validated principal (a gate plugin set the identity; it
+  has a `sub` or roles; its token's `exp`, when present, is in the future) and a stamp written
+  (§3.1), the producer writes a second `tracestate` member `lineage-principal=<handle>` — 128
+  random bits, 32 lowercase hex — and stores `{trace id, this request span id, sub, roles, exp}`
+  under the handle in the sidecar's process-scoped in-memory store. The handle names an entry; it
+  carries no principal data.
+- **Retire.** The entry is deleted when that inbound exchange finishes (its response span), and
+  expires at the token's `exp` or after one hour, whichever is first, if the finish is lost. An
+  exchange that outlives either has no principal for its later outbound calls.
+- **Resolve.** On an outbound request, the producer stamps `lineage.principal.sub` and
+  `lineage.principal.roles` from the entry only when all hold: the request carries exactly one
+  `lineage-principal` member; the entry exists (the inbound is still in flight); the parent was
+  chosen by the stamp (`lineage.parent.source=tracestate`) and names exactly the entry's request
+  span id, in the entry's trace; and the token has not expired. Otherwise the two facts are
+  absent.
+- **Strip.** Every element removes the member from every request it forwards, before anything
+  else (§3.4): a caller cannot hand an application a reference, and no peer, bypassed host or
+  backend ever receives one. The handle never appears in a span.
+
+What the application can and cannot do. It can drop the reference (the call then states no
+principal: absent, never wrong). While two inbound exchanges are in flight in its pod, it can
+carry the reference **and** stamp of one on a call caused by the other — the sidecar cannot see
+causality inside the application, and the principal stated is then that of an exchange the
+application really is serving, under the parent the span names. It cannot mint a reference, use
+one after its inbound finished or its token expired, move one to another trace, pair one with
+another inbound's stamp, or change the principal by any header, `traceparent`, `baggage` or token
+it sets on the outbound request; and an `Identity` an outbound plugin may set is never read. A call
+that leaves the pod outside the sidecar (an excluded port) carries the handle with it, but a
+handle is only resolvable through this sidecar's own outbound listener, and only while its
+inbound is in flight.
 
 ## 4. Attributes
 
@@ -187,10 +230,10 @@ handles `openinference.span.kind`.
 | `a2a.method`, `a2a.session_id` | request, a2a | `message/send` | parsed facts |
 | `mcp.method`, `mcp.tool` | request, mcp | `tools/call`, `get_weather` | `mcp.tool` only for `tools/call` |
 | `inference.model` | request, inference | `qwen2.5:7b` | from the parsed request body |
-| `lineage.contract.version` | both | `1.9.0` | the wire-contract version this producer implements, `MAJOR.MINOR.PATCH` (v1.9.0 on). The consumer compares it numerically (1.10.0 > 1.9.0). An absent key means a producer older than 1.9.0, and a value of any other shape is a contract violation: the consumer then reads no principal for that outbound call |
-| `lineage.principal.sub`, `lineage.principal.client` | request, inbound, only when a gate plugin validated a JWT | `alice` | raw identity facts, never inferred from a network address |
-| `lineage.principal.roles` | request, inbound, only when a gate plugin validated a JWT | `["tester"]` | the validated token's realm roles, a string array (a comma-separated string is also read); dg reads them into a flow's `accessing_user.user_roles` for rules with `unless` (docs/policy-text-rules.md) |
-| `lineage.principal.sub`, `lineage.principal.roles` | request, outbound (v1.9.0), only when the sidecar ties the call to an inbound request whose token it validated | `alice`, `["tester"]` | the principal the sidecar validated on the inbound request this call belongs to, never anything the application supplies (no header, no `traceparent`). **Absent** when the sidecar cannot tie the call to a validated inbound request (no inbound, an absent or expired token): the call acts for nobody. From a v1.9.0 producer the consumer reads these on the outbound span itself and never walks the parent chain for them. From an older producer it takes the nearest inbound request among the span's ancestors (same trace, same pod, parent interaction), a residual risk because the application controls that chain |
+| `lineage.contract.version` | both, both directions | `1.9.0` | the version of this contract the producer implements, the title's version; constant. Absent on spans from producers before v1.9.0. A v1.9.0 span without `lineage.principal.*` states that the sidecar validated no principal for it, which an older span cannot state |
+| `lineage.principal.sub` | request, inbound: when a gate plugin validated a JWT; outbound: when §3.6 resolves the inbound principal | `alice` | raw identity fact, never inferred from a network address. Outbound it is the `sub` validated on the inbound exchange the call belongs to, never anything the application sent |
+| `lineage.principal.roles` | request, same as `lineage.principal.sub`, and only when the principal holds at least one role | `["tester"]` | string array: the validated token's roles, read by `jwt-validation` from its `roles_claim` (default `realm_access.roles`, Keycloak's realm roles); each value capped at `max_attr_bytes`. Absent when the token carries none |
+| `lineage.principal.client` | request, inbound, only when a gate plugin validated a JWT | `weather-ui` | the token's `azp`. Inbound only |
 | `input.value` | request, with `capture_io` | `{"city":"Tokyo"}` | see §5 |
 | `output.value` | response, with `capture_io` | `{...}` | see §5; absent when the protocol's parser yielded nothing, and for `http` when the body was streamed, cut or refused by the listener, changed in length by a rewriter, denied, or not text |
 | `http.status_code` | response, when a status was produced | `200` | |
@@ -264,6 +307,7 @@ construction.
   inside the tunnel are opaque, and both body sizes are `0` (no body on either side by
   construction, so the sizes read *no body*, never *not captured*). The producer does not filter
   tunnel exchanges; what they mean is the consumer's call, like every other fact.
+- A CONNECT tunnel's outbound request span carries no `lineage.principal.*`: the request it tunnels is opaque, so §3.6 cannot resolve a principal for it. A consumer's role-based exemption therefore never applies to HTTPS egress through the forward proxy unless its TLS bridge is on, which makes each tunnelled request an ordinary outbound exchange.
 
 ## 6. Producer configuration
 
@@ -277,7 +321,7 @@ construction.
 | `max_attr_bytes` | `256` | cap on every variable-content string attribute and the span name (§4), except the two identity facts `lineage.self.id` and `lineage.self.namespace`, which are operator configuration and never truncated; same `0` / `-1` / negative semantics as `max_payload_bytes` |
 | `export_delay_ms` | `0` | the longest a recorded span waits in the batch exporter before it is sent, `0` or unset the SDK's own 5000 ms; a negative value is refused at start. Spans and wire unchanged: it sets only when a span leaves |
 | `mint_traceparent` | `true` | §3.3; `false` = a pure observer that never writes a `traceparent` |
-| `bypass_paths` | `/.well-known/*`, `/healthz`, `/readyz`, `/health` | path globs (`path.Match`; `*` does not cross `/`) that produce no spans, matched by the shared bypass package (query stripped, path normalized) — the same key and semantics as `jwt-validation` and `sparc` |
+| `bypass_paths` | `/.well-known/*`, `/healthz`, `/readyz`, `/health` | path globs (`path.Match`; `*` does not cross `/`) that produce no spans, matched by the shared bypass package (query stripped, canonical paths only, as in §2) — the same key and semantics as `jwt-validation` and `sparc` |
 | `bypass_hosts` | `otel-collector`, `otel-collector.*`, `jaeger`, `jaeger.*`, `zipkin`, `zipkin.*`, `prometheus`, `prometheus.*` | outbound host globs that produce no spans |
 | `self_id` | — | this workload's identity (§4: reduced to its last `/`-segment); a blank value, or one with no non-empty `/`-segment (`/`), is refused at start — no name, no subject |
 | `self_id_file` | `/shared/client-id.txt` | read when `self_id` is empty. Until it is readable and carries an identity the producer is not ready — every exchange skipped, nothing written to the wire — and it re-reads the file in the background, the sidecar's `/readyz` naming it meanwhile (a pod whose readiness probe uses `/readyz` stays out of rotation until the file lands — the `Readier` contract for a mounted credential, and in the stock chain `jwt-validation` already holds readiness on this same file); the process starts regardless, so the plugin never takes the sidecar's other plugins down over a late mount. Refused at start only when `self_id` is also empty |
@@ -363,15 +407,19 @@ The producer must not emit these, and the consumer reads nothing from them.
 Version ladder, newest first. Each line is what changed on the wire or in the vocabulary; the
 mechanisms named as removed are not to be reintroduced.
 
-- **v1.9.0** — the validated principal on the outbound request span (dg#423). An outbound request
-  span carries `lineage.principal.sub` and `lineage.principal.roles` (a string array): the principal
-  the sidecar validated on the inbound request this call belongs to, never anything the application
-  supplies. Both are absent when the sidecar cannot tie the call to a validated inbound request. The
-  inbound request span carries the same two keys from its validated token, roles included. Every
-  span states `lineage.contract.version` (`1.9.0`), so the consumer can tell an outbound span that
-  states no principal because there is none from one emitted before the change. The consumer reads
-  an outbound call's principal from its own span at 1.9.0 or later, and keeps the parent-chain
-  inheritance only for spans with no version.
+- **v1.9.0** — the validated principal on the outbound request span. Until now
+  `lineage.principal.*` was on the inbound request span only, and no roles were emitted at all, so
+  a consumer gave an outbound call the principal of an inbound ancestor found by walking the parent
+  chain — a chain the application controls: an application could reparent a call under an earlier
+  inbound of its own and borrow that principal and its roles. Now `lineage.principal.sub` and
+  `lineage.principal.roles` are on the outbound request span, resolved through a sidecar-issued
+  `tracestate` reference (§3.6) valid only while the inbound exchange is in flight, and absent when
+  the call cannot be tied to a validated inbound. `lineage.principal.roles` (string array) is new on
+  the inbound request span too, from `jwt-validation`'s new `roles_claim` (default
+  `realm_access.roles`). `lineage.contract.version` (`1.9.0`) is new on every span, so absence of
+  a principal is readable by version. Wire: the `lineage-principal` member (§3.4, §3.6). Consumer:
+  for a span at v1.9.0 or later, read the outbound span's own principal facts and stop inheriting
+  them from the parent chain. Configuration of `lineage-telemetry` unchanged.
 - **v1.8.1** — configuration only; spans and wire unchanged. `export_delay_ms` added.
 - **v1.8.0** — plain-HTTP payloads and body sizes. An exchange no parser claimed
   (`lineage.protocol=http`) carries its raw bodies as `input.value` / `output.value` under
