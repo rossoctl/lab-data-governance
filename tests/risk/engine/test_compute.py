@@ -565,3 +565,44 @@ def test_the_sentences_opa_stated_are_stored_with_the_decision_and_the_record(se
     assert _sentences(seeded, "interaction_risk_records") == [kept]
     (view,) = retrieval.get_request_risk([_IX_ID]).values()
     assert view.rule_sentences == kept
+
+
+# --- each fired rule's origin (#420 review 3, 12) -----------------------------------
+
+
+def _origins(dsn: str, table: str, interaction_id: str = _IX_ID) -> list:
+    with psycopg.connect(dsn) as conn:
+        return [r[0] for r in conn.execute(
+            f"SELECT rule_origins FROM {table} WHERE interaction_id = %s ORDER BY version", (interaction_id,)
+        ).fetchall()]
+
+
+def test_the_origins_opa_stated_are_stored_with_the_decision_and_the_record(seeded: str):
+    origins = {"org/legacy": "operator", "R1": "written", "org/R9": "written"}
+    opa = _FakeOpaClient([_decision(risk_level="high", enforcement_type="mask",
+                                    triggered_rules=["org/legacy", "R1"], rule_origins=origins)])
+    compute_interaction_risk(_IX_ID, opa_client=opa)
+    kept = {"org/legacy": "operator", "R1": "written"}
+    assert _origins(seeded, "interaction_policy_decisions") == [kept]
+    assert _origins(seeded, "interaction_risk_records") == [kept]
+    (view,) = retrieval.get_request_risk([_IX_ID]).values()
+    assert view.rule_origins == kept
+
+
+def test_a_decision_cached_before_the_origins_were_recorded_is_asked_again(seeded: str):
+    """A cached decision from before migration 0036 (rule_origins NULL) would count a written rule's mask as an
+    operator's: it is not reused, OPA is asked again once, and the new decision records the origins."""
+    compute_interaction_risk(_IX_ID, opa_client=_FakeOpaClient([_decision(enforcement_type="mask",
+                                                                          triggered_rules=["org/R1"])]))
+    with psycopg.connect(seeded) as conn:
+        conn.execute("UPDATE interaction_policy_decisions SET rule_origins = NULL WHERE interaction_id = %s",
+                     (_IX_ID,))
+        conn.commit()
+    opa = _FakeOpaClient([_decision(enforcement_type="mask", triggered_rules=["org/R1"],
+                                    rule_origins={"org/R1": "written"})])
+    compute_interaction_risk(_IX_ID, opa_client=opa)
+    assert len(opa.calls) == 1
+    assert _origins(seeded, "interaction_policy_decisions")[-1] == {"org/R1": "written"}
+    again = _FakeOpaClient([_decision()])
+    compute_interaction_risk(_IX_ID, opa_client=again)
+    assert again.calls == []  # a decision with its origins recorded is reused

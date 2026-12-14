@@ -36,6 +36,7 @@ import socket
 import threading
 import time
 from collections.abc import Iterator
+from typing import Any
 
 import httpx
 import psycopg
@@ -143,17 +144,33 @@ def _seed(dsn: str, iid: str = _IID, trace: str = _TRACE, *, payload_hash: str |
         conn.commit()
 
 
+_COMPOSED = object()
+
+
+def _composed_origins(rules: str) -> dict[str, str]:
+    """The origins OPA states for *rules* (a text[] literal) of a policy composed with the shipped catalogue:
+    the keys sentry gives written rules are written, the catalogue's (DG-...) an operator's."""
+    keys = [k for k in rules.strip("{}").split(",") if k]
+    return {k: "written" if k.startswith(("org/", "agent/")) else "operator" for k in keys}
+
+
 def _write_record(dsn: str, iid: str = _IID, trace: str = _TRACE, *, enforcement: str | None = "block",
-                  legs: str = "{request}", rules: str = "{DG-001}", sentences: dict | None = None) -> None:
+                  legs: str = "{request}", rules: str = "{DG-001}", sentences: dict | None = None,
+                  origins: Any = _COMPOSED) -> None:
+    """One record. *origins*: each fired rule's origin as stored (migration 0036); by default as OPA states it
+    for a composed policy (:func:`_composed_origins`); ``None`` for a record from before 0036."""
+    if origins is _COMPOSED:
+        origins = _composed_origins(rules)
     with psycopg.connect(dsn) as conn:
         conn.execute(
             "INSERT INTO interaction_risk_records (interaction_id, trace_id, caller_entity_id, "
             "callee_entity_id, version, computed_at, risk_level, enforcement_type, "
-            "policy_event_count, triggered_rule_ids, legs_evidenced, rule_sentences) "
+            "policy_event_count, triggered_rule_ids, legs_evidenced, rule_sentences, rule_origins) "
             "SELECT %s, %s, 'ent-caller', 'ent-callee', COALESCE(MAX(version), 0) + 1, now(), "
-            "'critical', %s, 1, %s::text[], %s::text[], %s::jsonb "
+            "'critical', %s, 1, %s::text[], %s::text[], %s::jsonb, %s::jsonb "
             "FROM interaction_risk_records WHERE interaction_id = %s",
-            (iid, trace, enforcement, rules, legs, json.dumps(sentences or {}), iid),
+            (iid, trace, enforcement, rules, legs, json.dumps(sentences or {}),
+             None if origins is None else json.dumps(origins), iid),
         )
         conn.commit()
 
@@ -346,10 +363,27 @@ def test_the_sentences_quoted_are_the_ones_that_decided_not_the_latest_policy(se
 
     old = _interaction_id(_TRACE, "00000000000000aa")
     _seed(configured_db, iid=old, exchange="00000000000000aa")
-    _write_record(configured_db, iid=old, enforcement="mask", rules="{org/R1}")  # as before migration 0035
+    _write_record(configured_db, iid=old, enforcement="mask", rules="{org/R1}")  # no sentences stored (0035)
     with serve() as (base, _app):
         body = _get(base, 0, exchange="00000000000000aa").json()
     assert body["verdict"] == "block" and "sentences" not in body
+
+
+def test_a_rule_is_told_written_by_its_origin_never_its_id(serve, configured_db) -> None:
+    """#420 review 3, 12: an operator's rule named org/legacy keeps its mask; a written rule whose key is
+    anything blocks; a record from before migration 0036 (no origin recorded) counts its rules as an
+    operator's, so its outcome is answered as it is."""
+    _seed(configured_db)
+    cases = [("00000000000000b1", "{org/legacy}", {"org/legacy": "operator"}, "mask"),
+             ("00000000000000b2", "{DG-001}", {"DG-001": "written"}, "block"),
+             ("00000000000000b3", "{org/R1}", None, "mask")]
+    for exchange, rules, origins, _ in cases:
+        iid = _interaction_id(_TRACE, exchange)
+        _seed(configured_db, iid=iid, exchange=exchange)
+        _write_record(configured_db, iid=iid, enforcement="mask", rules=rules, origins=origins)
+    with serve() as (base, _app):
+        for exchange, _rules, _origins, verdict in cases:
+            assert _get(base, 0, exchange=exchange).json()["verdict"] == verdict, exchange
 
 
 def test_a_large_quotation_keeps_the_answer_under_the_gate_s_read_limit(serve, configured_db) -> None:

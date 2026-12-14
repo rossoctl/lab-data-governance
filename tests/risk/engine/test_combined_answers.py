@@ -31,3 +31,15 @@ def test_more_answers_count_and_the_strictest_stands() -> None:
     combined = compute._combined(first_verified, first_host, retried)
     assert combined.enforcement_type == "block" and combined.rule_sentences == {"org/R1": "Kept."}
     assert combined.policy_versions == ("v1", "v2") and not combined.cacheable
+
+
+def test_a_rule_any_answer_states_written_stays_written() -> None:
+    """#420 review 3, 12: two revisions disagreeing on a rule's origin fail closed, written (its outcome refused)."""
+    verified = compute.Decision(risk_level="low", enforcement_type="mask", allowed_actions=[], explanation=None,
+                                triggered_rules=["X1", "DG-001"], confidence=1.0, policy_version="v1",
+                                rule_origins={"X1": "operator", "DG-001": "operator"})
+    by_host = compute.Decision(risk_level="low", enforcement_type="mask", allowed_actions=[], explanation=None,
+                               triggered_rules=["X1"], confidence=1.0, policy_version="v2",
+                               rule_origins={"X1": "written"})
+    assert compute._combined(verified, by_host).rule_origins == {"X1": "written", "DG-001": "operator"}
+    assert compute._combined(by_host, verified).rule_origins == {"X1": "written", "DG-001": "operator"}

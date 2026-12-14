@@ -171,9 +171,9 @@ def test_an_alert_reads_the_written_rules_in_its_own_transaction(written_policy:
         db.configure(written_policy)
 
 
-def test_an_operator_rule_may_not_take_a_written_rule_s_prefix(tmp_path, monkeypatch) -> None:
-    """#419's re-review: an operator rule named org/legacy whose outcome is mask was answered as a block, written
-    policies off. The prefixes are reserved: such a catalogue is refused (the API's 503), never served."""
+def test_an_operator_rule_may_take_a_written_rule_s_prefix(tmp_path, monkeypatch) -> None:
+    """#420 review 3, 12: an operator's catalogue naming a rule org/legacy loads and is served, written policies off
+    (the reserved prefixes of the previous round are gone: a written rule is told by its origin)."""
     envelope = json.loads(json.dumps(catalog.load_rules_source()))
     envelope["rules"][0]["rule_id"] = "org/legacy"
     envelope["rules"][0]["rule_decision"]["enforcement_type"] = "mask"
@@ -181,18 +181,21 @@ def test_an_operator_rule_may_not_take_a_written_rule_s_prefix(tmp_path, monkeyp
     path.write_text(json.dumps(envelope))
     monkeypatch.setattr(catalog, "_RULES_SOURCE", path)
     monkeypatch.setattr(risk_config, "WRITTEN_POLICIES", False)
-    with pytest.raises(catalog.CatalogUnavailable, match="reserved"):
-        catalog.load_rules_source()
-    assert TestClient(build_app(publish_written_rules=False)).get("/risk/rules").status_code == 503
+    assert catalog.load_rules_source()["rules"][0]["rule_id"] == "org/legacy"
+    response = TestClient(build_app(publish_written_rules=False)).get("/risk/rules")
+    assert response.status_code == 200 and "org/legacy" in response.text
 
 
-@pytest.mark.parametrize("rules, outcome, verdict", [
-    (["DG-001"], "mask", "mask"),                     # an operator rule keeps its outcome
-    (["DG-001", "DG-002"], "redact", "redact"),
-    (["org/R1"], "mask", "block"),                    # a written rule's soft outcome is a block
-    (["agent/team1:bot/R1", "DG-001"], "mask", "block"),
+@pytest.mark.parametrize("rules, origins, outcome, verdict", [
+    (["DG-001"], {"DG-001": "operator"}, "mask", "mask"),     # an operator rule keeps its outcome
+    (["DG-001", "DG-002"], {}, "redact", "redact"),
+    (["org/legacy"], {"org/legacy": "operator"}, "mask", "mask"),  # an operator's org/... too
+    (["org/legacy"], None, "mask", "mask"),                   # a record from before 0036: an operator's
+    (["org/R1"], {"org/R1": "written"}, "mask", "block"),     # a written rule's soft outcome is a block
+    (["agent/team1:bot/R1", "DG-001"], {"agent/team1:bot/R1": "written", "DG-001": "operator"}, "mask", "block"),
+    (["R1"], {"R1": "written"}, "allow", "block"),            # by its origin, whatever its id
 ])
-def test_the_verdict_keeps_an_operator_rule_s_outcome(rules, outcome, verdict) -> None:
+def test_the_verdict_keeps_an_operator_rule_s_outcome(rules, origins, outcome, verdict) -> None:
     from data_governance.risk.api.verdict_routes import _verdict
 
-    assert _verdict(outcome, rules) == verdict
+    assert _verdict(outcome, rules, origins) == verdict

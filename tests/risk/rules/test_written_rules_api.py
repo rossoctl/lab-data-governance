@@ -209,11 +209,15 @@ def test_the_sentences_quoted_are_the_decision_s_own():
     """The verdict quotes the sentences stored with the decision (#419's review, P2b), each once, in the order the
     rules fired; a shipped rule quotes none, whatever is stored beside it."""
     said = {"org/R1": "Email addresses must never be posted to GitHub.", "org/R2": "SSNs stay inside.",
-            "DG-001": "not a written rule"}
-    assert written.quoted(["org/R2", "DG-001", "org/R1", "org/R2"], said) == [
+            "DG-001": "not a written rule", "org/legacy": "an operator's rule"}
+    origins = {"org/R1": "written", "org/R2": "written", "DG-001": "operator", "org/legacy": "operator"}
+    assert written.quoted(["org/R2", "DG-001", "org/R1", "org/R2", "org/legacy"], said, origins) == [
         "SSNs stay inside.", "Email addresses must never be posted to GitHub."]
-    assert written.quoted(["DG-001"], said) == []
-    assert written.quoted(["org/R1"], {}) == []
+    assert written.quoted(["DG-001"], said, origins) == []
+    assert written.quoted(["org/R1"], {}, origins) == []
+    # By its origin, never its id (#420 review 3, 12); a decision from before 0036 (no origins) quotes each sentence.
+    assert written.quoted(["X1"], {"X1": "Said."}, {"X1": "written"}) == ["Said."]
+    assert written.quoted(["org/R1"], said, None) == [said["org/R1"]]
 
 
 def test_the_store_is_built_once_per_catalogue():

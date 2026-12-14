@@ -60,7 +60,7 @@ from collections.abc import Callable
 
 from sentry.data_rules import labels, opa_input as oi
 from sentry.data_rules.opa import OpaClient, OpaError
-from sentry.data_rules.rego import FALLBACK_RULE_ID
+from sentry.data_rules.rego import FALLBACK_RULE_ID, ORIGIN_WRITTEN
 from sentry.severity import RISK_LEVEL_ORDER
 
 from data_governance import db
@@ -87,7 +87,7 @@ def _lock_key(interaction_id: str) -> str:
 _LATEST_DECISION_SQL = (
     "SELECT version, risk_level, enforcement_type, allowed_actions, "
     "explanation, triggered_rules, confidence, policy_version, "
-    "evidence_fingerprint, rule_sentences "
+    "evidence_fingerprint, rule_sentences, rule_origins "
     "FROM interaction_policy_decisions WHERE interaction_id = %s "
     "ORDER BY version DESC LIMIT 1"
 )
@@ -96,13 +96,13 @@ _INSERT_DECISION_SQL = """
 INSERT INTO interaction_policy_decisions (
     interaction_id, version, evaluated_at, risk_level, enforcement_type,
     allowed_actions, explanation, triggered_rules, confidence,
-    policy_version, evidence_fingerprint, rule_sentences
+    policy_version, evidence_fingerprint, rule_sentences, rule_origins
 )
 SELECT %(interaction_id)s,
        COALESCE(MAX(version), 0) + 1,
        now(), %(risk_level)s, %(enforcement_type)s, %(allowed_actions)s,
        %(explanation)s, %(triggered_rules)s, %(confidence)s,
-       %(policy_version)s, %(evidence_fingerprint)s, %(rule_sentences)s
+       %(policy_version)s, %(evidence_fingerprint)s, %(rule_sentences)s, %(rule_origins)s
   FROM interaction_policy_decisions WHERE interaction_id = %(interaction_id)s
 """
 
@@ -110,7 +110,7 @@ _LATEST_RISK_RECORD_SQL = (
     "SELECT version, risk_level, enforcement_type, policy_event_count, "
     "triggered_rule_ids, legs_evidenced, classification_summary, "
     "opa_policy_versions_used, overall_confidence, trace_id, "
-    "parent_interaction_id, caller_entity_id, callee_entity_id, rule_sentences "
+    "parent_interaction_id, caller_entity_id, callee_entity_id, rule_sentences, rule_origins "
     "FROM interaction_risk_records WHERE interaction_id = %s "
     "ORDER BY version DESC LIMIT 1"
 )
@@ -121,7 +121,7 @@ INSERT INTO interaction_risk_records (
     callee_entity_id, version, computed_at, risk_level, enforcement_type,
     policy_event_count, triggered_rule_ids, legs_evidenced,
     classification_summary, opa_policy_versions_used, overall_confidence,
-    rule_sentences
+    rule_sentences, rule_origins
 )
 SELECT %(interaction_id)s, %(trace_id)s, %(parent_interaction_id)s,
        %(caller_entity_id)s, %(callee_entity_id)s,
@@ -129,7 +129,7 @@ SELECT %(interaction_id)s, %(trace_id)s, %(parent_interaction_id)s,
        now(), %(risk_level)s, %(enforcement_type)s, %(policy_event_count)s,
        %(triggered_rule_ids)s, %(legs_evidenced)s,
        %(classification_summary)s, %(opa_policy_versions_used)s,
-       %(overall_confidence)s, %(rule_sentences)s
+       %(overall_confidence)s, %(rule_sentences)s, %(rule_origins)s
   FROM interaction_risk_records WHERE interaction_id = %(interaction_id)s
 """
 
@@ -161,6 +161,10 @@ class Decision(oi.PolicyDecision):
     the request, never a later policy's."""
 
     rule_sentences: dict[str, str] = dataclasses.field(default_factory=dict)
+    # Each fired rule's origin, by id (OPA's ``rule_origins``: ``operator`` or ``written``;
+    # migration 0036), stored with the decision and with the record: the verdict service tells
+    # a written rule by it, never by its id (:mod:`data_governance.risk.refusal`).
+    rule_origins: dict[str, str] = dataclasses.field(default_factory=dict)
     # Every policy version the decision was made from, when it is more than one: a held
     # call's two answers came from two revisions (a publication between the two requests,
     # asked again once and still different; :func:`_ask_inputs`). Recorded in the record's
@@ -185,11 +189,17 @@ def _sentences_of(decision: oi.PolicyDecision) -> dict[str, str]:
     return dict(getattr(decision, "rule_sentences", None) or {})
 
 
+def _origins_of(decision: oi.PolicyDecision) -> dict[str, str]:
+    return dict(getattr(decision, "rule_origins", None) or {})
+
+
 @dataclasses.dataclass(frozen=True)
 class _StoredDecision:
     version: int
     decision: oi.PolicyDecision
     evidence_fingerprint: str
+    # Whether the row records its rules' origins (migration 0036): a row from before it does not.
+    origins_recorded: bool = True
 
 
 def _row_to_stored_decision(row: tuple) -> _StoredDecision:
@@ -204,6 +214,7 @@ def _row_to_stored_decision(row: tuple) -> _StoredDecision:
         policy_version,
         evidence_fingerprint,
         rule_sentences,
+        rule_origins,
     ) = row
     return _StoredDecision(
         version=version,
@@ -216,8 +227,10 @@ def _row_to_stored_decision(row: tuple) -> _StoredDecision:
             confidence=float(confidence) if confidence is not None else None,
             policy_version=policy_version,
             rule_sentences=dict(rule_sentences or {}),
+            rule_origins=dict(rule_origins or {}),
         ),
         evidence_fingerprint=evidence_fingerprint,
+        origins_recorded=rule_origins is not None,
     )
 
 
@@ -239,6 +252,7 @@ def _decision_params(
         "policy_version": decision.policy_version,
         "evidence_fingerprint": evidence_fingerprint,
         "rule_sentences": json.dumps(_sentences_of(decision)),
+        "rule_origins": json.dumps(_origins_of(decision)),
     }
 
 
@@ -246,11 +260,15 @@ def _cached_decision(
     tx: db.Transaction, interaction_id: str, fingerprint: str
 ) -> oi.PolicyDecision | None:
     """The interaction's latest stored decision when it was made from the
-    evidence *fingerprint* names, else ``None``."""
+    evidence *fingerprint* names, else ``None``. A decision stored before migration 0036 (no
+    origins recorded) is never reused: reused, a written rule's mask would count as an
+    operator's, and the gate would let it through; OPA is asked again, once."""
     row = tx.fetch_one(_LATEST_DECISION_SQL, (interaction_id,))
     if row is None:
         return None
     stored = _row_to_stored_decision(row)
+    if not stored.origins_recorded:
+        return None
     return stored.decision if stored.evidence_fingerprint == fingerprint else None
 
 
@@ -315,6 +333,12 @@ def _combined(verified: oi.PolicyDecision, by_host: oi.PolicyDecision,
     sentences: dict[str, str] = {}
     for answer in [*answers, winner]:  # the winner's last: its sentence for an id two answers fired
         sentences.update(_sentences_of(answer))
+    # A rule any answer states is written stays written (fail closed: its outcome is refused).
+    origins: dict[str, str] = {}
+    for answer in answers:
+        for rule, origin in _origins_of(answer).items():
+            if origins.get(rule) != ORIGIN_WRITTEN:
+                origins[rule] = origin
     return Decision(
         risk_level=functools.reduce(lambda a, b: oi.severity_max(a, b, order=RISK_LEVEL_ORDER),
                                     (a.risk_level for a in [verified, by_host, *others])),
@@ -325,6 +349,7 @@ def _combined(verified: oi.PolicyDecision, by_host: oi.PolicyDecision,
         confidence=winner.confidence,
         policy_version=winner.policy_version,
         rule_sentences=sentences,
+        rule_origins={rule: origins[rule] for rule in fired if rule in origins},
         policy_versions=versions if len(versions) > 1 else (),
         cacheable=len(versions) <= 1 and _one_revision(answers),
     )
@@ -397,10 +422,11 @@ def _fingerprint_agents(evidence) -> tuple[str, ...] | None:
 
 
 def _ask(opa_client: OpaClient, interaction_id: str, opa_input: dict) -> Decision:
-    """OPA's decision, with the sentences of the fired rules OPA states
-    (``rule_explanations``, kept for the triggered rules only)."""
+    """OPA's decision, with the sentences and the origins of the fired rules OPA states
+    (``rule_explanations``, ``rule_origins``, kept for the triggered rules only)."""
     opa_decision = opa_client.evaluate(interaction_id=interaction_id, opa_input=opa_input)
     said = getattr(opa_decision, "rule_explanations", None) or {}
+    origins = getattr(opa_decision, "rule_origins", None) or {}
     return Decision(
         risk_level=opa_decision.risk_level,
         enforcement_type=opa_decision.enforcement_type,
@@ -410,6 +436,7 @@ def _ask(opa_client: OpaClient, interaction_id: str, opa_input: dict) -> Decisio
         confidence=opa_decision.confidence,
         policy_version=opa_decision.policy_version,
         rule_sentences={k: said[k] for k in opa_decision.triggered_rules if k in said},
+        rule_origins={k: origins[k] for k in opa_decision.triggered_rules if k in origins},
     )
 
 
@@ -532,6 +559,7 @@ def _normalized_latest_record(row: tuple | None) -> dict | None:
         caller_entity_id,
         callee_entity_id,
         rule_sentences,
+        rule_origins,
     ) = row
     return {
         "trace_id": trace_id,
@@ -549,6 +577,7 @@ def _normalized_latest_record(row: tuple | None) -> dict | None:
             str(overall_confidence) if overall_confidence is not None else None
         ),
         "rule_sentences": dict(rule_sentences or {}),
+        "rule_origins": None if rule_origins is None else dict(rule_origins),
     }
 
 
@@ -602,6 +631,7 @@ def _record_params(
         "opa_policy_versions_used": _versions_of(decision),
         "overall_confidence": str(confidence) if confidence is not None else None,
         "rule_sentences": _sentences_of(decision),
+        "rule_origins": _origins_of(decision),
     }
     params = {
         "interaction_id": interaction_id,
@@ -618,6 +648,7 @@ def _record_params(
         "opa_policy_versions_used": _versions_of(decision),
         "overall_confidence": str(confidence) if confidence is not None else None,
         "rule_sentences": json.dumps(_sentences_of(decision)),
+        "rule_origins": json.dumps(_origins_of(decision)),
     }
     return params, normalized
 

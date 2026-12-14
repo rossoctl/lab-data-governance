@@ -42,6 +42,7 @@ import httpx
 
 from sentry.data_rules import opa as _opa
 from sentry.data_rules import written as _written
+from sentry.data_rules.rego import ORIGIN_WRITTEN
 from sentry.data_rules.written import (  # noqa: F401
     AGENT,
     DEST_FIELDS,
@@ -185,10 +186,11 @@ def stored(scope_kind: str, agent_name: str = "") -> Write | None:
 
 
 def is_written(rule_key: str) -> bool:
-    """Whether a triggered rule id names a rule written from a policy's text: the
-    composed policy keys each one by its scope, ``org/<id>`` or ``agent/<agent>/<id>``
-    (sentry's ``compose``); a shipped catalogue rule keeps its own id (``DG-001``, the
-    fallback ``0000``)."""
+    """Whether a triggered rule id is keyed as the composed policy keys a written rule,
+    ``org/<id>`` or ``agent/<agent>/<id>`` (sentry's ``compose``). Its key only: an operator's
+    catalogue may name a rule so too, so no decision is made by it; whether a fired rule is
+    written is its origin, which OPA states (:mod:`data_governance.risk.refusal`, #420 review
+    3, 12)."""
     return _scope_of(rule_key) is not None
 
 
@@ -203,13 +205,17 @@ def _scope_of(rule_key: str) -> tuple[str, str] | None:
     return None
 
 
-def quoted(rule_keys: list[str], said: dict[str, str]) -> list[str]:
+def quoted(rule_keys: list[str], said: dict[str, str], origins: dict[str, str] | None = None) -> list[str]:
     """The sentences of the written rules among *rule_keys*, in their order, each once,
     from *said*: the sentences stored with the decision (OPA's ``rule_explanations`` when
     it decided, migration 0035), never the policy stored now, so a later version that
-    reuses or removes a rule id leaves an earlier refusal's quotation as it was. Shipped
-    rules have none."""
-    return list(dict.fromkeys(said[k] for k in rule_keys if is_written(k) and isinstance(said.get(k), str)))
+    reuses or removes a rule id leaves an earlier refusal's quotation as it was. A rule is
+    written by *origins* (OPA's ``rule_origins``, migration 0036), never by its id; with no
+    origins recorded (``None``: a decision from before 0036) every rule with a sentence is
+    quoted, as OPA states a sentence for a written rule only. Operator rules have none."""
+    return list(dict.fromkeys(
+        said[k] for k in rule_keys
+        if isinstance(said.get(k), str) and (origins is None or origins.get(k) == ORIGIN_WRITTEN)))
 
 
 def publish_stored(*, base_url: str | None = None) -> str:

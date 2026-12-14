@@ -133,6 +133,7 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import BaseRoute, Route
 
 from data_governance import db, retrieval
+from data_governance.risk import refusal
 from data_governance.risk.rules import written
 from sentry.classification.projection import project
 from data_governance.processors.interactions.procedure import _interaction_id
@@ -386,22 +387,15 @@ def _fit(record: dict[str, Any]) -> dict[str, Any]:
     return record
 
 
-def _verdict(enforcement_type: str | None, triggered_rule_ids) -> str | None:
-    """The verdict the gate acts on for a record (issue #418). A rule written from a
-    policy's text may ask for ``mask``, ``redact``, ``require_approval`` or ``escalate``,
-    which dg cannot carry out at the gate: a gate whose ``deny_on`` is its default
-    ``[block]`` would let such a request through untouched. A written rule only ever asks
-    for one of those or ``block`` (sentry's ``ENFORCEMENT_TYPES``), so when any written
-    rule fired the verdict is ``block``, whatever the record's combined outcome (under a
-    catalogue's ``first_fires`` an earlier shipped rule, even an ``allow``, can decide the
-    record), and the record keeps the outcome in ``outcome``. Shipped catalogue rules
-    answer their own outcome, as before. No outcome (``None``) stays ``None``: the gate
-    reads it as unknown."""
-    if enforcement_type is None:
-        return None
-    if any(written.is_written(str(rule)) for rule in triggered_rule_ids or ()):
-        return "block"
-    return enforcement_type
+def _verdict(enforcement_type: str | None, triggered_rule_ids, rule_origins=None) -> str | None:
+    """The verdict the gate acts on for a record (issue #418): :func:`refusal.gate_verdict`, the
+    test the risk engine shares. When any written rule fired (by the origin the record states,
+    migration 0036, never by the rule's id: an operator's ``org/legacy`` answers its own outcome;
+    a record from before 0036 states none, and its rules count as an operator's), the verdict is
+    ``block``, whatever the record's combined outcome, and the record keeps the outcome in
+    ``outcome``. Operator rules answer their own outcome, as before. No outcome (``None``) stays
+    ``None``: the gate reads it as unknown."""
+    return refusal.gate_verdict(enforcement_type, triggered_rule_ids, rule_origins)
 
 
 def _read_states(keys: list[_Key], notify_undecided: bool = False) -> dict[str, _State]:
@@ -422,14 +416,15 @@ def _read_states(keys: list[_Key], notify_undecided: bool = False) -> dict[str, 
         record = None
         if iid in risk:
             r = risk[iid]
-            record = {"state": "decided", "verdict": _verdict(r.enforcement_type, r.triggered_rule_ids),
+            record = {"state": "decided", "verdict": _verdict(r.enforcement_type, r.triggered_rule_ids,
+                                                              r.rule_origins),
                       "exchange_id": exchange_of[iid], "version": r.version, "rules": r.triggered_rule_ids,
                       "labels": []}
             if record["verdict"] != r.enforcement_type:
                 record["outcome"] = r.enforcement_type
             if r.tier is not None:
                 record["tier"] = r.tier
-            said = written.quoted(list(r.triggered_rule_ids or []), r.rule_sentences)
+            said = written.quoted(list(r.triggered_rule_ids or []), r.rule_sentences, r.rule_origins)
             if said:
                 record["sentences"] = said
             if request.unread_body is not None:

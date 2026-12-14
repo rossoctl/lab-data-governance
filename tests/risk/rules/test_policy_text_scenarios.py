@@ -134,8 +134,8 @@ def test_every_probe_gets_its_expected_outcome(dg, opa_client, scenario):
         decision = opa.evaluate(interaction_id=f"s{scenario['id']}-{n}", opa_input=probe["opa_input"])
         fired = sorted(_local(k) for k in decision.triggered_rules if k != FALLBACK_RULE_ID)
         got_dg = {"enforcement_type": decision.enforcement_type, "triggered_rules": fired}
-        caller = policy_text.caller_verdict(decision.enforcement_type, written.quoted(decision.triggered_rules,
-                                                                                    decision.rule_explanations))
+        caller = policy_text.caller_verdict(decision.enforcement_type, written.quoted(
+            decision.triggered_rules, decision.rule_explanations, decision.rule_origins))
         if got_dg != probe["expected"]["dg"] or caller != probe["expected"]["caller"]:
             failures.append(f"probe {n} ({probe['says']}): dg {got_dg}, caller {caller}; expected {probe['expected']}")
     assert not failures, "\n".join(failures)

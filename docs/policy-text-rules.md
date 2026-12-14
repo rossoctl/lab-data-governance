@@ -207,10 +207,18 @@ the agent named `namespace/name` (section 1, "Agents").
 - **An agent's scope.** dg adds `{"agent_name": …}` from the scope to every rule's `processing_agents`; a rule that
   names another agent is refused.
 - **Rule ids.** `rule_id` is the writer's, unique within the write. dg keys a written rule as `org/<rule_id>` or
-  `agent/<namespace>:<name>/<rule_id>`, and a decision's `triggered_rules` uses those keys. The two prefixes are
-  reserved: an operator's catalogue (the shipped one, `RISK_RULES_SOURCE`, a bundle compiled from a file) naming a
-  rule `org/...` or `agent/...` is refused when it is loaded or compiled (the API answers 503), so a rule's id alone
-  tells a written rule from an operator's, and an operator rule's outcome is always answered as it is.
+  `agent/<namespace>:<name>/<rule_id>`, and a decision's `triggered_rules` uses those keys.
+- **A rule's origin** (#420 review 3, 12). Each rule carries where it came from: a written rule is `written` (sentry
+  sets it when it composes the policy; a write cannot state it), a rule of the operator's catalogue (the shipped one,
+  `RISK_RULES_SOURCE`) is `operator`. OPA states each fired rule's origin in every decision (`rule_origins`), and dg
+  stores it with the decision and the record (migration 0036). Whether a written rule fired is read from that, never
+  from the id: an operator's catalogue may name a rule `org/legacy`, with written policies off or on, and its outcome is
+  answered as it is. A record from before migration 0036 states no origin, and its rules count as an operator's; a
+  decision cached before it is not reused (the engine asks OPA again). **One id, two rules:** a written rule whose key
+  is also an operator rule's id (an operator's `agent/team1:bot/R1` while that agent writes `R1`) is refused with a
+  422 naming the id (fail closed: one id cannot name two rules of two origins); rename the operator's rule or write
+  the rule under another id. Should a catalogue changed later collide with a stored write, the policy is not composed:
+  the API's rule reads answer 503 and OPA keeps the policy it serves until the collision is removed.
 - **What is enforced.** The organisation's rules and every agent's rules, combined most restrictive. When no rule
   fires, the fallback (`unknown_behavior_enforcement_type`, `allow`) applies. While no organisation write exists, dg
   enforces the shipped catalogue as today; once one exists, the organisation's rules replace it. A sentence that means
@@ -338,7 +346,7 @@ the risk engine reads them within `RISK_DESTINATIONS_TTL_SECONDS` (5) of a write
   `"enforcement_type": "mask"` (likewise `redact`, `require_approval`, `escalate`), combined with the other rules on the
   enforcement order (`catalog.ENFORCEMENT_ORDER`, block first). dg does not turn it into a block.
 - **The verdict service answers a written rule's outcome as a block** (issue #418): when a rule written from text
-  fired, `verdict` is `block` and `outcome` keeps the record's outcome (`mask`, ...; under a catalogue's `first_fires`
+  fired (by its origin, `rule_origins`, never its id), `verdict` is `block` and `outcome` keeps the record's outcome (`mask`, ...; under a catalogue's `first_fires`
   an earlier shipped rule can decide the record, even as `allow`, and the verdict is still `block`); `rules` are the rules that fired, and the sentences of the written ones are quoted, so the
   caller can name them. The sentences are the ones OPA stated when it decided (`rule_explanations`), stored with the
   decision and the record (migration 0035): a later version that reuses a rule id, or removes it, does not change what
