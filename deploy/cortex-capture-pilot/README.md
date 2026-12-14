@@ -80,9 +80,11 @@ to `http://<dg-host>:8080/api/v1/sources/<source-id>/instances/<instance-id>`.
 Each Source appears in the catalogue after its first capture.
 
 Change a display name by updating the value and rolling out the API.
-Keep the key to preserve the URLs and capture namespace. Removing a named
-entry disables its producer endpoint. Its retained captures remain readable
-under the same Source ID, which becomes its display name.
+Keep the key to preserve the URLs and capture namespace. Removing a
+non-default entry stops admission of new exchanges. Accepted exchanges can still record
+their remaining phase and complete or retry capture controls. Retained
+captures remain readable under the same Source ID, which becomes the display
+name.
 
 ## Isolated preview
 

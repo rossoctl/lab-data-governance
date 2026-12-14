@@ -153,7 +153,6 @@ def test_named_sources_isolate_overlapping_capture_and_session_ids(configured_db
         assert (retained["id"], retained["display_name"]) == ("support-staging", "support-staging")
         assert api.get("/api/sources/cortex").json()["data"]["display_name"] == "Cortex"
         assert _live_notice(api, "/api/sources/support-staging/events")["scope"]["source_id"] == "support-staging"
-        assert api.post(_COLLECTIONS["support-staging"], json=_request()).status_code == 404
 
     result = subprocess.run(
         [sys.executable, "-m", "data_governance.processors.capture", "rebuild", "support-staging"],
@@ -161,6 +160,61 @@ def test_named_sources_isolate_overlapping_capture_and_session_ids(configured_db
     )
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout)["source_id"] == "support-staging"
+
+
+def test_removing_a_source_name_allows_existing_controls_and_paired_phases(configured_db, monkeypatch):
+    monkeypatch.setenv("DG_CORTEX_SOURCE_NAMES", '{"support-staging":"Support staging"}')
+    collection = _COLLECTIONS["support-staging"]
+    request, response = _request(b"first"), _response(b"part one")
+    request_only = _request(b"second") | {"id": "request-2", "exchange_id": "request-only"}
+    response_only = _response(b"response first") | {"id": "response-3", "exchange_id": "response-only"}
+    with _api(configured_db) as api:
+        for phase in (request, response, request_only, response_only):
+            assert api.post(collection, json=phase).status_code == 201
+
+    monkeypatch.delenv("DG_CORTEX_SOURCE_NAMES")
+    with _api(configured_db) as api:
+        for phase in (request, response, request_only, response_only):
+            assert api.post(collection, json=phase).status_code == 200
+        new = _request(b"unrelated") | {"id": "request-new", "exchange_id": "new-exchange"}
+        rejected = api.post(collection, json=new)
+        assert rejected.status_code == 404 and rejected.json() == {"error": "source_not_found"}
+        other_producer = collection.replace("producer-1", "producer-2")
+        assert api.post(other_producer, json=request).status_code == 404
+
+        for conflict in (
+            request | {"body_base64": ""},
+            request | {"exchange_id": "new-exchange"},
+            request | {"id": "different-phase"},
+        ):
+            rejected = api.post(collection, json=conflict)
+            assert rejected.status_code == 409 and rejected.json() == {"error": "conflicting_create"}
+
+        late_response = _response(b"later phase") | {"id": "response-2", "exchange_id": "request-only"}
+        late_request = _request(b"later phase") | {"id": "request-3", "exchange_id": "response-only"}
+        for phase in (late_response, late_request):
+            assert api.post(collection, json=phase).status_code == 201
+            assert api.post(collection, json=phase).status_code == 200
+
+        review = f"{collection}/response-1"
+        assert api.get(f"{review}/decision?wait_seconds=0").status_code == 202
+        assert _append(api, review, b"part two").status_code == 200
+        assert api.post(f"{review}/ready", json={}).status_code == 200
+        assert api.get(f"{review}/decision?wait_seconds=1").json()["action"] == "allow"
+        assert _append(api, review, b"part three").status_code == 409
+        cancel = {"reason": "synthetic"}
+        assert api.post(f"{review}/cancel", json=cancel).status_code == 200
+        assert api.post(f"{review}/cancel", json=cancel).status_code == 200
+        assert api.post(f"{review}/cancel", json={"reason": "changed"}).status_code == 409
+        absent = api.get(f"{collection}/absent/decision")
+        assert absent.status_code == 404 and absent.json() == {"error": "capture_not_found"}
+
+        url = "/api/sources/support-staging/diagnostics"
+        phases = {item["reported_phase_id"]: item for item in api.get(url).json()["items"]}
+        assert len(phases) == 6
+        assert phases["response-2"]["paired_capture_id"] == phases["request-2"]["id"]
+        assert phases["request-3"]["paired_capture_id"] == phases["response-3"]["id"]
+        assert api.get(phases["response-1"]["links"]["raw"]).content == b"part onepart two"
 
 
 @pytest.mark.parametrize("raw", ["{", "[]", '{"one":null}', '{"one":"  "}', '{"events":"Reserved"}', '{"One":"Case"}'])

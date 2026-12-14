@@ -85,9 +85,7 @@ def _source_read(view: str):
 
 
 def _producer_ids(request: Request) -> tuple[str, str, str]:
-    source = request.path_params["source_id"]
-    if source not in request.app.state.cortex_source_names:
-        raise CaptureError("source_not_found", 404)
+    source = _source_id(request)
     instance_id = request.path_params["instance_id"]
     if not protocol.IDENTIFIER.fullmatch(instance_id):
         raise CaptureError("invalid_instance_id")
@@ -121,7 +119,10 @@ async def _create(request: Request) -> Response:
     envelope = await asyncio.to_thread(
         protocol.validate_create, await _read_envelope(request, _CREATE_WIRE_LIMIT),
     )
-    created = await asyncio.to_thread(store.create, source, instance_id, envelope)
+    created = await asyncio.to_thread(
+        store.create, source, instance_id, envelope,
+        allow_new_exchange=source in request.app.state.cortex_source_names,
+    )
     return JSONResponse({"id": envelope.metadata["id"]}, status_code=201 if created else 200)
 
 

@@ -151,16 +151,38 @@ def _queue_work(tx: db.Transaction, capture_id: UUID, input_revision: int, endin
     tx.execute("SELECT pg_notify('capture_work', '')")
 
 
-def create(source_id: str, instance_id: str, envelope: CreateEnvelope) -> bool:
+def _envelope_fingerprint(tx: db.Transaction, source_id: str, instance_id: str, phase_id: str) -> str | None:
+    row = tx.fetch_one(
+        """
+        SELECT envelope_fingerprint
+        FROM capture_inputs
+        WHERE source_id = %s AND instance_id = %s AND phase_id = %s
+        """,
+        (source_id, instance_id, phase_id),
+    )
+    return row[0] if row else None
+
+
+def create(source_id: str, instance_id: str, envelope: CreateEnvelope, *, allow_new_exchange: bool) -> bool:
     """Commit the input, original body, independent permission and eligible work."""
     metadata = envelope.metadata
     phase_id = metadata["id"]
     complete = metadata["phase"] == "request"
     capture_id = uuid4()
     with db.transaction() as tx:
-        lock_exchange(tx, ExchangeIdentity(
+        exchange = ExchangeIdentity(
             source_id=source_id, instance_id=instance_id, exchange_id=metadata["exchange_id"],
-        ))
+        )
+        lock_exchange(tx, exchange)
+        # Existing exchanges can finish even after the capture Source is
+        # removed from the API configuration.
+        if not allow_new_exchange and tx.fetch_one(
+            "SELECT 1 FROM capture_inputs WHERE (source_id, instance_id, exchange_id) = (%s, %s, %s) LIMIT 1",
+            exchange.parts(),
+        ) is None:
+            if _envelope_fingerprint(tx, source_id, instance_id, phase_id) is not None:
+                raise CaptureError("conflicting_create", 409)
+            raise CaptureError("source_not_found", 404)
         accepted_at = observations.now(tx)
         history = [] if complete else _late_response(
             tx, source_id, instance_id, metadata["exchange_id"], accepted_at,
@@ -186,15 +208,8 @@ def create(source_id: str, instance_id: str, envelope: CreateEnvelope) -> bool:
         if row is None:
             # The unique constraints also arbitrate overlapping Creates. A new
             # statement sees the committed winner under READ COMMITTED.
-            original = tx.fetch_one(
-                """
-                SELECT envelope_fingerprint
-                FROM capture_inputs
-                WHERE source_id = %s AND instance_id = %s AND phase_id = %s
-                """,
-                (source_id, instance_id, phase_id),
-            )
-            if original is None or original[0] != envelope.fingerprint:
+            original = _envelope_fingerprint(tx, source_id, instance_id, phase_id)
+            if original != envelope.fingerprint:
                 raise CaptureError("conflicting_create", 409)
             return False
         tx.execute(
