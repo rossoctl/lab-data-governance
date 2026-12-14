@@ -54,6 +54,7 @@ instead of double-writing.
 from __future__ import annotations
 
 import dataclasses
+import functools
 import json
 from collections.abc import Callable
 
@@ -288,33 +289,58 @@ def _opa_inputs(evidence, inherited: labels.Inherited | None, catalogue: destina
     return verified, (None if names is None else _opa_input(evidence, inherited, catalogue, names))
 
 
-def _combined(verified: oi.PolicyDecision, by_host: oi.PolicyDecision) -> Decision:
+def _combined(verified: oi.PolicyDecision, by_host: oi.PolicyDecision,
+              others: tuple[oi.PolicyDecision, ...] = ()) -> Decision:
     """The two answers of a tier with an unverified callee, as one decision: the stricter
     enforcement (``oi.strictest``; on a tie the verified answer's), the more severe risk level
     (``severity_max``, failing closed on an unknown level), and every rule either answer fired,
     the verified answer's first, with their sentences. The winning answer's explanation,
-    actions and confidence are kept. So a callee's rule that only raises the risk level is
-    recorded, and a rule the verified flow fired (one the callee's exemption would have
-    dropped) is never lost from the record. Two answers from two policy revisions (a
+    actions and confidence are kept, and for a rule both answers fired with different
+    sentences (two revisions of the policy), the winning answer's sentence (#420 review 3, 4):
+    the quotation is the words of the policy that decided. So a callee's rule that only raises
+    the risk level is recorded, and a rule the verified flow fired (one the callee's exemption
+    would have dropped) is never lost from the record. Two answers from two policy revisions (a
     publication between the requests) are combined the same way, the stricter of each field,
-    and both versions are kept (``policy_versions``); the decision is then not cached."""
-    winner = oi.strictest([by_host, verified])[0]
-    fired = list(dict.fromkeys([*verified.triggered_rules, *by_host.triggered_rules]))
+    and both versions are kept (``policy_versions``); the decision is then not cached.
+
+    *others*: more answers of the same tier, from a revision retry one of whose requests failed
+    (:func:`_ask_inputs`), each kept as it arrived: they count as the two do, after the callee's
+    answer and before the verified one, so a block any of them gave stands."""
+    answers = [by_host, *others, verified]
+    winner = oi.strictest(answers)[0]
+    fired = list(dict.fromkeys([*verified.triggered_rules, *(r for a in [*others, by_host] for r in a.triggered_rules)]))
     if any(rule != FALLBACK_RULE_ID for rule in fired):
         fired = [rule for rule in fired if rule != FALLBACK_RULE_ID]
-    versions = tuple(sorted({*_versions_of(verified), *_versions_of(by_host)}))
+    versions = tuple(sorted({v for a in answers for v in _versions_of(a)}))
+    sentences: dict[str, str] = {}
+    for answer in [*answers, winner]:  # the winner's last: its sentence for an id two answers fired
+        sentences.update(_sentences_of(answer))
     return Decision(
-        risk_level=oi.severity_max(verified.risk_level, by_host.risk_level, order=RISK_LEVEL_ORDER),
+        risk_level=functools.reduce(lambda a, b: oi.severity_max(a, b, order=RISK_LEVEL_ORDER),
+                                    (a.risk_level for a in [verified, by_host, *others])),
         enforcement_type=winner.enforcement_type,
         allowed_actions=winner.allowed_actions,
         explanation=winner.explanation,
         triggered_rules=fired,
         confidence=winner.confidence,
         policy_version=winner.policy_version,
-        rule_sentences={**_sentences_of(by_host), **_sentences_of(verified)},
+        rule_sentences=sentences,
         policy_versions=versions if len(versions) > 1 else (),
-        cacheable=len(versions) <= 1,
+        cacheable=len(versions) <= 1 and _one_revision(answers),
     )
+
+
+def _one_revision(answers: list[oi.PolicyDecision]) -> bool:
+    """Whether every one of *answers* came from one policy: the same ``policy_version``."""
+    return len({a.policy_version for a in answers}) <= 1
+
+
+def _try_ask(opa_client: OpaClient, interaction_id: str, opa_input: dict) -> Decision | None:
+    """:func:`_ask`, or ``None`` when OPA did not answer (an :class:`OpaError`)."""
+    try:
+        return _ask(opa_client, interaction_id, opa_input)
+    except OpaError:
+        return None
 
 
 def _ask_inputs(opa_client: OpaClient, interaction_id: str, inputs: _Inputs) -> oi.PolicyDecision:
@@ -336,8 +362,10 @@ def _ask_inputs(opa_client: OpaClient, interaction_id: str, inputs: _Inputs) -> 
 
     **Two revisions** (#419's re-review): when the two answers name different
     ``policy_version`` values (a publication between the requests), both are asked again
-    once; if they still differ, the stricter combination is kept with both versions
-    recorded (:func:`_combined`), and not cached."""
+    once. Each answer is kept as it arrives (#420 review 3, 1): when both are answered and
+    name one revision, they are the decision; otherwise every answer received, the first two
+    and whichever of the second two came back, is combined (:func:`_combined`: the stricter of
+    each field, every version recorded), not cached, so a block any of them gave stands."""
     verified, by_host = inputs
     decision = _ask(opa_client, interaction_id, verified)
     if by_host is None:
@@ -348,14 +376,14 @@ def _ask_inputs(opa_client: OpaClient, interaction_id: str, inputs: _Inputs) -> 
         if decision.enforcement_type == "block":
             return dataclasses.replace(decision, cacheable=False)
         raise
-    if other.policy_version != decision.policy_version:
-        try:
-            decision, other = _ask(opa_client, interaction_id, verified), _ask(opa_client, interaction_id, by_host)
-        except OpaError:
-            # Asked again and not answered: the first two answers stand, combined, with both
-            # revisions recorded.
-            pass
-    return _combined(decision, other)
+    if _one_revision([decision, other]):
+        return _combined(decision, other)
+    again_verified = _try_ask(opa_client, interaction_id, verified)
+    again_by_host = _try_ask(opa_client, interaction_id, by_host)
+    if again_verified is not None and again_by_host is not None and _one_revision([again_verified, again_by_host]):
+        return _combined(again_verified, again_by_host)
+    retried = tuple(a for a in (again_by_host, again_verified) if a is not None)
+    return dataclasses.replace(_combined(decision, other, retried), cacheable=False)
 
 
 def _fingerprint_agents(evidence) -> tuple[str, ...] | None:

@@ -468,9 +468,27 @@ def test_two_revisions_asked_again_and_not_answered_keep_the_first_answers(confi
     from sentry.data_rules.opa import OpaTimeoutError
 
     evidence = _held_evidence(configured_db)
-    opa = _Scripted([("allow", "v1"), OpaTimeoutError("slow")], [("block", "v2")])
+    opa = _Scripted([("allow", "v1"), OpaTimeoutError("slow")], [("block", "v2"), OpaTimeoutError("slow")])
     decision, _tier = _decide_with(opa, evidence)
     assert decision.enforcement_type == "block" and decision.policy_versions == ("v1", "v2")
+
+
+def test_a_block_from_the_revision_retry_stands_when_its_companion_fails(configured_db) -> None:
+    """#420 review 3, 1: the verified retry blocks and the callee's retry fails: the block is kept, never
+    lost to the first, permissive pair, and the decision is not cached."""
+    from sentry.data_rules.opa import OpaTimeoutError
+
+    evidence = _held_evidence(configured_db)
+    opa = _Scripted([("allow", "v1"), ("block", "v2")], [("allow", "v2"), OpaTimeoutError("slow")])
+    decision, _tier = _decide_with(opa, evidence)
+    assert opa.asked == [False, True, False, True]
+    assert decision.enforcement_type == "block" and "org/R1" in decision.triggered_rules
+    assert decision.policy_versions == ("v1", "v2")
+    assert _cached_rows(configured_db) == 0
+    # And the other way round: the callee's retry blocks, the verified retry fails.
+    opa = _Scripted([("allow", "v1"), OpaTimeoutError("slow")], [("allow", "v2"), ("block", "v2")])
+    decision, _tier = _decide_with(opa, evidence)
+    assert decision.enforcement_type == "block" and "agent/team1:reviewer/R1" in decision.triggered_rules
 
 
 # --- every Kubernetes DNS spelling of the callee's Service (#419's re-review) ---------------------------
