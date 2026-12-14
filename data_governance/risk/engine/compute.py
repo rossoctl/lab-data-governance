@@ -160,6 +160,10 @@ class Decision(oi.PolicyDecision):
     the request, never a later policy's."""
 
     rule_sentences: dict[str, str] = dataclasses.field(default_factory=dict)
+    # Whether the decision may be cached (``interaction_policy_decisions``): not when it is
+    # only part of the answer (a held call whose second request failed after the verified
+    # one blocked). It is asked again on the next computation.
+    cacheable: bool = dataclasses.field(default=True, compare=False)
 
 
 def _sentences_of(decision: oi.PolicyDecision) -> dict[str, str]:
@@ -295,12 +299,27 @@ def _ask_inputs(opa_client: OpaClient, interaction_id: str, inputs: _Inputs) -> 
     Service names, combined (:func:`_combined`): that agent's restrictive rules (its blocks,
     a higher risk level) apply to the call, and since the result is never less strict nor
     less severe than the verified flow's answer (the callee unknown), and keeps every rule
-    it fired, the callee's exemptions and permissive outcomes never relax it."""
+    it fired, the callee's exemptions and permissive outcomes never relax it.
+
+    **The second request fails** (an :class:`~sentry.data_rules.opa.OpaError` after the
+    verified flow was answered; #419's re-review): a verified ``block`` stands, as the
+    decision (not cached: the callee's rules may still raise its risk level, so the next
+    computation asks again). Any other verified answer is not a decision: the callee's
+    restrictive rules were not asked, so the error is raised, and the tier is undecided as
+    when the verified request fails (the engine defers it; a gate waiting on it applies its
+    configured fallback). Failing closed: the tier is never more permissive than that
+    fallback, and an observed refusal is never discarded."""
     verified, by_host = inputs
     decision = _ask(opa_client, interaction_id, verified)
     if by_host is None:
         return decision
-    return _combined(decision, _ask(opa_client, interaction_id, by_host))
+    try:
+        other = _ask(opa_client, interaction_id, by_host)
+    except OpaError:
+        if decision.enforcement_type == "block":
+            return dataclasses.replace(decision, cacheable=False)
+        raise
+    return _combined(decision, other)
 
 
 def _fingerprint_agents(evidence) -> tuple[str, ...] | None:
@@ -413,6 +432,8 @@ def _get_or_refresh_decision(
         return cached
 
     decision = _ask_inputs(opa_client, interaction_id, _opa_inputs(evidence, evidence.inherited, catalogue))
+    if not getattr(decision, "cacheable", True):
+        return decision
     with db.transaction() as tx:
         tx.execute(_LOCK_SQL, (_lock_key(interaction_id),))
         cached = _cached_decision(tx, interaction_id, fingerprint)

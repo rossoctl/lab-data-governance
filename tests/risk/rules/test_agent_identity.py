@@ -325,3 +325,91 @@ def test_two_calls_differing_only_in_the_callee_s_stand_in_never_share_a_cached_
         compute._get_or_refresh_decision(interaction_id=_interaction_id(TRACE, _HELD), opa_client=opa,
                                          evidence=evidence, catalogue=catalogue)
     assert opa.calls == 4          # two answers for the first stand-in, cached once, two for the other
+
+
+# --- #419's re-review: the second answer of a held call -----------------------------------------------
+
+
+def _by_host(opa_input: dict) -> bool:
+    """Whether *opa_input* is the callee's flow: the reviewer, named by its Service, among the agents."""
+    return any({"agent_name": "team1:reviewer"} in flow.get("processing_agents", [])
+               for flow in opa_input["flows"].values())
+
+
+class _Scripted:
+    """An OPA client answering the verified flow and the callee's flow from two scripts, each a list of
+    ``(enforcement, policy_version)`` or an exception, one per request."""
+
+    def __init__(self, verified: list, by_host: list) -> None:
+        self.scripts = {False: list(verified), True: list(by_host)}
+        self.asked: list[bool] = []
+
+    def evaluate(self, *, interaction_id: str, opa_input: dict):
+        from sentry.data_rules.opa import OpaDecision
+
+        which = _by_host(opa_input)
+        self.asked.append(which)
+        step = self.scripts[which].pop(0)
+        if isinstance(step, Exception):
+            raise step
+        enforcement, version = step
+        rule = ("agent/team1:reviewer/R1" if which else "org/R1") if enforcement == "block" else "0000"
+        return OpaDecision(risk_level="high" if enforcement == "block" else "low", enforcement_type=enforcement,
+                           allowed_actions=[], explanation=None, triggered_rules=[rule], confidence=1.0,
+                           policy_version=version)
+
+
+def _held_evidence(dsn: str):
+    _held_call(dsn, echo=False)
+    return dataclasses.replace(gather_evidence(_interaction_id(TRACE, _HELD)), classifications={"request": _SSN})
+
+
+def _cached_rows(dsn: str) -> int:
+    with psycopg.connect(dsn) as conn:
+        return conn.execute("SELECT count(*) FROM interaction_policy_decisions WHERE interaction_id = %s",
+                            (_interaction_id(TRACE, _HELD),)).fetchone()[0]
+
+
+def _decide_with(opa, evidence):
+    import unittest.mock as mock
+
+    catalogue = destinations.default_catalogue(["*.svc.cluster.local"])
+    with mock.patch.object(destinations, "current", lambda: catalogue):
+        return compute._decide(interaction_id=_interaction_id(TRACE, _HELD), opa_client=opa, evidence=evidence)
+
+
+def test_a_verified_block_stands_when_the_callee_s_request_fails(configured_db) -> None:
+    from sentry.data_rules.opa import OpaTimeoutError
+
+    evidence = _held_evidence(configured_db)
+    opa = _Scripted([("block", "v1")], [OpaTimeoutError("slow")])
+    decision, _tier = _decide_with(opa, evidence)
+    assert decision.enforcement_type == "block" and decision.triggered_rules == ["org/R1"]
+    assert _cached_rows(configured_db) == 0, "only part of the answer: asked again next time, never cached"
+
+
+def test_a_verified_block_stands_on_the_early_path_when_the_callee_s_request_fails(configured_db,
+                                                                                    monkeypatch) -> None:
+    from sentry.data_rules.opa import OpaTimeoutError
+
+    evidence = _held_evidence(configured_db)
+    monkeypatch.setattr(compute, "gather_evidence", lambda _id: evidence)
+    monkeypatch.setattr(destinations, "current", lambda: destinations.default_catalogue(["*.svc.cluster.local"]))
+    opa = _Scripted([("block", "v1")], [OpaTimeoutError("slow")])
+    assert compute.prepare_early_block(_interaction_id(TRACE, _HELD), opa_client=opa) is not None
+
+
+def test_any_other_verified_answer_is_undecided_when_the_callee_s_request_fails(configured_db,
+                                                                                 monkeypatch) -> None:
+    """The callee's restrictive rules were not asked: the tier is undecided (the gate's fallback), never the
+    verified allow, which could be more permissive than that fallback."""
+    from sentry.data_rules.opa import OpaError, OpaTimeoutError
+
+    evidence = _held_evidence(configured_db)
+    with pytest.raises(OpaError):
+        _decide_with(_Scripted([("allow", "v1")], [OpaTimeoutError("slow")]), evidence)
+    monkeypatch.setattr(compute, "gather_evidence", lambda _id: evidence)
+    monkeypatch.setattr(destinations, "current", lambda: destinations.default_catalogue(["*.svc.cluster.local"]))
+    with pytest.raises(OpaError):
+        compute.prepare_early_block(_interaction_id(TRACE, _HELD),
+                                    opa_client=_Scripted([("mask", "v1")], [OpaTimeoutError("slow")]))
