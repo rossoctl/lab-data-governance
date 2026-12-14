@@ -70,7 +70,7 @@ def test_named_sources_isolate_overlapping_capture_and_session_ids(configured_db
         assert api.get(f"{unconfigured}/request-1/decision").status_code == 404
 
         for source_id, collection in _COLLECTIONS.items():
-            body = json.dumps({"model": "fixture", "input": names[source_id]}).encode()
+            body = json.dumps({"model": "fixture", "input": f"fixture-{source_id}"}).encode()
             request_bodies[source_id] = body
             request = _request(body)
             request["headers"].update({"X-Codex-Session-Id": ["same-session"], "Thread-Id": ["same-thread"]})

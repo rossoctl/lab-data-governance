@@ -212,7 +212,7 @@ def _source_names_state(request: Request, source: str | None):
     return names.get(source, source) if source else sorted(names.items())
 
 
-async def _live_source_id(request: Request) -> str:
+async def _available_source_id(request: Request) -> str:
     source = _source_id(request)
     if source not in request.app.state.cortex_source_names:
         if not await asyncio.to_thread(store.source_exists, source):
@@ -599,7 +599,7 @@ async def _diagnostic(request: Request) -> Response:
 
 @_capture_endpoint
 async def _capture_reprocess(request: Request) -> Response:
-    source, capture_id = _source_id(request), _diagnostic_id(request)
+    source, capture_id = await _available_source_id(request), _diagnostic_id(request)
     payload = await _read_envelope(request, 1024)
     revision = payload.get("input_revision")
     if set(payload) != {"attempt_id", "input_revision"} or type(revision) is not int or revision <= 0:
@@ -1124,7 +1124,7 @@ def _native_detail_endpoint(kind: str):
 
 @_source_read("interaction_analysis")
 async def _native_analysis(request: Request) -> Response:
-    source_id = _source_id(request)
+    source_id = await _available_source_id(request)
     object_id = request.path_params["interaction_id"]
     kind = request.path_params["analysis_kind"]
     history = request.url.path.endswith("/history")
@@ -1182,7 +1182,7 @@ def _reprocess_id(payload: dict) -> UUID:
 
 @_capture_endpoint
 async def _native_reprocess(request: Request) -> Response:
-    source = _source_id(request)
+    source = await _available_source_id(request)
     interaction_id, phase = (request.path_params[key] for key in ("interaction_id", "phase"))
     if not re.fullmatch(r"[0-9a-f]{32}", interaction_id) or phase not in {"request", "response"}:
         raise CaptureError("not_found", 404)
@@ -1206,7 +1206,7 @@ async def _native_reprocess(request: Request) -> Response:
 
 @_source_read("entity_analysis")
 async def _native_entity_analysis(request: Request) -> Response:
-    source_id = _source_id(request)
+    source_id = await _available_source_id(request)
     entity_id = request.path_params["entity_id"]
     scope = dict(request.path_params) | {"view": "entity_analysis"}
     analysis_scope = request.query_params.get("analysis_scope", "")
@@ -1232,7 +1232,7 @@ async def _native_entity_analysis(request: Request) -> Response:
 
 @_source_read("source")
 async def _catalogue_events(request: Request) -> Response:
-    source = await _live_source_id(request) if "source_id" in request.path_params else None
+    source = await _available_source_id(request) if "source_id" in request.path_params else None
     scope = {"view": "source", "source_id": source} if source else {"view": "sources"}
     links = _source_links(source) if source else {"self": "/api/sources"}
     if source:
@@ -1265,7 +1265,7 @@ def _invalidation(scope: dict, links: dict, tokens: dict) -> dict:
 
 @_source_read("exchange")
 async def _exchange_events(request: Request) -> Response:
-    source = await _live_source_id(request)
+    source = await _available_source_id(request)
     _, location, _ = _leg_location(request)
     tokens = {}
 
