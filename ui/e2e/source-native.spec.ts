@@ -46,7 +46,7 @@ test('Source graph keeps its coherent endpoints and selected interaction during 
     }
   });
 
-  await page.goto('/ui/sources/cortex');
+  await page.goto('/ui/sources/cortex/interactions');
   const matching = page.getByRole('grid', { name: 'Interactions' });
   await expect(matching.getByText('Captured model')).toBeVisible();
   await matching.getByText('Captured model').click();

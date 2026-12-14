@@ -167,7 +167,7 @@ test('refresh a native window after rapid Source publications and keep the selec
   } });
 
   expect((await capture(0)).status()).toBe(201);
-  await page.goto('/ui/sources/cortex');
+  await page.goto('/ui/sources/cortex/interactions');
   await expect(page.getByText('Live', { exact: true })).toBeVisible();
   const interactions = page.getByRole('grid', { name: 'Interactions' });
   await interactions.getByRole('row', { name: new RegExp(model(0)) }).click();

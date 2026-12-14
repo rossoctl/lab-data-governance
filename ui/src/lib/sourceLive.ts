@@ -1,5 +1,5 @@
-import { useEffect, useState, useSyncExternalStore } from 'react';
-import { type Query, type QueryFilters, useQueryClient } from '@tanstack/react-query';
+import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
+import { notifyManager, type Query, type QueryFilters, useQueryClient } from '@tanstack/react-query';
 
 type Notice = { change_token: string; tokens?: Record<string, string>; links: Record<string, string> };
 type Mode = 'Live' | 'Reconnecting' | 'Polling';
@@ -22,6 +22,9 @@ function changesView(path: string, base: string, notice: Notice, previous?: Noti
   }
   if (path.includes('/exchanges/')) return false;
   if (path.includes('/analysis/')) return changed('analysis') || changed('native');
+  if (/^\/api\/sources\/[^/]+\/sessions\/[^/]+\/interactions$/.test(path)) {
+    return changed('native') || changed('metadata');
+  }
   if (/^\/api\/sources\/[^/]+\/(interactions|entities)(\/|$)/.test(path)) return changed('native');
   return changed('metadata') || (path === base && changed('native'));
 }
@@ -30,9 +33,11 @@ export function useSourceLive(source: string, exchange?: string) {
   const client = useQueryClient();
   const [mode, setMode] = useState<Mode>('Reconnecting');
   const cache = client.getQueryCache();
+  const subscribe = useCallback((listener: () => void) =>
+    cache.subscribe(notifyManager.batchCalls(listener)), [cache]);
 
   const status = useSyncExternalStore(
-    listener => cache.subscribe(listener),
+    subscribe,
     () => {
       let last = 0;
       let fetching = false;

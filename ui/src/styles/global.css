@@ -162,6 +162,10 @@ body {
   margin: 0;
 }
 
+.dg-session-guide {
+  color: var(--dg-tree-guide);
+}
+
 .dg-mono {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
 }

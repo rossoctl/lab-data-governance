@@ -1,10 +1,11 @@
-import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Link, useLocation, useSearchParams } from 'react-router-dom';
+import { Link, useLocation, useSearchParams, type To } from 'react-router-dom';
 import { Alert, Button, Label, Spinner, Stack, StackItem, Tab, Tabs, TabTitleText, Title } from '@patternfly/react-core';
 
 import { DetailList } from '../components/DetailList';
 import { NativeAnalysisPanels } from './SourceAnalysis';
+import { SessionInteractions } from './SessionInteractions';
 import { InteractionDiagram } from '../components/InteractionDiagram';
 import { EntitiesTable } from '../components/flow/EntitiesTable';
 import { InteractionsTable } from '../components/flow/InteractionsTable';
@@ -123,23 +124,96 @@ function EntityCatalogue({ url, selectedId, select }: {
   );
 }
 
-export function SourceNativeViews({ interactionsUrl, entitiesUrl }: { interactionsUrl: string; entitiesUrl: string }) {
+function useNativeSelection(...roots: string[]) {
+  const [search, setSearch] = useSearchParams();
+  const selected = search.get('record');
+  const selection = selected && roots.some(
+    path => selected.startsWith(path + '/') && /^[a-zA-Z0-9_-]+$/.test(selected.slice(path.length + 1)),
+  ) ? selected : undefined;
+
+  function selectionParams(link?: string) {
+    const params = new URLSearchParams(search);
+    if (link) params.set('record', link);
+    else params.delete('record');
+    params.delete('evidence_page');
+    params.delete('risk_history_page');
+    return params;
+  }
+  return {
+    selection,
+    select: (link?: string) => setSearch(selectionParams(link)),
+    detailAddress: (link: string) => ({ search: selectionParams(link).toString() }),
+  };
+}
+
+type Session = { id: string; reported_id?: string };
+
+function SourceSessionReading({ sessionsUrl, selection, detailAddress }: {
+  sessionsUrl: string;
+  selection?: string;
+  detailAddress: (detail: string) => To;
+}) {
+  const [search, setSearch] = useSearchParams();
+  const requested = search.get('session');
+  const pinned = requested && /^[a-f0-9]{32}$/.test(requested) ? requested : undefined;
+  const latest = useSourceRead<Session>(pinned ? undefined : sessionsUrl + '?limit=1');
+  const discovered = latest.data?.items?.[0]?.id;
+  useEffect(() => {
+    if (pinned || !discovered || !/^[a-f0-9]{32}$/.test(discovered)) return;
+    const next = new URLSearchParams(search);
+    next.set('session', discovered);
+    setSearch(next, { replace: true, preventScrollReset: true });
+  }, [pinned, discovered, search, setSearch]);
+  const session = useSourceRead<Session>(pinned ? `${sessionsUrl}/${pinned}` : undefined);
+  const error = pinned ? session.error : latest.error;
+  if (error && !(pinned && session.data)) return <Alert isInline variant="warning" title={error.message} />;
+  if (!pinned && latest.isSuccess && !discovered) return <p>No sessions observed.</p>;
+  const links = session.data?.links;
+  if (!links) return <Spinner aria-label="Loading session" />;
+  return (
+    <Stack hasGutter>
+      <StackItem><Link to={sourceUiPath(links.self)}>Session {session.data?.data?.reported_id ?? pinned}</Link></StackItem>
+      <StackItem>
+        {links.interactions
+          ? <SessionInteractions url={links.interactions} selection={selection} detailAddress={detailAddress} />
+          : <p>Session interactions are unavailable.</p>}
+      </StackItem>
+    </Stack>
+  );
+}
+
+export function SourceSessionView({ url, source }: { url: string; source: string }) {
+  const { selection, select, detailAddress } = useNativeSelection(`${source}/interactions`);
+  return (
+    <Stack hasGutter>
+      <StackItem><SessionInteractions url={url} selection={selection} detailAddress={detailAddress} /></StackItem>
+      {selection && <StackItem><SourceNativeDetail key={selection} url={selection} onClose={() => select()} focusOnOpen /></StackItem>}
+    </Stack>
+  );
+}
+
+export function SourceNativeViews({ interactionsUrl, entitiesUrl, sessionsUrl }: {
+  interactionsUrl: string;
+  entitiesUrl: string;
+  sessionsUrl?: string;
+}) {
   const [search, setSearch] = useSearchParams();
   const { pathname } = useLocation();
-  const selected = search.get('record');
-  const selection = selected && [interactionsUrl, entitiesUrl].some(
-    path => selected.startsWith(path + '/') && !selected.slice(path.length + 1).includes('/'),
-  ) ? selected : undefined;
+  const { selection, select, detailAddress } = useNativeSelection(interactionsUrl, entitiesUrl);
   const selectedId = selection?.split('/').at(-1) ?? null;
   const initialTab = pathname.endsWith('/entities') ? 'entities' : 'interactions';
   const selectedTab = search.get('native_view');
   const tab = selectedTab && ['interactions', 'graph', 'diagram', 'entities'].includes(selectedTab) ? selectedTab : initialTab;
   const [page, setPage] = useSourcePage(interactionsUrl, 'interactions_page');
+  const order = search.get('interaction_order');
+  const catalogue = !sessionsUrl || order === 'recent' ||
+    (order !== 'session' && (pathname.endsWith('/interactions') || (Boolean(page) && !search.has('session'))));
+  const sessionView = tab === 'interactions' && !catalogue;
   const client = useQueryClient();
   const queryKey = ['source-native-window', interactionsUrl, page ?? interactionsUrl];
   const query = useQuery<MatchingWindow | null, ReadError>({
     queryKey,
-    enabled: tab !== 'entities',
+    enabled: tab !== 'entities' && !sessionView,
     meta: { sourceLiveUrl: interactionsUrl },
     queryFn: ({ signal }) => readMatchingWindow(interactionsUrl, page ?? interactionsUrl, signal, client.getQueryData(queryKey)),
     retry: false,
@@ -162,13 +236,10 @@ export function SourceNativeViews({ interactionsUrl, entitiesUrl }: { interactio
   const entitiesById = useMemo(() => new Map(entities?.map(entity => [entity.id, entity])), [entities]);
   const depthsById = useMemo(() => computeInteractionDepths(interactions ?? []), [interactions]);
   const updating = query.data === null || (query.isFetching && Boolean(match));
-  const select = (link?: string) => {
+  const switchOrder = (order: 'recent' | 'session') => {
     const params = new URLSearchParams(search);
-    if (link) params.set('record', link);
-    else params.delete('record');
-    params.delete('evidence_page');
-    params.delete('risk_history_page');
-    setSearch(params);
+    params.set('interaction_order', order);
+    return { search: params.toString() };
   };
   const selectInteraction = (id: string | null) => select(id ? match?.interactions.source_facts[id]?.links.detail : undefined);
   const selectEntity = (id: string) => select(match?.entities.source_facts[id]?.links.detail);
@@ -187,10 +258,24 @@ export function SourceNativeViews({ interactionsUrl, entitiesUrl }: { interactio
           <Tab eventKey="entities" title={<TabTitleText>Entities</TabTitleText>} />
         </Tabs>
       </StackItem>
+      {tab === 'interactions' && sessionsUrl && (
+        <StackItem>
+          {sessionView
+            ? <Link to={switchOrder('recent')}>All source interactions (newest first)</Link>
+            : <Link to={switchOrder('session')}>Session interactions</Link>}
+        </StackItem>
+      )}
       {tab === 'entities' ? (
         <StackItem><EntityCatalogue url={entitiesUrl} selectedId={selectedId} select={select} /></StackItem>
+      ) : sessionView && sessionsUrl ? (
+        <StackItem>
+          <SourceSessionReading sessionsUrl={sessionsUrl} selection={selection} detailAddress={detailAddress} />
+        </StackItem>
       ) : (
         <>
+          {tab === 'interactions' && (
+            <StackItem><Title headingLevel="h3">All source interactions (newest first)</Title></StackItem>
+          )}
           <StackItem>
             {updating && <Label color="blue">Updating</Label>}{' '}
             <Button variant="secondary" isDisabled={query.isFetching} onClick={() => void query.refetch()}>
@@ -227,7 +312,7 @@ export function SourceNativeViews({ interactionsUrl, entitiesUrl }: { interactio
         </>
       )}
       {selection && (
-        <StackItem><SourceNativeDetail key={selection} url={selection} onClose={() => select()} /></StackItem>
+        <StackItem><SourceNativeDetail key={selection} url={selection} onClose={() => select()} focusOnOpen={sessionView} /></StackItem>
       )}
     </Stack>
   );
@@ -264,7 +349,14 @@ function EvidenceLinks({ item }: { item: Evidence }) {
   );
 }
 
-export function SourceNativeDetail({ url, onClose }: { url: string; onClose?: () => void }) {
+export function SourceNativeDetail({ url, onClose, focusOnOpen = false }: {
+  url: string;
+  onClose?: () => void;
+  focusOnOpen?: boolean;
+}) {
+  const focusDetail = useCallback((section: HTMLElement | null) => {
+    if (focusOnOpen) section?.focus();
+  }, [focusOnOpen]);
   const [page, setPage] = useSourcePage(url, 'evidence_page');
   const first = useSourceRead<Interaction | Entity>(url);
   const continuation = useSourceRead<Interaction | Entity>(page);
@@ -296,7 +388,7 @@ export function SourceNativeDetail({ url, onClose }: { url: string; onClose?: ()
     fields.push(['Report reference', status === 'ambiguous' ? `${statusLabel} (${candidate_count} candidates)` : statusLabel]);
   }
   return (
-    <section className="dg-detail-card" aria-label="Native record">
+    <section className="dg-detail-card" aria-label="Native record" ref={focusDetail} tabIndex={focusOnOpen ? -1 : undefined}>
       <Stack hasGutter>
         <StackItem>
           <Title headingLevel="h3">{title ?? 'Interaction evidence'}</Title>

@@ -22,7 +22,7 @@ import { Table, Tbody, Td, Th, Thead, Tr } from '@patternfly/react-table';
 import { SourceContent, type ContentSelection } from './SourceContent';
 import { NativeEntityLineage } from './SourceAnalysis';
 import { SourceRaw } from './SourceRaw';
-import { SourceNativeDetail, SourceNativeViews } from './SourceNative';
+import { SourceNativeDetail, SourceNativeViews, SourceSessionView } from './SourceNative';
 import { useSourceLive } from '../lib/sourceLive';
 import { useSourcePage, useSourcePageDisclosure, useSourceRead as useRead, sourceUiPath as uiPath, type Links, type Page, type ReadError } from '../lib/sourceRead';
 
@@ -351,10 +351,13 @@ function Detail({ url, kind }: { url: string; kind: 'source' | 'session' | 'thre
             {data.harness && <StackItem><Harness key={url} url={url} firstNext={links.harness_next} initial={data.harness} /></StackItem>}
             <StackItem>
               {links.interactions && links.entities && (
-                <SourceNativeViews interactionsUrl={links.interactions} entitiesUrl={links.entities} />
+                <SourceNativeViews interactionsUrl={links.interactions} entitiesUrl={links.entities} sessionsUrl={links.sessions} />
               )}
             </StackItem>
           </Stack>
+        )}
+        {kind === 'session' && links.interactions && links.source && (
+          <SourceSessionView url={links.interactions} source={links.source} />
         )}
         {kind === 'diagnostic' && (
           <Stack hasGutter>
