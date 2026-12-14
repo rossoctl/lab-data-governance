@@ -257,7 +257,11 @@ def _opa_input(evidence, inherited: labels.Inherited | None, catalogue: destinat
                agent_names: tuple[str, ...] | None = None) -> dict:
     """OPA's input for *evidence* at one tier (*inherited*), its destinations resolved
     through *catalogue*: sentry's builder requires one, so every path passes it. Its
-    processing agents are *agent_names*, else the evidence's."""
+    processing agents are *agent_names*, else the evidence's. With *agent_names* (the
+    stand-ins of a held call's callee), a rule's ``unless.processing_agents`` still reads the
+    verified agents alone (sentry's ``exemption_agent_names``, the flow's
+    ``verified_processing_agents``): the stand-in selects the callee's rules, never meets an
+    exemption (#419's re-review)."""
     return oi.build_opa_input(
         legs=evidence.legs,
         span_ids=evidence.span_ids,
@@ -268,6 +272,7 @@ def _opa_input(evidence, inherited: labels.Inherited | None, catalogue: destinat
         inherited=inherited,
         catalogue=catalogue,
         processing_agent_names=evidence.processing_agent_names if agent_names is None else agent_names,
+        exemption_agent_names=None if agent_names is None else tuple(evidence.processing_agent_names or ()),
     )
 
 

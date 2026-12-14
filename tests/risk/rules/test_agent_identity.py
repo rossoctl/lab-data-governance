@@ -330,6 +330,31 @@ def test_two_calls_differing_only_in_the_callee_s_stand_in_never_share_a_cached_
 # --- #419's re-review: the second answer of a held call -----------------------------------------------
 
 
+def test_a_callee_scoped_restriction_is_not_exempted_by_the_unverified_callee(client, opa_client,
+                                                                             configured_db) -> None:
+    """The reviewer's own policy blocks SSNs unless every agent is the QA bot or the reviewer. On the held call
+    the verified flow (callee unknown) misses the reviewer's scope; the reviewer's flow is in scope, and its
+    stand-in must not meet the exemption: the call is blocked by the reviewer's rule."""
+    _write(client, "/risk/rules/written/organisation", {"kind": "organisation"})
+    _write(client, "/risk/rules/written/agents/team1/reviewer", {"kind": "agent", "processing_agents": ["team1/reviewer"]},
+           _ssn_rule("The reviewer receives SSNs only from the QA bot.",
+                     unless={"processing_agents": ["team1/qa-bot", "team1/reviewer"]}))
+    _held_call(configured_db, echo=False)
+    _evidence, decision = _decide_held(opa_client)
+    assert decision.enforcement_type == "block"
+    assert decision.triggered_rules == ["agent/team1:reviewer/R1"]
+
+
+def test_with_its_echo_the_callee_scoped_exemption_applies(client, opa_client, configured_db) -> None:
+    _write(client, "/risk/rules/written/organisation", {"kind": "organisation"})
+    _write(client, "/risk/rules/written/agents/team1/reviewer", {"kind": "agent", "processing_agents": ["team1/reviewer"]},
+           _ssn_rule("The reviewer receives SSNs only from the QA bot.",
+                     unless={"processing_agents": ["team1/qa-bot", "team1/reviewer"]}))
+    _held_call(configured_db, echo=True)
+    _evidence, decision = _decide_held(opa_client)
+    assert decision.enforcement_type == "allow"
+
+
 def _by_host(opa_input: dict) -> bool:
     """Whether *opa_input* is the callee's flow: the reviewer, named by its Service, among the agents."""
     return any({"agent_name": "team1:reviewer"} in flow.get("processing_agents", [])
