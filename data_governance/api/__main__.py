@@ -5,11 +5,9 @@ Boots the Spans REST API + UI shell on port 8080 (the k8s manifests in
 from ``DATABASE_URL``, matching the receiver's convention
 (:mod:`data_governance.processors.otlp_receiver.__main__`).
 
-The UI backend is a read-only consumer of Postgres (§6 retrieval API): it
-neither runs migrations nor checks ``alembic_version`` on startup. The
-receiver's startup schema-version check (issue #10) catches that drift on
-write; a read-only consumer hitting an out-of-date schema will surface as
-``GET /spans`` 5xxs once Postgres returns errors, which is fine for v1.
+The API reads native DG data and accepts Cortex captures in PostgreSQL. It
+uses the schema installed by the deployment's migration step. The receiver
+performs the startup schema-version check (issue #10).
 """
 
 from __future__ import annotations

@@ -73,9 +73,10 @@ numeric `seq` comparisons never define that prefix or a graph hop.
 Sidecar reconciliation can also remove interactions and legs. Delete triggers
 remove lineage rows for vanished legs and queue their old trace so the retained
 legs are derived again. If no legs remain, the processor removes the trace's old
-coverage claim. Sidecar reconciliation and lineage derivation of a trace each
-take a transaction-scoped advisory lock on that trace before reading it and hold
-it until commit, so the two never interleave. A lineage write therefore cannot
+coverage claim. Both sidecar reconciliation and lineage derivation use the
+trace's transaction-scoped advisory lock through commit. Reconciliation takes it
+before applying its projection, and lineage takes it before reading the derived
+trace. A lineage write therefore cannot
 land after a concurrent deletion's triggers have run, which would leave an
 orphaned lineage row that no later derivation removes. Row locks taken by the
 lineage read cannot give this guarantee: the reconciler's delete and the read
@@ -101,3 +102,12 @@ completion of label correction replay. Trace-risk replay removes deleted or move
 interactions from the old trace's current rollup while retaining their immutable
 history. See [the upgrade procedure](../migrations-main-risk.md) for adopting the
 historical branch schemas and replaying existing derived state.
+
+Native entity, leg and payload streams allocate `seq` from separate PostgreSQL
+sequences under a common transaction-scoped publication lock. A native writer
+prepares its projection before taking that lock, then takes all affected trace
+locks in advisory key order before mutating rows or queues. Readers use the
+existing cursor and correction paths. Rollback can leave gaps in allocation,
+and an in-place correction keeps the row's assigned `seq`. Graph edge ordinals
+order first inserts within a publication. The causal order above still governs
+trace reads and derivations.

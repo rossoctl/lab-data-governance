@@ -5,8 +5,9 @@
  * Matches `/risk` exactly or `/risk/...` — NOT a bare `startsWith('/risk')`,
  * which would wrongly claim a hypothetical `/risky-business` route.
  */
-export type NavSection = 'risk' | 'traces';
+export type NavSection = 'risk' | 'traces' | 'sources';
 
 export function navSectionFor(pathname: string): NavSection {
+  if (pathname === '/sources' || pathname.startsWith('/sources/')) return 'sources';
   return pathname === '/risk' || pathname.startsWith('/risk/') ? 'risk' : 'traces';
 }

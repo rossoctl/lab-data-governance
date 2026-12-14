@@ -21,7 +21,8 @@
             "type": "object",
             "required": ["unknown_behavior_enforcement_type"],
             "properties": {
-                "unknown_behavior_enforcement_type": { "type": "string" }
+                "unknown_behavior_enforcement_type": { "type": "string" },
+                "classification_failure_enforcement_type": { "$ref": "#/$defs/enforcementTypeValues", "default": "block" }
             },
             "additionalProperties": true
         },
@@ -111,6 +112,10 @@
                 "user_access", "api_access", "unauthorized_access",
                 "policy_violation", "anomaly_detected", "unknown_event"
             ]
+        },
+        "classificationFailureReason": {
+            "type": "string",
+            "enum": ["model_load_failed", "inference_failed", "worker_lost"]
         },
         "enforcementTypeValues": {
             "type": "string",
@@ -469,6 +474,7 @@
                     "items": { "$ref": "#/$defs/ruleSource" }
                 },
                 "event_type": { "$ref": "#/$defs/eventTypeValues" },
+                "classification_failure_reason": { "$ref": "#/$defs/classificationFailureReason" },
                 "data_sources": {
                     "type": "array",
                     "items": { "$ref": "#/$defs/dataSource" }

@@ -117,10 +117,10 @@ flowchart TB
    writer repeats OPA evaluations until upgraded because it still compares
    JSON with the stored digest; digest writers reuse backfilled full-input
    keys immediately, while old summary-only keys refresh once.
-4. **Risk record write.** The compiled policy's fallback decision reports the
-   sentinel rule id `"0000"` (`FALLBACK_RULE_ID`) meaning "no catalog rule
-   fired"; `compute.py` strips it before storing `triggered_rule_ids`, so it
-   never counts as a fired rule on a stored record. A new
+4. **Risk record write.** Compiled policy decisions identify authored firings
+   in `catalog_rule_ids`. The decision cache and risk records use those IDs.
+   When a classification failure makes a legacy rule ID ambiguous, the client
+   evaluates the decision and authored rule set together in one package read. A new
    `interaction_risk_records` version is written only if the record differs
    from the latest stored version, atomically with advancing the leg-ready
    cursor.

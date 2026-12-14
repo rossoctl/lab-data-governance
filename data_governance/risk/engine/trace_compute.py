@@ -82,7 +82,7 @@ WITH current AS (
     SELECT DISTINCT ON (interaction_id)
         interaction_id, trace_id, interaction_risk_id, risk_level,
         enforcement_type, policy_event_count, triggered_rule_ids,
-        caller_entity_id, callee_entity_id, overall_confidence
+        caller_entity_id, callee_entity_id, overall_confidence, classification_summary
     FROM interaction_risk_records
     WHERE interaction_id IN (
         SELECT id FROM interactions WHERE trace_id = %s
@@ -95,7 +95,11 @@ SELECT
     r.callee_entity_id, r.overall_confidence
 FROM current r
 JOIN interactions i ON i.id = r.interaction_id AND i.trace_id = r.trace_id
-WHERE r.trace_id = %s
+LEFT JOIN capture_publications p ON p.interaction_id = i.id
+WHERE r.trace_id = %s AND (
+    p.interaction_id IS NULL OR
+    p.revision::text = r.classification_summary #>> '{capture_input,publication_revision}'
+)
 ORDER BY r.interaction_id
 """
 

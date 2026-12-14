@@ -21,6 +21,8 @@ import uuid
 
 import psycopg
 import pytest
+from alembic import command
+from alembic.config import Config
 
 from data_governance import retrieval
 
@@ -165,6 +167,22 @@ def test_returns_none_when_interactions_exist_but_no_trace_risk_record(seed):
     seed.interaction(interaction_id="ix-1")
 
     assert retrieval.get_trace_risk_detail(_TID) is None
+
+
+def test_reads_existing_telemetry_risk_before_capture_migrations(seed, configured_db, monkeypatch):
+    monkeypatch.setenv("DATABASE_URL", configured_db)
+    command.downgrade(Config("alembic.ini"), "0033_interaction_risk_tiers")
+    seed.trace_risk(trace_risk_level="high")
+    seed.interaction(interaction_id="ix-telemetry")
+    seed.interaction_risk(interaction_id="ix-telemetry", risk_level="high")
+
+    detail = retrieval.get_trace_risk_detail(_TID)
+
+    assert detail is not None
+    assert detail.trace_risk.trace_risk_level == "high"
+    assert len(detail.interactions) == 1
+    assert detail.interactions[0].interaction_id == "ix-telemetry"
+    assert detail.interactions[0].risk.risk_level == "high"
 
 
 # ---------------------------------------------------------------------------

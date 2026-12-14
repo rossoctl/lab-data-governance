@@ -63,6 +63,7 @@ import uuid
 from collections import OrderedDict
 
 from data_governance import db
+from data_governance.capture_source.analysis_evidence import lock_risk_write
 
 from . import driver
 
@@ -224,6 +225,7 @@ class PriorityDecisionArm:
             if write is not None:
                 try:
                     with db.transaction() as tx:
+                        lock_risk_write(tx, leg.interaction_id)
                         driver.advance_from(tx, driver.PROCESSOR_NAME, seq, seq, stamp)
                         wrote = write(tx)
                 except db.LockLost as exc:

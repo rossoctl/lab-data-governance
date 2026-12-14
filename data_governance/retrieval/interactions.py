@@ -25,7 +25,7 @@ Two entry points share one derivation: :func:`get_interactions` reads one
 trace's interactions for the **Flow view**, :func:`get_interactions_feed`
 cursors the same interactions across traces on the ``interaction_legs.seq``
 stream (ADR-0007) for a downstream governance service. Both assemble their rows
-through :func:`_assemble_interactions`, so a field derived for one is derived
+through :func:`assemble_interactions`, so a field derived for one is derived
 for the other.
 
 Reads are eventually consistent — they reflect whatever ``P-interactions`` has
@@ -57,6 +57,7 @@ __all__ = [
     "InteractionView",
     "LegOrderKey",
     "SpanEvidenceView",
+    "assemble_interactions",
     "get_entities",
     "get_entity_spans",
     "get_interaction_spans",
@@ -433,7 +434,7 @@ _IDENTITY_COLUMNS = (
 )
 
 
-def _assemble_interactions(
+def assemble_interactions(
     tx: db.Transaction, identity_rows: list[tuple]
 ) -> list[InteractionView]:
     """Enrich identity rows into full :class:`InteractionView`s, in the order
@@ -583,7 +584,7 @@ def get_interactions(trace_id: str) -> GetInteractionsResult:
             f"SELECT {_IDENTITY_COLUMNS} FROM interactions WHERE trace_id = %s",
             (trace_id,),
         )
-        views = _assemble_interactions(tx, identity_rows)
+        views = assemble_interactions(tx, identity_rows)
         position = leg_positions(
             LegOrderEvent(
                 interaction_id=ix.id,
@@ -659,7 +660,7 @@ def get_interactions_feed(
         # order.
         identity_rows.sort(key=lambda r: order[r[0]])
         return GetInteractionsFeedResult(
-            interactions=_assemble_interactions(tx, identity_rows),
+            interactions=assemble_interactions(tx, identity_rows),
             next_seq=max(order.values()),
         )
 

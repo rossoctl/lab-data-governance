@@ -57,6 +57,7 @@ import json
 from collections.abc import Callable
 
 from data_governance import db
+from data_governance.capture_source.analysis_evidence import current_risk_input
 from data_governance.processors.leg_ready import metrics as leg_ready_metrics
 from data_governance.risk.engine import labels, utils
 from data_governance.risk.engine.evidence import gather_evidence
@@ -226,12 +227,20 @@ def _opa_input(evidence, inherited: labels.Inherited | None) -> dict:
 
 def _ask(opa_client: OpaClient, interaction_id: str, opa_input: dict) -> utils.PolicyDecision:
     opa_decision = opa_client.evaluate(interaction_id=interaction_id, opa_input=opa_input)
+    catalog_rule_ids = opa_decision.catalog_rule_ids
+    if catalog_rule_ids is None:
+        # The client resolves ambiguous classification failures when the
+        # historical bundle exposes its authored rule set.
+        catalog_rule_ids = [
+            rule_id for rule_id in opa_decision.triggered_rules
+            if rule_id != FALLBACK_RULE_ID
+        ]
     return utils.PolicyDecision(
         risk_level=opa_decision.risk_level,
         enforcement_type=opa_decision.enforcement_type,
         allowed_actions=opa_decision.allowed_actions,
         explanation=opa_decision.explanation,
-        triggered_rules=opa_decision.triggered_rules,
+        triggered_rules=catalog_rule_ids,
         confidence=opa_decision.confidence,
         policy_version=opa_decision.policy_version,
     )
@@ -311,6 +320,8 @@ def _get_or_refresh_decision(
 
     decision = _ask(opa_client, interaction_id, _opa_input(evidence, evidence.inherited))
     with db.transaction() as tx:
+        if not current_risk_input(tx, interaction_id, evidence.capture_input):
+            return decision
         tx.execute(_LOCK_SQL, (_lock_key(interaction_id),))
         cached = _cached_decision(tx, interaction_id, fingerprint)
         if cached is not None:
@@ -373,19 +384,13 @@ def _record_params(
     classifications: dict,
     decision: utils.PolicyDecision,
     inherited: labels.Inherited | None = None,
+    capture_input: dict | None = None,
 ) -> tuple[dict, dict]:
     """Build the params dict for both the insert and the idempotency
     comparison, returned together so callers can't drift them apart.
 
-    ``triggered_rule_ids`` carries catalog rules only: the compiled bundle's
-    fallback decision reports :data:`FALLBACK_RULE_ID` in ``triggered_rules``
-    to say "nothing fired", and storing that sentinel would make every clean
-    interaction count as a rule firing downstream (the metrics rules-fired /
-    top-rules queries unnest this column; alerts name rules from it). The
-    decision cache (``interaction_policy_decisions``) keeps OPA's answer
-    verbatim — this is the one place the sentinel is interpreted.
-
-    ``policy_event_count`` follows from the same list: a record carries the
+    ``triggered_rule_ids`` and ``policy_event_count`` use the authored rule
+    IDs of the selected policy decision. A record carries the
     rules of the one decision it keeps (the full evidence's, cached, or a lower
     tier's, asked again on every computation when its input differs, never cached) — 1 when a
     catalog rule fired, 0 when only the fallback did (#222's definition: a
@@ -393,8 +398,10 @@ def _record_params(
     """
     legs_evidenced = utils.legs_evidenced(legs)
     classification_summary = utils.classification_summary(classifications, inherited)
+    if capture_input is not None:
+        classification_summary["capture_input"] = capture_input
     confidence = utils.quantize_confidence(decision.confidence)
-    fired_rule_ids = [r for r in decision.triggered_rules if r != FALLBACK_RULE_ID]
+    fired_rule_ids = decision.triggered_rules
     policy_event_count = 1 if fired_rule_ids else 0
     normalized = {
         "trace_id": trace_id,
@@ -475,9 +482,12 @@ def prepare_interaction_risk(
         classifications=evidence.classifications,
         decision=decision,
         inherited=evidence.inherited,
+        capture_input=evidence.capture_input,
     )
 
     def write(tx: db.Transaction) -> None:
+        if not current_risk_input(tx, interaction_id, evidence.capture_input):
+            return
         tx.execute(_LOCK_SQL, (_lock_key(interaction_id),))
         latest_row = tx.fetch_one(_LATEST_RISK_RECORD_SQL, (interaction_id,))
         if _normalized_latest_record(latest_row) == normalized:
@@ -529,9 +539,12 @@ def prepare_early_block(interaction_id: str, *, opa_client: OpaClient) -> Record
         classifications=evidence.classifications,
         decision=decision,
         inherited=None,
+        capture_input=evidence.capture_input,
     )
 
     def write(tx: db.Transaction) -> bool:
+        if not current_risk_input(tx, interaction_id, evidence.capture_input):
+            return False
         tx.execute(_LOCK_SQL, (_lock_key(interaction_id),))
         if tx.fetch_one(_ANY_SAME_LEGS_RECORD_SQL, (interaction_id, params["legs_evidenced"])) is not None:
             return False

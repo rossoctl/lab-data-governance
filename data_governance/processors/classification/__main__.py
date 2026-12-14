@@ -36,7 +36,7 @@ from data_governance.db.schema_version import (
 from data_governance.processors.otlp_receiver.server import MetricsServer
 
 from . import driver, metrics
-from .detector import Detector, ModelDetector
+from .detector import Annotation, Detector, ModelDetector
 
 # Distinct from the receiver's 9090 and the interactions processor's 9091 so a
 # co-located receiver + both processors don't collide on the metrics port.
@@ -62,12 +62,17 @@ def _build_detector() -> Detector | None:
     (behind the ``classification`` extra, only in the classification image) nor the
     ~500 MB git-LFS weights, so the entrypoint/loop tests run with the NullDetector
     default. Production (the classification image) leaves it unset and loads the
-    real :class:`~.detector.ModelDetector`; a load failure surfaces as a non-zero
-    exit / CrashLoopBackOff rather than silently degrading to no detection.
+    real :class:`~.detector.ModelDetector`. A confirmed load failure is
+    recorded for affected inputs by the classification worker.
     """
     if os.environ.get("CLASSIFICATION_SKIP_MODEL"):
         return None
     return ModelDetector()
+
+
+class _UnavailableModel:
+    def detect(self, text: str) -> list[Annotation]:
+        raise driver.ModelLoadFailed
 
 
 def _int_env(name: str, default: int) -> int:
@@ -145,16 +150,20 @@ def main() -> int:
     # Load the in-process NER model ONCE at startup (ADR-0023: not per payload).
     # This is the slow step; it runs after the cheap schema check so a
     # wrong-image / missing-migration failure surfaces before the model load.
-    detector = _build_detector()
-    if detector is not None:
-        log.info("classification NER model loaded (model_version=%d)", MODEL_VERSION)
-    else:
-        log.warning(
-            "running with no NER model (CLASSIFICATION_SKIP_MODEL set) — "
-            "payloads get the no-op NullDetector default"
-        )
-
     try:
+        try:
+            detector = _build_detector()
+        except Exception as exc:
+            log.error("Classification model load failed (%s)", type(exc).__name__)
+            detector = _UnavailableModel()
+        else:
+            if detector is not None:
+                log.info("classification NER model loaded (model_version=%d)", MODEL_VERSION)
+            else:
+                log.warning(
+                    "running with no NER model (CLASSIFICATION_SKIP_MODEL set) — "
+                    "payloads get the no-op NullDetector default"
+                )
         # `dsn` drives the dedicated LISTEN connection for low-latency wake
         # (issue #71); the drain itself still uses the pool db.configure() set up.
         # The startup-loaded detector + its model_version are injected into every

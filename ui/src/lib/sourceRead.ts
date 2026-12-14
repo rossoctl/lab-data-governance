@@ -1,0 +1,79 @@
+import { useCallback } from 'react';
+import { useSearchParams } from 'react-router-dom';
+import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
+
+export type Links = Record<string, string>;
+export type Page = { next_cursor: string | null };
+export type ReadError = { status: number; code?: string; message: string; links?: Links };
+export type Envelope<T> = { data?: T; items?: T[]; links: Links; page?: Page; etag?: string };
+
+export function sourceUiPath(link: string, search = ''): string {
+  const path = link.replace(/^\/api\//, '/');
+  const phase = /\/(request|response)(\/content(?:\/items\/[^?]+)?|\/values\/[^?]+)?(?:\?.*)?$/.exec(path);
+  if (!phase) return path + search;
+  const query = new URLSearchParams(search);
+  query.set('phase', phase[1]);
+  if (phase[2]?.startsWith('/content/items/') || phase[2]?.startsWith('/values/')) {
+    query.set(`${phase[1]}_source_value`, link);
+  }
+  return `${path.slice(0, phase.index)}?${query.toString()}`;
+}
+
+export function useSourcePage(url: string, parameter: string) {
+  const [search, setSearch] = useSearchParams();
+  const candidate = search.get(parameter);
+  const prefix = url.split('?', 1)[0] + '?';
+  const page = candidate?.startsWith(prefix) ? candidate : undefined;
+  function setPage(next?: string) {
+    const parameters = new URLSearchParams(search);
+    if (next?.startsWith(prefix)) parameters.set(parameter, next);
+    else parameters.delete(parameter);
+    setSearch(parameters);
+  }
+  return [page, setPage] as const;
+}
+
+export function useSourcePageDisclosure(page?: string) {
+  return useCallback((element: HTMLDetailsElement | null) => {
+    if (element && page) element.open = true;
+  }, [page]);
+}
+
+export async function sourceResponse(reply: Response): Promise<Response> {
+  if (!reply.ok) {
+    const payload = await reply.json().catch(() => ({}));
+    throw {
+      status: reply.status,
+      code: payload.error?.code,
+      message: payload.error?.message ?? 'This Source view could not be loaded.',
+      links: payload.links,
+    } satisfies ReadError;
+  }
+  return reply;
+}
+
+export async function revalidateSource<T extends { etag?: string }>(
+  url: string, signal: AbortSignal, previous?: T,
+): Promise<T> {
+  const headers = previous?.etag ? { 'If-None-Match': previous.etag } : undefined;
+  const reply = await fetch(url, { signal, headers, cache: 'no-store' });
+  if (reply.status === 304 && previous) return previous;
+  const data = await (await sourceResponse(reply)).json();
+  return { ...data, etag: reply.headers.get('ETag') ?? undefined };
+}
+
+export function useSourceRead<T>(url?: string, { stayVisible = false, onDemand = false } = {}) {
+  const queryKey = ['source-read', url];
+  const client = useQueryClient();
+  return useQuery<Envelope<T>, ReadError>({
+    queryKey,
+    enabled: Boolean(url),
+    retry: false,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+    staleTime: onDemand ? Infinity : 0,
+    placeholderData: stayVisible ? keepPreviousData : undefined,
+    meta: onDemand ? undefined : { sourceLiveUrl: url },
+    queryFn: ({ signal }) => revalidateSource(url!, signal, client.getQueryData(queryKey)),
+  });
+}

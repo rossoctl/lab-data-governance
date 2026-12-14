@@ -64,7 +64,7 @@ from __future__ import annotations
 
 import datetime as dt
 from collections.abc import Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import dataclasses
 from dataclasses import dataclass, field
 from typing import Any
@@ -518,10 +518,10 @@ def _cursor_predicate(cursor: dict[str, Any], *, sort: str) -> tuple[str, list[A
 # ---------------------------------------------------------------------------
 
 
-def get_interaction_risk(interaction_id: str) -> InteractionRiskView | None:
+def get_interaction_risk(interaction_id: str, *, tx: db.Transaction | None = None) -> InteractionRiskView | None:
     """The latest version of one interaction's risk record, or ``None`` if
     absent (unknown id, or migration 0016 hasn't run)."""
-    with db.transaction() as tx:
+    with (db.transaction() if tx is None else nullcontext(tx)) as tx:
         if not _risk_tables_exist(tx):
             return None
         row = tx.fetch_one(
@@ -576,10 +576,11 @@ def get_interaction_risk_history(
     *,
     cursor: dict[str, Any] | None = None,
     limit: int = 50,
+    tx: db.Transaction | None = None,
 ) -> InteractionRiskPage:
     """All versions of one interaction's risk record, ascending by version
     (AC-DAS-017). Empty page for an unknown id or before migration 0016."""
-    with db.transaction() as tx:
+    with (db.transaction() if tx is None else nullcontext(tx)) as tx:
         if not _risk_tables_exist(tx):
             return InteractionRiskPage()
 
@@ -915,7 +916,7 @@ def get_trace_risk_detail(trace_id: str) -> TraceRiskDetail | None:
 
     Returns ``None`` (404 at the HTTP layer) when there is no trace risk
     record for ``trace_id`` — including when interactions exist but the
-    record does not, and before migration 0016 has run. Issues exactly 6
+    record does not, and before migration 0016 has run. Issues a fixed number of
     queries (after the short-circuiting record lookup, the forest queries
     still use a bounded number of statements, not per-interaction queries),
     so query count is independent of trace size (AC-DAS-012). Risk history
@@ -963,13 +964,22 @@ def get_trace_risk_detail(trace_id: str) -> TraceRiskDetail | None:
         # Scope candidate IDs by live membership, keeping all their versions.
         # Apply stored trace membership after reduction so round trips cannot
         # revive a superseded record. Forest assembly uses the same live IDs.
+        capture_current = ""
+        if tx.fetch_one("SELECT to_regclass('capture_publications') IS NOT NULL")[0]:
+            capture_current = """
+                AND NOT EXISTS (
+                    SELECT 1 FROM capture_publications p WHERE p.interaction_id = current.interaction_id
+                    AND p.revision::text IS DISTINCT FROM
+                        current.classification_summary #>> '{capture_input,publication_revision}'
+                )
+            """
         risk_rows = tx.fetch_all(
             f"WITH current AS ("
             f"SELECT DISTINCT ON (interaction_id) {_SELECT_COLS} "
             f"FROM interaction_risk_records "
             f"WHERE interaction_id IN (SELECT id FROM interactions WHERE trace_id = %s) "
             f"ORDER BY interaction_id, version DESC"
-            f") SELECT {_SELECT_COLS} FROM current WHERE trace_id = %s",
+            f") SELECT {_SELECT_COLS} FROM current WHERE trace_id = %s {capture_current}",
             (trace_id, trace_id),
         )
 

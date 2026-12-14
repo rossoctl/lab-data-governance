@@ -31,8 +31,9 @@ recognises the shapes it knows structurally:
 
 from __future__ import annotations
 
-import json
 from typing import Any
+
+from data_governance import json_numbers
 
 # The message-body sub-key inside an LLM message dict. P-interactions splits
 # ``llm.input_messages.N.message.content`` into a per-message dict keyed by the
@@ -87,4 +88,4 @@ def _serialize_whole(content: Any) -> str:
     """The fallback: serialize the whole ``content`` to a canonical string
     (sorted keys, non-ASCII preserved) — deterministic so re-runs and dedup match.
     Best-effort; also the projection-coverage-gap signal."""
-    return json.dumps(content, sort_keys=True, ensure_ascii=False, default=str)
+    return json_numbers.dumps(content, sort_keys=True, compact=False, ensure_ascii=False, default=str)

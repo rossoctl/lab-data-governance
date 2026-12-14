@@ -79,7 +79,7 @@ class LegRow:
     occurred_at: Any  # edge time, or LLM boundary for an inferred tool
     payload_hash: str | None
     error: bool | None
-    seq: int  # the edge's global execution ordinal (`order`) — request < its response
+    seq: int  # trace-local edge ordinal (`order`), used to order first inserts
     content_kind: str | None = None  # the role this leg's body played (issue #286)
 
 

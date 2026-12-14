@@ -13,35 +13,29 @@ lineage row, so the two must not interleave:
   DELETE locks rows in physical order and the reader locks them in key order, so
   either side can become a deadlock victim. Neither processor loop retries 40P01.
 
-Each writer, including label-lineage derivation and trace-risk aggregation, takes
-:func:`lock_trace` before it reads or writes anything of the trace and holds it
-until commit. Whichever transaction gets the lock first
-finishes with the trace before the other one reads it.
+Native publishers take :func:`lock_trace` before writing their projections.
+Derivations such as lineage and trace risk take it before reading the native
+trace. Each transaction holds the lock through commit.
 
 Rules for a caller:
 
-- **Take it first.** A transaction that waits for this lock
-  must hold no other lock that its holder could need. The lock is the first
-  statement of each per-item transaction (``_driver.drain`` and the lineage dirty
-  and stale arms each open one transaction per trace), so a waiter holds nothing.
-  Label lineage's cursor arm can cover multiple traces: it acquires all trace
-  locks in sorted order before any queue, cursor or derived-row lock. Correction
+- **Order lock acquisition.** Native publishers first take the publication
+  lock. Derivation-only transactions start with the trace lock. Acquire all
+  affected trace locks before locking queue, cursor or derived rows. Correction
   arms acknowledge queues after derivation commits, holding no trace lock.
 - **Run at READ COMMITTED** (the pool default). Each later statement then takes its
   snapshot after the lock was granted, so it sees the other writer's committed
   changes. At REPEATABLE READ the snapshot would be taken by the lock statement
   itself, before the wait, and the guarantee would be lost.
-
-The graph and streaming interactions algorithms (``state.flush``) only upsert
-interactions and legs. Their update triggers queue the trace for re-derivation, so
-they do not need this lock.
 """
 
 from __future__ import annotations
 
+from collections.abc import Iterable
+
 from data_governance import db
 
-__all__ = ["TRACE_LOCK_NAMESPACE", "lock_trace"]
+__all__ = ["TRACE_LOCK_NAMESPACE", "lock_trace", "lock_traces"]
 
 # The first key of the two-int4 advisory lock: ASCII "dgtr" (data-governance
 # trace). Postgres keeps two-int4 advisory keys apart from single-bigint ones
@@ -64,3 +58,21 @@ def lock_trace(tx: db.Transaction, trace_id: str) -> None:
         "SELECT pg_advisory_xact_lock(%s::integer, hashtext(%s))",
         (TRACE_LOCK_NAMESPACE, trace_id),
     )
+
+
+def lock_traces(tx: db.Transaction, trace_ids: Iterable[str]) -> None:
+    """Lock multiple traces in the order of their actual advisory lock keys."""
+    ids = list(trace_ids)
+    if len(ids) == 1:
+        lock_trace(tx, ids[0])
+        return
+    keys = tx.fetch_all(
+        "SELECT DISTINCT hashtext(trace_id) AS lock_key "
+        "FROM unnest(%s::text[]) AS traces(trace_id) ORDER BY lock_key",
+        (ids,),
+    )
+    for (key,) in keys:
+        tx.execute(
+            "SELECT pg_advisory_xact_lock(%s::integer, %s::integer)",
+            (TRACE_LOCK_NAMESPACE, key),
+        )

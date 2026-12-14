@@ -491,7 +491,7 @@ def test_zero_legs_still_computes_a_record(configured_db: str):
 # triggered_rules == ["0000"] (rego.FALLBACK_RULE_ID). That sentinel means
 # "nothing fired" and must not be stored as a fired rule on the risk record —
 # metrics unnest triggered_rule_ids to count rules fired, and alerts name
-# rules from it. The decision cache keeps OPA's answer verbatim.
+# rules from it. The cache records the authored IDs used in risk computation.
 
 
 def _rule_columns(dsn: str, interaction_id: str = _IX_ID) -> tuple[list[str], list[str]]:
@@ -520,7 +520,7 @@ def test_fallback_rule_id_is_not_stored_as_a_fired_rule(seeded: str):
 
     record_rules, cached_rules = _rule_columns(seeded)
     assert record_rules == [], "the fallback sentinel is not a catalog rule"
-    assert cached_rules == [FALLBACK_RULE_ID], "the decision cache keeps OPA's raw answer"
+    assert cached_rules == [], "the decision cache keeps authored rule IDs"
     *_, policy_event_count = _latest_risk_row(seeded)
     assert policy_event_count == 0, "a fallback-only decision is not a policy event"
 

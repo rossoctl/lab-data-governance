@@ -1,0 +1,8 @@
+ARG CORTEX_RUNTIME
+FROM ${CORTEX_RUNTIME}
+WORKDIR /var/lib/cortex
+COPY --chmod=0555 cortex /usr/local/bin/cortex
+COPY --chmod=0444 launch-cortex.py /usr/local/lib/launch-cortex.py
+RUN printf '%s  %s\n' 1d789d2072fd2c6922095ae11661893f7e83051a0212727cd95abdea8ac65bdc /usr/local/bin/cortex | sha256sum --check --strict
+USER 1001:1001
+ENTRYPOINT ["python3", "/usr/local/lib/launch-cortex.py"]

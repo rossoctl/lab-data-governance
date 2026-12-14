@@ -29,7 +29,7 @@ from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from data_governance import db
+from data_governance import db, json_numbers
 
 __all__ = [
     "ExchangeRequestView",
@@ -79,7 +79,7 @@ SELECT w.id, l.interaction_id IS NOT NULL, l.payload_hash,
 """
 
 _FINDINGS_SQL = """
-SELECT w.id, pc.findings, CASE WHEN w.with_content AND p.byte_size <= %s THEN p.content END
+SELECT w.id, pc.findings, CASE WHEN w.with_content AND p.byte_size <= %s THEN p.content::text END
   FROM unnest(%s::text[], %s::boolean[]) AS w(id, with_content)
   JOIN interaction_legs l ON l.interaction_id = w.id AND l.leg_type = 'request'
   JOIN interaction_payloads p ON p.content_hash = l.payload_hash
@@ -124,4 +124,7 @@ def get_request_findings(
     ids = list(interaction_ids)
     with db.transaction() as tx:
         rows = tx.fetch_all(_FINDINGS_SQL, (max_content_bytes, ids, [iid in content_for for iid in ids]))
-    return {iid: RequestFindingsView(iid, findings, content) for iid, findings, content in rows}
+    return {
+        iid: RequestFindingsView(iid, findings, json_numbers.loads(content) if content is not None else None)
+        for iid, findings, content in rows
+    }

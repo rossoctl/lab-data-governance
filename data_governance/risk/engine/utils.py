@@ -28,6 +28,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, Final
 from urllib.parse import urlsplit
 
+from data_governance.processors.classification.attempts import ClassificationFailure
 from data_governance.processors.classification.verdict import Verdict
 from data_governance.risk.config import INTERNAL_URL_WHITELIST_PATTERNS
 from data_governance.risk.engine import labels
@@ -107,7 +108,8 @@ class LegEvidence:
 @dataclasses.dataclass(frozen=True)
 class PolicyDecision:
     """One OPA policy decision for an interaction (mirrors
-    ``interaction_policy_decisions``' OPA-sourced columns)."""
+    ``interaction_policy_decisions``' OPA-sourced columns). ``triggered_rules``
+    holds authored catalog IDs."""
 
     risk_level: str | None
     enforcement_type: str | None
@@ -213,6 +215,8 @@ def classification_summary(
             summary[leg_type] = {"classification_pending": True}
         elif value is NO_PAYLOAD:
             summary[leg_type] = {"payload": None}
+        elif isinstance(value, ClassificationFailure):
+            summary[leg_type] = {"classification_failure": dataclasses.asdict(value)}
         else:
             summary[leg_type] = _verdict_summary(value)
         reached = inherited.forwarded(leg_type) if inherited is not None else []
@@ -591,6 +595,8 @@ def build_opa_input(
             ),
             "requested_actions": [_LEG_TYPE_TO_ACTION[leg_type]],
         }
+        if isinstance(verdict, ClassificationFailure):
+            flow["classification_failure_reason"] = verdict.reason
         if inherited is not None:
             reached = inherited.crossed(leg_type)
             flow["data_items"] += [item for item in (labels.data_item(inherited.forwarded(leg_type)),
@@ -662,6 +668,8 @@ def fingerprint(
     policy-only changes with unchanged input still need a separate trigger.
     """
     normalized = _normalize_for_fingerprint(legs, classifications, anchor, inherited)
+    # Refresh cache rows that could combine answers from separate policy revisions.
+    normalized["policy_decision_rule_ids"] = "catalog-v3"
     normalized["opa_input"] = build_opa_input(
         legs=legs,
         span_ids=[],

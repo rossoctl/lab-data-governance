@@ -23,6 +23,7 @@
             "additionalProperties": false,
             "properties": {
                 "event_type": { "$ref": "policy.schema.json#/$defs/eventTypeValues" },
+                "classification_failure_reason": { "$ref": "policy.schema.json#/$defs/classificationFailureReason" },
                 "data_sources": {
                     "type": "array",
                     "items": { "$ref": "policy.schema.json#/$defs/dataSource" }
