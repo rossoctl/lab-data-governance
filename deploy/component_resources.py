@@ -50,6 +50,29 @@ def written_policies_on(docs: list[dict]) -> bool:
     return False
 
 
+def opa_without_disk_policy(doc: dict) -> dict:
+    """The OPA Deployment *doc* with no policy loaded from disk: with written policies on, dg's
+    API is OPA's one policy source (it publishes the shipped and written rules together, at
+    start and on every write, through OPA's REST API), and the shipped Rego loaded from
+    ``/policies`` beside it is refused by OPA (``multiple default rules``). The ``opa-policy``
+    ConfigMap stays: the API and the other readers take ``rules_source.json`` from it. Until
+    the API's first publish OPA has no policy, and the engine's decisions are deferred (an
+    error, never an allow)."""
+    pod = doc["spec"]["template"]["spec"]
+    mounted = {v["name"] for v in pod.get("volumes", []) if v.get("configMap", {}).get("name") == "opa-policy"}
+    for container in pod.get("containers", []):
+        mounts = [m for m in container.get("volumeMounts", []) if m["name"] in mounted]
+        paths = {m["mountPath"] for m in mounts}
+        container["args"] = [a for a in container.get("args", []) if a not in paths]
+        container["volumeMounts"] = [m for m in container.get("volumeMounts", []) if m["name"] not in mounted]
+        if not container["volumeMounts"]:
+            del container["volumeMounts"]
+    pod["volumes"] = [v for v in pod.get("volumes", []) if v["name"] not in mounted]
+    if not pod["volumes"]:
+        del pod["volumes"]
+    return doc
+
+
 def opa_peers(namespace: str, written: bool) -> list[dict]:
     """OPA's ingress peers: the leg-ready consumer, and the API only with written policies on
     (deploy/k8s/written-policies/opa-ingress-api.yaml is the same rule for a plain apply)."""
@@ -199,6 +222,8 @@ def render(root: Path, args, installation: str, config: dict, *, registry_delive
         for doc in docs:
             if doc["kind"] == "NetworkPolicy" and doc["metadata"]["name"] == "data-governance-opa-ingress":
                 doc["spec"]["ingress"][0]["from"].append({"podSelector": {"matchLabels": {"app.kubernetes.io/name": API}}})
+            if doc["kind"] == "Deployment" and doc["metadata"]["name"] == "opa":
+                opa_without_disk_policy(doc)
     known = {doc["metadata"]["name"] for doc in docs if doc["kind"] in {"Deployment", "StatefulSet"}}
     if (set(config.get("resources", {})) | set(config.get("replicas", {}))) - known:
         raise InstallError("--config names an unknown workload")

@@ -82,6 +82,7 @@ __all__ = [
     "publish_stored_in_background",
     "republish_if_missing",
     "watch_published_policy",
+    "verify_published",
 ]
 
 log = logging.getLogger(__name__)
@@ -292,3 +293,45 @@ def watch_published_policy(
     thread = threading.Thread(target=run, name="written-rules-watch", daemon=True)
     thread.start()
     return thread
+
+
+def _sha256(text: str) -> str:
+    import hashlib  # noqa: PLC0415
+
+    return hashlib.sha256(text.strip().encode()).hexdigest()
+
+
+def verify_published(*, wait_seconds: float = 90.0, interval: float = 3.0, base_url: str | None = None) -> str:
+    """Whether OPA serves the policy the API stores, for the installer's check with written
+    policies on (deploy/component.py ``check_policy``): the SHA-256 of the policy composed from
+    the store now (its text, stripped), once OPA's policy ``RISK_OPA_POLICY_ID`` has that text,
+    OPA loads no other module of dg's package (a policy from disk beside the API's would
+    conflict), and the decision endpoint answers a decision. Asked again every *interval*
+    seconds for up to *wait_seconds* (the API publishes at start in the background); then
+    :class:`PublishFailed` saying what differs. Never quotes the policy's text."""
+    base = (base_url or config.OPA_BASE_URL).rstrip("/")
+    deadline = time.monotonic() + wait_seconds
+    while True:
+        problem = None
+        try:
+            expected = _sha256(store().composed().rego)
+            modules = httpx.get(f"{base}/v1/policies", timeout=config.OPA_TIMEOUT_SECONDS).json().get("result") or []
+            served = {m.get("id"): _sha256(m.get("raw") or "") for m in modules if isinstance(m, dict)}
+            others = sorted(str(i) for i in served if i != config.OPA_POLICY_ID)
+            if served.get(config.OPA_POLICY_ID) != expected:
+                problem = "OPA's policy differs from the API's stored policy"
+            elif others:
+                problem = f"OPA also loads module(s) {', '.join(o[:80] for o in others[:5])} beside the API's policy"
+            else:
+                decision = httpx.post(f"{base}{config.OPA_DECISION_PATH}", json={"input": {}},
+                                      timeout=config.OPA_TIMEOUT_SECONDS).json().get("result")
+                if not (isinstance(decision, dict) and decision.get("risk_level")
+                        and isinstance(decision.get("triggered_rules"), list)):
+                    problem = "OPA's decision endpoint has no valid policy result"
+                else:
+                    return expected
+        except Exception as exc:  # noqa: BLE001 — asked again until the deadline
+            problem = f"OPA or the store could not be read ({type(exc).__name__})"
+        if time.monotonic() >= deadline:
+            raise PublishFailed(problem)
+        time.sleep(interval)

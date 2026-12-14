@@ -22,6 +22,12 @@
 # compiled policy runs in sentry's tests/data_rules/test_rego_opa.py and dg's
 # tests/risk/rules/test_policy_text_scenarios.py (-m opa).
 #
+# With written policies on (RISK_WRITTEN_POLICIES in dg-risk-settings), dg's API is
+# OPA's one policy source and OPA must load nothing from /policies: the component
+# installer then renders this Deployment without the /policies argument and mount
+# (deploy/component_resources.py, opa_without_disk_policy); with a plain apply,
+# drop them yourself (docs/policy-text-rules.md section 6).
+#
 # OPA's REST API is unauthenticated and can replace or delete the loaded
 # policy, so ingress is restricted to the leg-ready consumer by
 # `data-governance-opa-ingress` in 50-networkpolicy.yaml.

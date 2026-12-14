@@ -233,3 +233,50 @@ def test_the_start_up_publish_waits_for_a_writer_holding_the_lock(configured_db,
         writer.execute("SELECT pg_advisory_unlock(%s)", (LOCK_KEY,))
         thread.join(10.0)
     assert not thread.is_alive() and published == [risk_config.OPA_POLICY_ID]
+
+
+# --- the installer's check with written policies on (#420's re-review, 13) ------------------------------
+
+
+def test_the_installer_s_check_compares_opa_with_the_stored_policy(client, opa_client):
+    """deploy/component.py check_policy with written policies on: OPA's policy is the API's stored one."""
+    from data_governance.risk.rules import written as w
+    from sentry.store import PublishFailed
+
+    assert client.put(ORG, json=_write(_rule())).status_code == 200
+    assert w.verify_published(wait_seconds=0) == w._sha256(w.store().composed().rego)
+    opa_client.delete("/v1/policies/data_governance")
+    with pytest.raises(PublishFailed, match="differs from the API's stored policy"):
+        w.verify_published(wait_seconds=0)
+    w.publish_stored()
+    assert opa_client.put("/v1/policies/from_disk", content=b"package data_governance\nx := 1\n",
+                          headers={"Content-Type": "text/plain"}).status_code == 200
+    try:
+        with pytest.raises(PublishFailed, match="also loads module"):
+            w.verify_published(wait_seconds=0)
+    finally:
+        opa_client.delete("/v1/policies/from_disk")
+
+
+def test_the_installer_s_check_runs_as_the_api_pod_runs_it(client, opa_client, configured_db, opa_base_url):
+    """WRITTEN_POLICY_CHECK, as `kubectl exec deployment/data-governance-ui -- python -c` runs it: exit 0 when OPA
+    serves the stored policy, non-zero when it does not."""
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "deploy"))
+    try:
+        import component
+    finally:
+        sys.path.pop(0)
+    assert client.put(ORG, json=_write(_rule())).status_code == 200
+    env = {**os.environ, "DATABASE_URL": configured_db, "RISK_OPA_BASE_URL": opa_base_url}
+    code = component.WRITTEN_POLICY_CHECK.replace("written.verify_published()", "written.verify_published(wait_seconds=0)")
+    done = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stderr
+    assert "stored policy" in done.stdout
+    opa_client.delete("/v1/policies/data_governance")
+    done = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=60)
+    assert done.returncode != 0 and "differs from the API's stored policy" in done.stderr

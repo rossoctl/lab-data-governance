@@ -70,3 +70,63 @@ def test_the_rossoctl_policy_without_written_policies_is_the_manifests(resources
     manifest = next(d for d in yaml.safe_load_all((ROOT / "deploy/k8s/50-networkpolicy.yaml").read_text())
                     if d and d["metadata"]["name"] == "data-governance-opa-ingress")
     assert sources == manifest["spec"]["ingress"][0]["from"]
+
+
+# --- OPA's policy source with written policies on (#420's re-review, 13) ---------------------------------
+
+
+def _opa_deployment(resources, tmp_path, monkeypatch, *, written: bool) -> dict:
+    monkeypatch.setenv("DG_K8S_DIR", str(_k8s_dir(tmp_path, written)))
+    docs, _ = resources.render(ROOT, _args(True), "inst", {}, registry_delivery=False)
+    (opa,) = [d for d in docs if d["kind"] == "Deployment" and d["metadata"]["name"] == "opa"]
+    return opa
+
+
+def test_without_written_policies_opa_loads_the_shipped_policy_from_disk(resources, tmp_path, monkeypatch):
+    pod = _opa_deployment(resources, tmp_path, monkeypatch, written=False)["spec"]["template"]["spec"]
+    (container,) = pod["containers"]
+    assert container["args"][-1] == "/policies"
+    assert container["volumeMounts"] == [{"name": "policy", "mountPath": "/policies", "readOnly": True}]
+    assert pod["volumes"] == [{"name": "policy", "configMap": {"name": "opa-policy"}}]
+
+
+def test_with_written_policies_opa_starts_with_no_policy_on_disk(resources, tmp_path, monkeypatch):
+    """The API publishes the shipped and written rules together; a disk module beside them is refused by OPA
+    (multiple default rules)."""
+    pod = _opa_deployment(resources, tmp_path, monkeypatch, written=True)["spec"]["template"]["spec"]
+    (container,) = pod["containers"]
+    assert "/policies" not in container["args"]
+    assert container["args"][:2] == ["run", "--server"]
+    assert "volumeMounts" not in container and "volumes" not in pod
+    assert container["readinessProbe"]["httpGet"]["path"] == "/health"
+
+
+class _Kube:
+    def __init__(self) -> None:
+        self.calls: list[list[str]] = []
+
+    def call(self, argv, capture=True):
+        self.calls.append(argv)
+
+
+@pytest.fixture
+def component(monkeypatch):
+    monkeypatch.syspath_prepend(str(ROOT / "deploy"))
+    return importlib.import_module("component")
+
+
+def test_the_check_compares_opa_with_the_shipped_hash_without_written_policies(component):
+    kube = _Kube()
+    component.check_policy(kube, types.SimpleNamespace(namespace="dg"), "abc123")
+    (argv,) = kube.calls
+    assert argv[:4] == ["-n", "dg", "exec", "deployment/data-governance-leg-ready"]
+    assert argv[-1] == "abc123"
+
+
+def test_the_check_compares_opa_with_the_api_s_stored_policy_with_written_policies(component):
+    kube = _Kube()
+    component.check_policy(kube, types.SimpleNamespace(namespace="dg"), "abc123", written=True)
+    (argv,) = kube.calls
+    assert argv[:4] == ["-n", "dg", "exec", "deployment/data-governance-ui"]
+    assert argv[-1] == component.WRITTEN_POLICY_CHECK and "abc123" not in argv
+    assert "verify_published" in component.WRITTEN_POLICY_CHECK

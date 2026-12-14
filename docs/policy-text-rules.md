@@ -468,7 +468,13 @@ the risk engine and the alerts read, so the three never disagree; restart them a
 `ui` Deployment) the endpoints of sections 2 and 3, each write needing a writer's token (section 2), and makes the API
 OPA's policy source: it publishes the stored rules (the shipped catalogue until an organisation policy is written) at
 start and on each write, under `RISK_OPA_POLICY_ID` (`data_governance`), to `RISK_OPA_BASE_URL`. OPA must then load no
-policy of its own from `/policies` (the `opa-policy` ConfigMap), or the two modules collide; the API must be allowed
+policy of its own from `/policies` (the `opa-policy` ConfigMap), or the two modules collide (OPA refuses them with
+`multiple default rules`): the component installer, when the API it renders has the switch on, starts OPA with no
+policy on disk (no `/policies` argument nor mount; the ConfigMap stays, for the catalogue the API reads), and its
+install and status checks compare the policy OPA serves with the one the API stores (composed from the shipped and
+written rules, checked from the API's pod), not with the shipped catalogue's hash; with a plain `kubectl apply`, drop
+OPA's `/policies` argument and its `policy` volume yourself. Until the API's first publish OPA has no policy and the
+engine's decisions are deferred (never an allow); the API must be allowed
 to reach OPA: OPA's ingress admits only leg-ready by default, so apply `deploy/k8s/written-policies/opa-ingress-api.yaml`
 beside it (the component installer adds the same peer itself when the API it renders has the switch on). With the switch off no entry can be written, and the engine's catalogue
 is the operator's file and the whitelist alone: entries written while it was on are not read, and decide nothing. The

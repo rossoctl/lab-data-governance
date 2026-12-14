@@ -19,7 +19,7 @@ from pathlib import Path
 import yaml
 
 from component_access import Access
-from component_resources import OWNER, PART_OF, POSTGRES, RECORD, load_config, render, resource_key
+from component_resources import API, OWNER, PART_OF, POSTGRES, RECORD, load_config, render, resource_key, written_policies_on
 from image_delivery import Images, InstallError, image_name, kind_cluster_name, run
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -203,7 +203,28 @@ def policy(root: Path, installation: str, namespace: str) -> tuple[dict, str]:
     }, digest
 
 
-def check_policy(kube: Kubernetes, args, expected: str) -> None:
+# With written policies on: run in dg's API pod, which stores the policy OPA must serve, and
+# which OPA's ingress admits (component_resources.opa_peers). It composes the stored policy and
+# compares OPA's with it (data_governance.risk.rules.written.verify_published), waiting for the
+# API's start-up publish.
+WRITTEN_POLICY_CHECK = (
+    "import os; from data_governance import db; db.configure(os.environ['DATABASE_URL'], min_size=0, max_size=1); "
+    "from data_governance.risk.rules import written; "
+    "digest=written.verify_published(); "
+    "print('OPA: stored policy '+digest[:12]+' and decision endpoint verified')"
+)
+
+
+def check_policy(kube: Kubernetes, args, expected: str, *, written: bool = False) -> None:
+    """OPA serves the policy it should, and its decision endpoint answers. With written policies
+    off, the compiled shipped catalogue (*expected*, its hash), from the leg-ready pod. With them
+    on, OPA loads no policy from disk and serves the one dg's API stores and publishes (the
+    shipped and written rules composed): compared with the API's stored policy, from the API's
+    pod (:data:`WRITTEN_POLICY_CHECK`), never with the shipped hash."""
+    if written:
+        kube.call(["-n", args.namespace, "exec", f"deployment/{API}", "--", "python", "-c", WRITTEN_POLICY_CHECK],
+                  capture=False)
+        return
     # Use a legitimate OPA caller. OPA's writable REST ingress admits the leg-ready
     # consumer, and dg's API only when it runs written policies (it publishes them,
     # component_resources.opa_peers); never broaden it for an installer probe: exec
@@ -431,7 +452,7 @@ class Installation:
                     kube.call(["-n", args.namespace, "rollout", "restart", "deployment/" + name], capture=False)
             for doc in deployments:
                 kube.wait("deployment", doc["metadata"]["name"], args.namespace, args.timeout)
-            check_policy(kube, args, self.policy_hash)
+            check_policy(kube, args, self.policy_hash, written=written_policies_on(self.docs))
             if args.for_rossoctl:
                 collector_tee(kube, args)
                 # A no-op tee refresh still needs a live collector. A scaled-to-
@@ -523,7 +544,7 @@ class Installation:
                         ready = False
         if ready:
             try:
-                check_policy(self.kube, self.args, self.saved["policy_sha256"])
+                check_policy(self.kube, self.args, self.saved["policy_sha256"], written=written_policies_on(self.docs))
                 self.access.verify_ui()
             except InstallError as exc:
                 print(str(exc))
