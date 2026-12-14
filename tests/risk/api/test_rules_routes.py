@@ -456,3 +456,51 @@ def test_changing_default_does_not_affect_the_explicit_limit_path(
     monkeypatch.setattr(config, "API_RISK_RULES_DEFAULT_LIMIT", 3)
     body = client.get("/risk/rules?limit=7").json()
     assert len(body["items"]) == 7
+
+
+# ---------------------------------------------------------------------------
+# #419's re-review: written rule ids (with "/") are addressable; the reads run off the loop
+# ---------------------------------------------------------------------------
+
+
+def test_a_rule_id_with_slashes_is_addressable(client, monkeypatch):
+    rules = {"org/R1": {"rule_id": "org/R1"}, "agent/team1:qa-bot/R1": {"rule_id": "agent/team1:qa-bot/R1"}}
+    monkeypatch.setattr(catalog, "get_rule", lambda rule_id, **_: rules.get(rule_id))
+    for rule_id in rules:
+        resp = client.get(f"/risk/rules/{rule_id}")
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["rule_id"] == rule_id
+    assert client.get("/risk/rules/org%2FR1").json()["rule_id"] == "org/R1"
+    assert client.get("/risk/rules/org/R9").status_code == 404
+
+
+def test_the_literal_routes_are_still_ahead_of_the_rule_id_path(client):
+    assert set(client.get("/risk/rules/categories").json()) == {"items"}
+    assert client.get("/risk/rules/schema").status_code == 200
+    assert client.get("/risk/rules/entity-types").status_code == 200
+
+
+def _off_the_loop(calls):
+    import asyncio
+
+    def check(*_args, **_kwargs):
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            calls.append("worker")
+        else:
+            calls.append("loop")
+    return check
+
+
+def test_the_served_rules_are_read_off_the_event_loop(client, monkeypatch):
+    calls: list[str] = []
+    real_get, real_served, real_counts = catalog.get_rule, catalog.served_source, catalog.category_counts
+    check = _off_the_loop(calls)
+    monkeypatch.setattr(catalog, "get_rule", lambda *a, **k: (check(), real_get(*a, **k))[1])
+    monkeypatch.setattr(catalog, "served_source", lambda *a, **k: (check(), real_served(*a, **k))[1])
+    monkeypatch.setattr(catalog, "category_counts", lambda *a, **k: (check(), real_counts(*a, **k))[1])
+    assert client.get("/risk/rules").status_code == 200
+    assert client.get("/risk/rules/categories").status_code == 200
+    client.get("/risk/rules/DG-001")
+    assert calls and set(calls) == {"worker"}, calls
