@@ -339,20 +339,31 @@ def _cut(text: str, limit: int) -> str:
 
 def _within(items: list[str], budget: int, noun: str) -> list[str]:
     """*items* in order while they fit *budget* bytes encoded; when some do not, they are
-    dropped and a last entry says how many (``…[2 more sentences]``)."""
-    kept: list[str] = []
-    for n, item in enumerate(items):
-        rest = len(items) - n
-        marker = f"…[{rest} more {noun}]"
-        if _encoded_size([*kept, item]) + (0 if rest == 1 else _encoded_size(marker) + 1) <= budget:
-            kept.append(item)
-            continue
-        while kept and _encoded_size([*kept, marker]) > budget:
-            kept.pop()
-            rest += 1
-            marker = f"…[{rest} more {noun}]"
-        return [*kept, marker]
-    return kept
+    dropped and a last entry says how many (``…[2 more sentences]``).
+
+    Linear in the items (#419's re-review): each item is encoded once, and a prefix's size is
+    the sum of its items' sizes, the separators and the brackets (a JSON list is exactly that),
+    so no growing prefix is encoded again. The result is checked against one final encode, and
+    shortened if it were ever over."""
+    sizes = [_encoded_size(item) for item in items]
+
+    def listed(total: int, count: int) -> int:  # a list of *count* entries whose sizes sum to *total*
+        return 2 + total + max(count - 1, 0)
+
+    if listed(sum(sizes), len(sizes)) <= budget:
+        return list(items)
+    kept, total = 0, 0
+    while kept < len(items):
+        marker = _encoded_size(f"…[{len(items) - kept - 1} more {noun}]")
+        if listed(total + sizes[kept] + marker, kept + 2) > budget:
+            break
+        total += sizes[kept]
+        kept += 1
+    out = [*items[:kept], f"…[{len(items) - kept} more {noun}]"]
+    while kept and _encoded_size(out) > budget:
+        kept -= 1
+        out = [*items[:kept], f"…[{len(items) - kept} more {noun}]"]
+    return out
 
 
 def _fit(record: dict[str, Any]) -> dict[str, Any]:

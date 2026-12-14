@@ -175,3 +175,64 @@ def test_labels_are_sorted_distinct_and_total() -> None:
     ]
     assert _labels(findings) == ["ID", "NUM", "a", "b"]
     assert _labels(None) == [] and _labels({"a": 1}) == []
+
+
+# --- the answer's budgets (#419's re-review: linear, and within the gate's wait) -----------------
+
+
+def _old_within(items, budget, noun):
+    """The quadratic version #420 shipped, kept as the oracle of what is kept."""
+    from data_governance.risk.api.verdict_routes import _encoded_size
+
+    kept = []
+    for n, item in enumerate(items):
+        rest = len(items) - n
+        marker = f"…[{rest} more {noun}]"
+        if _encoded_size([*kept, item]) + (0 if rest == 1 else _encoded_size(marker) + 1) <= budget:
+            kept.append(item)
+            continue
+        while kept and _encoded_size([*kept, marker]) > budget:
+            kept.pop()
+            rest += 1
+            marker = f"…[{rest} more {noun}]"
+        return [*kept, marker]
+    return kept
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_within_keeps_the_longest_prefix_that_fits_and_says_how_many_more(seed) -> None:
+    import random
+
+    from data_governance.risk.api.verdict_routes import _encoded_size, _within
+
+    rnd = random.Random(seed)
+    items = ["".join(rnd.choice('ab"\\漢é') for _ in range(rnd.randint(0, 30))) for _ in range(rnd.randint(0, 40))]
+    budget = rnd.randint(0, 900)
+    got = _within(items, budget, "rules")
+    if _encoded_size(items) <= budget:
+        assert got == items
+        return
+    *kept, marker = got
+    assert kept == items[: len(kept)] and marker == f"…[{len(items) - len(kept)} more rules]"
+    assert not kept or _encoded_size(got) <= budget
+    if len(kept) < len(items) - 1:  # one more item, with its own marker, would not fit
+        bigger = [*items[: len(kept) + 1], f"…[{len(items) - len(kept) - 1} more rules]"]
+        assert _encoded_size(bigger) > budget
+    assert len(kept) >= len(_old_within(items, budget, "rules")) - 1
+
+
+def test_fitting_a_large_quotation_is_far_below_the_gate_s_wait() -> None:
+    """The fixture of test_verdict_route's large-quotation case took 160-194 ms to fit against a 100 ms wait."""
+    import time
+
+    from data_governance.risk.api.verdict_routes import ANSWER_MAX_BYTES, _encoded_size, _fit
+
+    said = [f"Sentence {n}: " + "漢" * 40_000 for n in range(12)]
+    rules = [f"org/R{n}" for n in range(12)] + [f"org/a-rule-with-a-long-identifier-{n:05d}-" + "x" * 24
+                                                 for n in range(1500)]
+    record = {"state": "decided", "verdict": "block", "rules": rules, "sentences": said, "labels": []}
+    start = time.perf_counter()
+    fitted = _fit(record)
+    elapsed = time.perf_counter() - start
+    assert _encoded_size(fitted) <= ANSWER_MAX_BYTES
+    assert elapsed < 0.02, f"{elapsed * 1000:.0f} ms"
