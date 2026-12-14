@@ -25,7 +25,9 @@ from data_governance import json_numbers
 
 from data_governance.processors.classification import attempts
 
-from . import content_view, live, native_analysis, native_detail, navigation, observations, protocol, store
+from . import (
+    content_view, live, native_analysis, native_detail, navigation, observations, protocol, session_interactions, store,
+)
 from .location import Location
 from .protocol import CaptureError
 
@@ -300,7 +302,63 @@ def _history_reply(
 def _session_links(source: str, session: str) -> dict:
     parent = _source_link(source)
     url = f"{parent}/sessions/{session}"
-    return {"self": url, "source": parent, "threads": f"{url}/threads", "exchanges": f"{url}/exchanges"}
+    return {
+        "self": url, "source": parent, "threads": f"{url}/threads", "exchanges": f"{url}/exchanges",
+        "interactions": f"{url}/interactions",
+    }
+
+
+def _session_interactions_read(request: Request) -> Response:
+    source = _source_id(request)
+    path = request.url.path
+    scope = dict(request.path_params) | {"view": "session_interactions"}
+    links = {"self": path, "current": path, "source": _source_link(source)}
+    try:
+        session = UUID(scope["session_id"])
+    except ValueError:
+        return _metadata_error(scope, links, "not_found", 404)
+    links["session"] = _session_links(source, session.hex)["self"]
+
+    scope_key = _token(scope, path, "observation")
+    token = None
+    try:
+        limit, offset, previous = _page_request(request, scope_key, default=50, maximum=200)
+        records = session_interactions.read(source, session)
+        if records is None:
+            return _metadata_error(scope, links, "not_found", 404)
+        token = _token(scope_key, session_interactions.change_state(records))
+        if offset and previous != token:
+            return _metadata_error(scope, links, "read_changed", 409, token=token)
+    except CaptureError as exc:
+        return _metadata_error(scope, links, exc.code, exc.status, token=token)
+
+    if request.query_params.get("expected_change_token", token) != token:
+        return _metadata_error(scope, links, "read_changed", 409, token=token)
+    items = []
+    for row in records[offset:offset + limit]:
+        item = {
+            "id": row.id, "summary": row.summary,
+            "first_observed_at": row.first_observed_at.isoformat() if row.first_observed_at else None,
+            "caller": {"id": row.caller_id, "display_name": row.caller_name},
+            "callee": {"id": row.callee_id, "display_name": row.callee_name},
+            "depth": row.depth, "display_parent_id": row.display_parent_id, "relationship": row.relationship,
+            "links": {"detail": native_detail.interaction_link(source, row.id)},
+        }
+        if row.spawned_agent_name is not None:
+            item["spawned_agent_name"] = row.spawned_agent_name
+        items.append(item)
+    continuation = None
+    if offset + limit < len(records):
+        continuation = _cursor(scope_key, token, offset + limit)
+        links["next"] = path + "?" + urlencode({"limit": limit, "cursor": continuation})
+    return _metadata_reply(request, {
+        "items": items, "page": _page(limit, len(items), continuation), "scope": scope, "links": links,
+    }, token)
+
+
+@_source_read("session_interactions")
+async def _session_interactions(request: Request) -> Response:
+    return await asyncio.to_thread(_session_interactions_read, request)
 
 
 def _thread_links(source: str, session: str, thread: str) -> dict:
@@ -1228,6 +1286,7 @@ def routes() -> list[Route]:
         Route(_SESSION, _catalogue_endpoint("sessions", detail=True), methods=["GET"]),
         Route(_THREADS, _catalogue_endpoint("threads"), methods=["GET"]),
         Route(_THREAD, _catalogue_endpoint("threads", detail=True), methods=["GET"]),
+        Route(_SESSION + "/interactions", _session_interactions, methods=["GET"]),
         Route(_SESSION + "/exchanges", _catalogue_endpoint("exchanges"), methods=["GET"]),
         Route(_THREAD + "/exchanges", _catalogue_endpoint("exchanges"), methods=["GET"]),
         Route(_EXCHANGE + "/events", _exchange_events, methods=["GET"]),
