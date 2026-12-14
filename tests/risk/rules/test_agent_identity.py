@@ -377,11 +377,11 @@ class _Scripted:
         step = self.scripts[which].pop(0)
         if isinstance(step, Exception):
             raise step
-        enforcement, version = step
+        enforcement, version, *revision = step  # (enforcement, version[, revision])
         rule = ("agent/team1:reviewer/R1" if which else "org/R1") if enforcement == "block" else "0000"
         return OpaDecision(risk_level="high" if enforcement == "block" else "low", enforcement_type=enforcement,
                            allowed_actions=[], explanation=None, triggered_rules=[rule], confidence=1.0,
-                           policy_version=version)
+                           policy_version=version, policy_revision=revision[0] if revision else None)
 
 
 def _held_evidence(dsn: str):
@@ -558,3 +558,24 @@ def test_a_verified_written_refusal_stands_when_the_callee_s_request_fails(confi
     monkeypatch.setattr(compute, "gather_evidence", lambda _id: evidence)
     monkeypatch.setattr(destinations, "current", lambda: destinations.default_catalogue(["*.svc.cluster.local"]))
     assert compute.prepare_early_block(_interaction_id(TRACE, _HELD), opa_client=_WrittenMaskThenFails()) is not None
+
+
+def test_two_policies_stating_one_version_are_told_apart_by_their_revision(configured_db) -> None:
+    """#420 review 3, 3: a publication between the two requests of a policy that keeps its name and version
+    (Test@v1 both times) is seen by the revision: both are asked again, and when they still differ the stricter
+    combination is kept and not cached."""
+    evidence = _held_evidence(configured_db)
+    opa = _Scripted([("allow", "Test@v1", "r1"), ("allow", "Test@v1", "r1")],
+                    [("block", "Test@v1", "r2"), ("block", "Test@v1", "r2")])
+    decision, _tier = _decide_with(opa, evidence)
+    assert opa.asked == [False, True, False, True]
+    assert decision.enforcement_type == "block"
+    assert _cached_rows(configured_db) == 0
+
+
+def test_two_answers_from_one_revision_are_cached(configured_db) -> None:
+    evidence = _held_evidence(configured_db)
+    opa = _Scripted([("allow", "Test@v1", "r1")], [("block", "Test@v1", "r1")])
+    decision, _tier = _decide_with(opa, evidence)
+    assert opa.asked == [False, True]
+    assert decision.enforcement_type == "block" and _cached_rows(configured_db) == 1

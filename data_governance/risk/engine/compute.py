@@ -165,6 +165,11 @@ class Decision(oi.PolicyDecision):
     # migration 0036), stored with the decision and with the record: the verdict service tells
     # a written rule by it, never by its id (:mod:`data_governance.risk.refusal`).
     rule_origins: dict[str, str] = dataclasses.field(default_factory=dict)
+    # The revision of the compiled policy that answered (OPA's ``policy_revision``: a digest of
+    # the module, sentry's ``rego.policy_revision``), distinct for two policies that compile
+    # differently even when they state one ``policy_version`` (#420 review 3, 3). ``None`` for
+    # a policy compiled before it was stated, and for a decision read from the cache.
+    policy_revision: str | None = dataclasses.field(default=None, compare=False)
     # Every policy version the decision was made from, when it is more than one: a held
     # call's two answers came from two revisions (a publication between the two requests,
     # asked again once and still different; :func:`_ask_inputs`). Recorded in the record's
@@ -348,6 +353,7 @@ def _combined(verified: oi.PolicyDecision, by_host: oi.PolicyDecision,
         triggered_rules=fired,
         confidence=winner.confidence,
         policy_version=winner.policy_version,
+        policy_revision=getattr(winner, "policy_revision", None),
         rule_sentences=sentences,
         rule_origins={rule: origins[rule] for rule in fired if rule in origins},
         policy_versions=versions if len(versions) > 1 else (),
@@ -356,8 +362,11 @@ def _combined(verified: oi.PolicyDecision, by_host: oi.PolicyDecision,
 
 
 def _one_revision(answers: list[oi.PolicyDecision]) -> bool:
-    """Whether every one of *answers* came from one policy: the same ``policy_version``."""
-    return len({a.policy_version for a in answers}) <= 1
+    """Whether every one of *answers* came from one compiled policy: the same ``policy_version``
+    and the same ``policy_revision`` (#420 review 3, 3: a writer can replace its rules and keep
+    its policy's name and version, so the version alone does not tell two policies apart; an
+    answer that states no revision differs from one that does)."""
+    return len({(a.policy_version, getattr(a, "policy_revision", None)) for a in answers}) <= 1
 
 
 def _try_ask(opa_client: OpaClient, interaction_id: str, opa_input: dict) -> Decision | None:
@@ -388,7 +397,8 @@ def _ask_inputs(opa_client: OpaClient, interaction_id: str, inputs: _Inputs) -> 
     fallback, and an observed refusal is never discarded.
 
     **Two revisions** (#419's re-review): when the two answers name different
-    ``policy_version`` values (a publication between the requests), both are asked again
+    ``policy_version`` or ``policy_revision`` values (a publication between the requests; the
+    revision tells apart two policies that state one version), both are asked again
     once. Each answer is kept as it arrives (#420 review 3, 1): when both are answered and
     name one revision, they are the decision; otherwise every answer received, the first two
     and whichever of the second two came back, is combined (:func:`_combined`: the stricter of
@@ -437,6 +447,7 @@ def _ask(opa_client: OpaClient, interaction_id: str, opa_input: dict) -> Decisio
         triggered_rules=opa_decision.triggered_rules,
         confidence=opa_decision.confidence,
         policy_version=opa_decision.policy_version,
+        policy_revision=getattr(opa_decision, "policy_revision", None),
         rule_sentences={k: said[k] for k in opa_decision.triggered_rules if k in said},
         rule_origins={k: origins[k] for k in opa_decision.triggered_rules if k in origins},
     )
