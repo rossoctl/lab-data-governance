@@ -14,6 +14,10 @@ function Observed({ value }: { value?: string | null }) {
   return value ? <time dateTime={value}>{new Date(value).toLocaleString()}</time> : '—';
 }
 
+function sourceType(value?: string) {
+  return value === 'cortex' ? 'Cortex' : value ?? '—';
+}
+
 function count(value: number | undefined, unit: string) {
   return value === undefined ? '—' : `${value.toLocaleString()} ${unit}${value === 1 ? '' : 's'}`;
 }
@@ -90,7 +94,7 @@ export function SourceCatalogue({ url, kind }: { url: string; kind: 'source' | '
   const fields: [string, ReactNode][] = [];
   if (item) {
     if (isSource) {
-      fields.push(['Type', item.source_type ?? '—'], ['Source ID', <code>{item.id}</code>],
+      fields.push(['Type', sourceType(item.source_type)], ['Source ID', <code>{item.id}</code>],
         ['Sessions', count(item.counts?.sessions, 'session')]);
     } else {
       fields.push(['Reported session ID', <code>{item.reported_id ?? '—'}</code>],
@@ -134,7 +138,7 @@ export function SourceCatalogue({ url, kind }: { url: string; kind: 'source' | '
                             </Button>
                           </Td>
                           <Td dataLabel={columns[1]}>
-                            {isSource ? row.source_type ?? '—' : count(row.counts?.threads, 'thread')}
+                            {isSource ? sourceType(row.source_type) : count(row.counts?.threads, 'thread')}
                           </Td>
                           <Td dataLabel={columns[2]}>
                             {isSource ? count(row.counts?.sessions, 'session') : count(row.counts?.exchanges, 'exchange')}

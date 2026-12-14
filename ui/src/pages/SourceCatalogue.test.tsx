@@ -68,6 +68,7 @@ it('selects Source and Session rows without navigating, and keeps their selectio
   const source = await screen.findByRole('row', { name: /Bookshop pilot/ });
   const name = within(source).getByRole('button', { name: 'Bookshop pilot' });
   expect(within(source).getByText('1 session')).toBeVisible();
+  expect(within(source).getByText('Cortex')).toBeVisible();
   expect(screen.getByText('0 sessions')).toBeVisible();
 
   await user.click(within(source).getByText('1 session'));
@@ -75,6 +76,8 @@ it('selects Source and Session rows without navigating, and keeps their selectio
   expect(source).toHaveAttribute('aria-selected', 'true');
   const sourcePanel = screen.getByRole('complementary', { name: 'Source details' });
   expect(await within(sourcePanel).findByText('Codex 1.0')).toBeVisible();
+  expect(within(sourcePanel).getByText('Cortex')).toBeVisible();
+  expect(within(sourcePanel).getByText('cortex')).toBeVisible();
   expect(within(sourcePanel).getByRole('link', { name: 'Open source' })).toHaveAttribute('href', '/sources/cortex');
 
   await user.click(within(sourcePanel).getByRole('button', { name: 'Close details' }));
