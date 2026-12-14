@@ -482,17 +482,22 @@ export function SourceNativeDetail({ url, legacyRecord, onClose, focusOnOpen = f
   const continuation = useSourceRead<Interaction | Entity>(page);
   const legacyRead = legacyRecord ? legacyEvidenceRead(legacyRecord, url, parameters.get('evidence_page')) : undefined;
   const translation = useSourceRead<Interaction>(first.isSuccess ? legacyRead : undefined, { onDemand: true });
+  const currentPage = translation.data?.links.current;
+  const translatedPage = currentPage?.startsWith(url + '?') ? currentPage : undefined;
+  const invalidLegacyPage = (translation.error?.status === 400 && translation.error.code === 'invalid_page') ||
+    (translation.error?.status === 409 && translation.error.code === 'read_changed');
+  const awaitingTranslation = legacyRead && (translation.isPending || translation.isFetching);
+  const translationBlocked = legacyRead && !translatedPage && !invalidLegacyPage;
   useEffect(() => {
-    if (!legacyRecord || !first.isSuccess || first.isFetching || (legacyRead && translation.isPending)) return;
+    if (!legacyRecord || !first.isSuccess || first.isFetching || awaitingTranslation || translationBlocked) return;
     const next = new URLSearchParams(parameters);
     next.set('record', url);
     if (!page) {
-      const current = translation.data?.links.current;
-      if (current?.startsWith(url + '?')) next.set('evidence_page', current);
+      if (translatedPage) next.set('evidence_page', translatedPage);
       else next.delete('evidence_page');
     }
     setParameters(next, { replace: true, preventScrollReset: true, state });
-  }, [legacyRecord, first.isSuccess, first.isFetching, legacyRead, translation.isPending, translation.data,
+  }, [legacyRecord, first.isSuccess, first.isFetching, awaitingTranslation, translationBlocked, translatedPage,
     page, parameters, url, setParameters, state]);
   const base = first.data as NativeEnvelope<Interaction | Entity> | undefined;
   const current = (page ? continuation.data : legacyRead ? undefined : first.data) as NativeEnvelope<Interaction | Entity> | undefined;
@@ -551,7 +556,12 @@ export function SourceNativeDetail({ url, legacyRecord, onClose, focusOnOpen = f
           <Title headingLevel="h4" size="md">
             {session ? 'Session evidence' : 'Source evidence'} ({facts?.evidence?.count ?? baseFacts.evidence?.count ?? 0})
           </Title>
-          {(legacyRead || (page && continuation.isPending)) && <Spinner aria-label="Loading evidence" />}
+          {(awaitingTranslation || (page && continuation.isPending)) && <Spinner aria-label="Loading evidence" />}
+          {translationBlocked && !awaitingTranslation && (
+            <Alert isInline variant="warning" title={translation.error?.message ?? 'The saved evidence page could not be loaded.'}>
+              <Button variant="secondary" onClick={() => void translation.refetch()}>Retry evidence page</Button>
+            </Alert>
+          )}
           {page && continuation.isError && <Alert isInline variant="warning" title={continuation.error.message} />}
           <ul>{facts?.evidence?.items.map(item => <EvidenceLinks key={item.id} item={item} />)}</ul>
           <Paging active={page} next={current?.links.evidence_next} setPage={setPage} />

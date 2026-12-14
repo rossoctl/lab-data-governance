@@ -188,7 +188,18 @@ test('inspect a returning thread and follow its exchanges and interactions', asy
   const oldEvidenceBookmark = new URL(selected);
   oldEvidenceBookmark.searchParams.set('record', oldOpening);
   oldEvidenceBookmark.searchParams.set('evidence_page', oldPage);
+  await page.route(
+    url => url.pathname === `${session}/interactions/${openingId}` && url.searchParams.has('legacy_evidence_cursor'),
+    route => route.fulfill({
+      status: 503,
+      json: { error: { code: 'capture_storage_unavailable', message: 'Capture storage is unavailable.' } },
+    }),
+    { times: 1 },
+  );
   await page.goto(oldEvidenceBookmark.href);
+  await expect(detail.getByRole('heading', { name: /Capture storage is unavailable\./ })).toBeVisible();
+  await expect(page).toHaveURL(oldEvidenceBookmark.href);
+  await detail.getByRole('button', { name: 'Retry evidence page' }).click();
   await expect(detail.getByRole('button', { name: 'First page' })).toBeVisible();
   const evidenceItems = detail.getByRole('heading', { name: /^Session evidence/ }).locator('..').getByRole('listitem');
   await expect(evidenceItems).toHaveCount(1);
