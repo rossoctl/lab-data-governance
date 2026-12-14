@@ -353,3 +353,14 @@ def test_an_invalid_agent_in_the_path_never_hides_the_body_s_errors(client):
     errors = response.json()["errors"]
     assert any("is not namespace/name" in e for e in errors) and any("confidence" in e for e in errors), errors
 
+
+
+def test_independent_errors_in_one_rule_are_all_returned(client):
+    """A missing source_text and an unknown regulatory tag in one rule: both named."""
+    rule = _rule(data_items=[{"regulatory_tags": ["NOT-A-TAG"]}])
+    del rule["source_text"]
+    response = client.put(ORG, json=_write(rule))
+    assert response.status_code == 422, response.text
+    errors = response.json()["errors"]
+    assert any("source_text" in e for e in errors), errors
+    assert any("NOT-A-TAG" in e for e in errors), errors
