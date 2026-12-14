@@ -160,10 +160,24 @@ class Decision(oi.PolicyDecision):
     the request, never a later policy's."""
 
     rule_sentences: dict[str, str] = dataclasses.field(default_factory=dict)
+    # Every policy version the decision was made from, when it is more than one: a held
+    # call's two answers came from two revisions (a publication between the two requests,
+    # asked again once and still different; :func:`_ask_inputs`). Recorded in the record's
+    # ``opa_policy_versions_used``. Empty: the one ``policy_version``.
+    policy_versions: tuple[str, ...] = ()
     # Whether the decision may be cached (``interaction_policy_decisions``): not when it is
     # only part of the answer (a held call whose second request failed after the verified
-    # one blocked). It is asked again on the next computation.
+    # one blocked) nor when its answers came from two revisions. Either is asked again on
+    # the next computation.
     cacheable: bool = dataclasses.field(default=True, compare=False)
+
+
+def _versions_of(decision: oi.PolicyDecision) -> list[str]:
+    """The policy versions *decision* was made from, sorted, each once."""
+    versions = getattr(decision, "policy_versions", None) or ()
+    if not versions and decision.policy_version:
+        versions = (decision.policy_version,)
+    return sorted(set(versions))
 
 
 def _sentences_of(decision: oi.PolicyDecision) -> dict[str, str]:
@@ -276,11 +290,14 @@ def _combined(verified: oi.PolicyDecision, by_host: oi.PolicyDecision) -> Decisi
     the verified answer's first, with their sentences. The winning answer's explanation,
     actions and confidence are kept. So a callee's rule that only raises the risk level is
     recorded, and a rule the verified flow fired (one the callee's exemption would have
-    dropped) is never lost from the record."""
+    dropped) is never lost from the record. Two answers from two policy revisions (a
+    publication between the requests) are combined the same way, the stricter of each field,
+    and both versions are kept (``policy_versions``); the decision is then not cached."""
     winner = oi.strictest([by_host, verified])[0]
     fired = list(dict.fromkeys([*verified.triggered_rules, *by_host.triggered_rules]))
     if any(rule != FALLBACK_RULE_ID for rule in fired):
         fired = [rule for rule in fired if rule != FALLBACK_RULE_ID]
+    versions = tuple(sorted({*_versions_of(verified), *_versions_of(by_host)}))
     return Decision(
         risk_level=oi.severity_max(verified.risk_level, by_host.risk_level, order=RISK_LEVEL_ORDER),
         enforcement_type=winner.enforcement_type,
@@ -290,6 +307,8 @@ def _combined(verified: oi.PolicyDecision, by_host: oi.PolicyDecision) -> Decisi
         confidence=winner.confidence,
         policy_version=winner.policy_version,
         rule_sentences={**_sentences_of(by_host), **_sentences_of(verified)},
+        policy_versions=versions if len(versions) > 1 else (),
+        cacheable=len(versions) <= 1,
     )
 
 
@@ -308,7 +327,12 @@ def _ask_inputs(opa_client: OpaClient, interaction_id: str, inputs: _Inputs) -> 
     restrictive rules were not asked, so the error is raised, and the tier is undecided as
     when the verified request fails (the engine defers it; a gate waiting on it applies its
     configured fallback). Failing closed: the tier is never more permissive than that
-    fallback, and an observed refusal is never discarded."""
+    fallback, and an observed refusal is never discarded.
+
+    **Two revisions** (#419's re-review): when the two answers name different
+    ``policy_version`` values (a publication between the requests), both are asked again
+    once; if they still differ, the stricter combination is kept with both versions
+    recorded (:func:`_combined`), and not cached."""
     verified, by_host = inputs
     decision = _ask(opa_client, interaction_id, verified)
     if by_host is None:
@@ -319,6 +343,13 @@ def _ask_inputs(opa_client: OpaClient, interaction_id: str, inputs: _Inputs) -> 
         if decision.enforcement_type == "block":
             return dataclasses.replace(decision, cacheable=False)
         raise
+    if other.policy_version != decision.policy_version:
+        try:
+            decision, other = _ask(opa_client, interaction_id, verified), _ask(opa_client, interaction_id, by_host)
+        except OpaError:
+            # Asked again and not answered: the first two answers stand, combined, with both
+            # revisions recorded.
+            pass
     return _combined(decision, other)
 
 
@@ -535,9 +566,7 @@ def _record_params(
         "classification_summary": (
             json.loads(json.dumps(classification_summary, sort_keys=True, default=str))
         ),
-        "opa_policy_versions_used": (
-            sorted([decision.policy_version]) if decision.policy_version else []
-        ),
+        "opa_policy_versions_used": _versions_of(decision),
         "overall_confidence": str(confidence) if confidence is not None else None,
         "rule_sentences": _sentences_of(decision),
     }
@@ -553,9 +582,7 @@ def _record_params(
         "triggered_rule_ids": fired_rule_ids,
         "legs_evidenced": legs_evidenced,
         "classification_summary": json.dumps(classification_summary, default=str),
-        "opa_policy_versions_used": (
-            [decision.policy_version] if decision.policy_version else []
-        ),
+        "opa_policy_versions_used": _versions_of(decision),
         "overall_confidence": str(confidence) if confidence is not None else None,
         "rule_sentences": json.dumps(_sentences_of(decision)),
     }

@@ -413,3 +413,36 @@ def test_any_other_verified_answer_is_undecided_when_the_callee_s_request_fails(
     with pytest.raises(OpaError):
         compute.prepare_early_block(_interaction_id(TRACE, _HELD),
                                     opa_client=_Scripted([("mask", "v1")], [OpaTimeoutError("slow")]))
+
+
+def test_two_answers_from_two_revisions_are_asked_again_once(configured_db) -> None:
+    evidence = _held_evidence(configured_db)
+    opa = _Scripted([("allow", "v1"), ("allow", "v2")], [("block", "v2"), ("block", "v2")])
+    decision, _tier = _decide_with(opa, evidence)
+    assert opa.asked == [False, True, False, True]
+    assert decision.policy_version == "v2" and decision.policy_versions == ()
+    assert decision.enforcement_type == "block"
+    assert _cached_rows(configured_db) == 1
+
+
+def test_two_answers_still_from_two_revisions_keep_the_stricter_and_both_versions(configured_db) -> None:
+    evidence = _held_evidence(configured_db)
+    opa = _Scripted([("allow", "v1"), ("allow", "v1")], [("block", "v2"), ("block", "v2")])
+    decision, _tier = _decide_with(opa, evidence)
+    assert opa.asked == [False, True, False, True]
+    assert decision.enforcement_type == "block" and decision.policy_versions == ("v1", "v2")
+    assert _cached_rows(configured_db) == 0
+    params, normalized = compute._record_params(
+        interaction_id=evidence.interaction_id, trace_id=evidence.trace_id, parent_interaction_id=None,
+        caller_entity_id=evidence.caller_entity_id, callee_entity_id=evidence.callee_entity_id, legs=evidence.legs,
+        classifications=evidence.classifications, decision=decision)
+    assert params["opa_policy_versions_used"] == normalized["opa_policy_versions_used"] == ["v1", "v2"]
+
+
+def test_two_revisions_asked_again_and_not_answered_keep_the_first_answers(configured_db) -> None:
+    from sentry.data_rules.opa import OpaTimeoutError
+
+    evidence = _held_evidence(configured_db)
+    opa = _Scripted([("allow", "v1"), OpaTimeoutError("slow")], [("block", "v2")])
+    decision, _tier = _decide_with(opa, evidence)
+    assert decision.enforcement_type == "block" and decision.policy_versions == ("v1", "v2")
