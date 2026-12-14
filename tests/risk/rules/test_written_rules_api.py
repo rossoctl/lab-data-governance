@@ -328,3 +328,24 @@ def test_a_shape_error_never_hides_another_rule_s_schema_error(client):
     errors = response.json()["errors"]
     assert any(e.startswith("rules[0]") for e in errors), errors
     assert any(e.startswith("rules/1/rule_decision/confidence") for e in errors), errors
+
+
+# --- every reason, the path's agent and one rule's (#420 review 3, 10) ------------------------------------
+
+
+def test_an_invalid_agent_in_the_path_never_hides_the_body_s_errors(client):
+    """The path's agent is refused, and the body is still checked: one 422 with every reason."""
+    rule = _rule()
+    rule["rule_decision"] = {**rule["rule_decision"], "confidence": 7}
+    response = client.put(_agent_path("Not_A_Namespace/qa-bot"), json=_write(rule, scope=_agent_scope("team1/qa-bot")))
+    assert response.status_code == 422, response.text
+    errors = response.json()["errors"]
+    assert any("is not namespace/name" in e for e in errors), errors
+    assert any(e.startswith("rules/0/rule_decision/confidence") for e in errors), errors
+    assert not any(e.startswith("scope must be") for e in errors), errors
+    # A body with no agent in its scope is still checked for its rules.
+    response = client.put(_agent_path("Not_A_Namespace/qa-bot"), json=_write(rule, scope={"kind": "agent"}))
+    assert response.status_code == 422, response.text
+    errors = response.json()["errors"]
+    assert any("is not namespace/name" in e for e in errors) and any("confidence" in e for e in errors), errors
+

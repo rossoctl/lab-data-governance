@@ -110,7 +110,17 @@ def _refused(errors: list[str]) -> Response:
     return Response(json.dumps({**body, "errors": errors}), status_code=422, media_type="application/json")
 
 
-async def _put_rules(request: Request, scope_kind: str, agent_name: str = "") -> Response:
+def _scope_agent(body: Any) -> str:
+    """The agent a write's own scope names, stored (``namespace:name``), or ``""``."""
+    scope = body.get("scope") if isinstance(body, dict) else None
+    named = scope.get("processing_agents") if isinstance(scope, dict) else None
+    return named[0] if isinstance(named, list) and len(named) == 1 and isinstance(named[0], str) else ""
+
+
+async def _put_rules(request: Request, scope_kind: str, agent_name: str = "",
+                     path_errors: tuple[str, ...] = ()) -> Response:
+    """One write. *path_errors*: why the path's agent is refused; the body is still read and
+    checked, so the 422 names every reason, the path's and the body's (#420 review 3, 10)."""
     writer = _writer(request)
     if isinstance(writer, Response):
         return writer
@@ -123,10 +133,18 @@ async def _put_rules(request: Request, scope_kind: str, agent_name: str = "") ->
     if "writer" in body and body["writer"] != writer:
         return _forbidden("the body's writer is not the token's: a writer writes as itself")
     body, errors = agents.stored_body(body)  # namespace/name as stored, namespace:name
+    errors = [*path_errors, *errors]
     if errors:
         # Every reason at once (#419's re-review, P3): an agent named otherwise than
-        # namespace/name never hides another rule's error, which the write check names.
-        return _refused(errors + await run_in_threadpool(_write_errors, body, writer, scope_kind, agent_name, errors))
+        # namespace/name never hides another rule's error, which the write check names. With
+        # the path's agent refused, the body is checked as a write for the agent its own scope
+        # names (its scope is then not reported as the path's mismatch).
+        checked_as = _scope_agent(body) if path_errors else agent_name
+        if path_errors and not checked_as:
+            return _refused(errors + await run_in_threadpool(
+                _write_errors, {**body, "scope": {"kind": written.ORGANISATION}}, writer, written.ORGANISATION, "",
+                errors))
+        return _refused(errors + await run_in_threadpool(_write_errors, body, writer, scope_kind, checked_as, errors))
     try:
         new = await run_in_threadpool(_write_owned, body, writer=writer, scope_kind=scope_kind,
                                       agent_name=agent_name)
@@ -162,7 +180,8 @@ async def _agent_handler(request: Request) -> Response:
         agent = agents.stored(f"{request.path_params['namespace']}/{request.path_params['name']}")
     except agents.AgentNameRefused as exc:
         if request.method == "PUT":
-            return _refused([str(exc)])
+            # The body is still checked: one 422 with every reason (#420 review 3, 10).
+            return await _put_rules(request, written.AGENT, "", path_errors=(str(exc),))
         return http.error_response(http.ApiError("bad request", str(exc)))
     if request.method == "PUT":
         return await _put_rules(request, written.AGENT, agent)
