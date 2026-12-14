@@ -132,11 +132,15 @@ test('inspect a returning thread and follow its exchanges and interactions', asy
   await expect(detail).toBeFocused();
   const selected = page.url();
   await capture('another-session', root, undefined, undefined, instance + '-other');
+  let siblingRecord = '';
   await expect.poll(async () => {
     const sessions = await request.get(`${source}/sessions?limit=100`);
     const other = (await sessions.json()).items.find((item: { reported_id: string }) => item.reported_id === instance + '-other');
     if (!other) return 0;
-    return (await (await request.get(other.links.interactions)).json()).items.length;
+    const { items } = await (await request.get(other.links.interactions)).json();
+    if (!items.length) return 0;
+    siblingRecord = `${source}/interactions/${items[0].id}`;
+    return items.length;
   }).toBe(1);
   await page.getByRole('button', { name: 'Refresh interactions' }).click();
   await expect(page).toHaveURL(selected);
@@ -159,6 +163,21 @@ test('inspect a returning thread and follow its exchanges and interactions', asy
   await page.goBack();
   await expect(page).toHaveURL(selected);
 
+  const siblingBookmark = new URL(selected);
+  siblingBookmark.searchParams.set('record', siblingRecord);
+  await page.goto(siblingBookmark.href);
+  await expect(page.getByText('The requested resource is unavailable in this scope.', { exact: true })).toBeVisible();
+  await expect(detail).toHaveCount(0);
+  await expect(original).toHaveCount(0);
+
+  const scopedBookmark = new URL(selected);
+  const interactionId = scopedBookmark.searchParams.get('record')!.split('/').at(-1)!;
+  expect(scopedBookmark.searchParams.get('record')).toBe(`${session}/interactions/${interactionId}`);
+  scopedBookmark.searchParams.set('record', `${source}/interactions/${interactionId}`);
+  await page.goto(scopedBookmark.href);
+  await expect(laterReviewer.getByRole('link')).toHaveAttribute('aria-current', 'true');
+  await expect(original).toBeVisible();
+
   const bareBookmark = new URL(selected);
   bareBookmark.pathname = bareBookmark.pathname.slice(0, -'/interactions'.length);
   await page.goto(bareBookmark.href);
@@ -167,6 +186,7 @@ test('inspect a returning thread and follow its exchanges and interactions', asy
 
   const legacyBookmark = new URL(selected);
   legacyBookmark.pathname = '/ui/sources/cortex';
+  legacyBookmark.searchParams.set('record', `${source}/interactions/${interactionId}`);
   legacyBookmark.searchParams.set('session', session.split('/').at(-1)!);
   await page.goto(legacyBookmark.href);
   await expect(laterReviewer.getByRole('link')).toHaveAttribute('aria-current', 'true');

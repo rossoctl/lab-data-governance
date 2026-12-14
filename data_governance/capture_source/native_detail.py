@@ -17,8 +17,11 @@ from .native_analysis import entity_lineage_link, interaction_links
 from .session_interactions import SESSION_EXCHANGES
 
 
-def interaction_link(source_id: str, interaction_id: str) -> str:
-    return f"/api/sources/{source_id}/interactions/{interaction_id}"
+def interaction_link(source_id: str, interaction_id: str, session_id: UUID | None = None) -> str:
+    root = f"/api/sources/{source_id}"
+    if session_id is not None:
+        root += f"/sessions/{session_id.hex}"
+    return f"{root}/interactions/{interaction_id}"
 
 
 def entity_link(source_id: str, entity_id: str, session_id: UUID | None = None) -> str:
@@ -380,7 +383,7 @@ class Browse:
                 "source_id": self.source_id,
                 "evidence_count": by_id.get(native_id, 0),
                 "links": {"detail": entity_link(self.source_id, native_id, self.session_id) if plural == "entities"
-                          else interaction_link(self.source_id, native_id)},
+                          else interaction_link(self.source_id, native_id, self.session_id)},
             }
             for native_id in ids
         }

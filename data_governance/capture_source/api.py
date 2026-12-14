@@ -372,7 +372,7 @@ def _session_interactions_read(request: Request) -> Response:
             "caller": {"id": row.caller_id, "display_name": row.caller_name},
             "callee": {"id": row.callee_id, "display_name": row.callee_name},
             "depth": row.depth, "display_parent_id": row.display_parent_id, "relationship": row.relationship,
-            "links": {"detail": native_detail.interaction_link(source, row.id)},
+            "links": {"detail": native_detail.interaction_link(source, row.id, session)},
         }
         if row.spawned_agent_name is not None:
             item["spawned_agent_name"] = row.spawned_agent_name

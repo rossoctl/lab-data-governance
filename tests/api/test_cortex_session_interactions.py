@@ -33,7 +33,8 @@ def _capture(api, process, exchange, *, session="reading", thread="parent", outp
         assert api.post(_COLLECTION, json=response).status_code == 201
         assert api.post(f"{_COLLECTION}/{response_id}/ready", json={}).status_code == 200
         _content_link(api, process, response_id)
-    return _diagnostics(api)[request_id]["links"]["interaction"]
+    interaction_id = _diagnostics(api)[request_id]["links"]["interaction"].rsplit("/", 1)[-1]
+    return f'{_session(api, session)["links"]["interactions"]}/{interaction_id}'
 
 
 def _session(api, label):
@@ -77,6 +78,7 @@ def test_session_interactions_are_oldest_first_and_page_within_session(api_serve
 
         other_link = _session(api, "other")["links"]["interactions"]
         assert api.get(other_link).json()["items"][0]["links"]["detail"] == other
+        assert api.get(f'{link}/{other.rsplit("/", 1)[-1]}').status_code == 404
         assert api.get(other_link, params={"cursor": page["page"]["next_cursor"]}).status_code == 400
         assert api.get(f"{_SOURCE}/sessions/{'0' * 32}/interactions").status_code == 404
         assert api.get(link.replace("/cortex/", "/foreign/")).status_code == 404
@@ -109,7 +111,7 @@ def _result(call_id, path):
 def _proposals(api, owner):
     document = api.get(owner).json()
     return [
-        row["links"]["interaction"]
+        f'{owner.rsplit("/", 1)[0]}/{row["links"]["interaction"].rsplit("/", 1)[-1]}'
         for row in document["source_facts"][document["data"]["id"]]["evidence"]["items"]
         if row["evidence_kind"] == "related_proposal"
     ]

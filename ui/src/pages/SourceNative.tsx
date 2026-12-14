@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Link, useLocation, useSearchParams, type To } from 'react-router-dom';
+import { Link, useLocation, useSearchParams } from 'react-router-dom';
 import { Alert, Button, Label, Spinner, Stack, StackItem, Tab, Tabs, TabTitleText, Title, ToggleGroup, ToggleGroupItem } from '@patternfly/react-core';
 
 import { DetailList } from '../components/DetailList';
@@ -149,11 +149,7 @@ function useNativeSelection(...roots: string[]) {
 
 type Session = { id: string; reported_id?: string };
 
-function SourceSessionReading({ sessionsUrl, selection, detailAddress }: {
-  sessionsUrl: string;
-  selection?: string;
-  detailAddress: (detail: string) => To;
-}) {
+function SourceSessionReading({ sessionsUrl }: { sessionsUrl: string }) {
   const [search, setSearch] = useSearchParams();
   const { state } = useLocation();
   const requested = search.get('session');
@@ -177,7 +173,7 @@ function SourceSessionReading({ sessionsUrl, selection, detailAddress }: {
       <StackItem><Link to={sourceUiPath(links.self)}>Session {session.data?.data?.reported_id ?? pinned}</Link></StackItem>
       <StackItem>
         {links.interactions
-          ? <SessionInteractions url={links.interactions} selection={selection} detailAddress={detailAddress} />
+          ? <SourceSessionView url={links.interactions} source={links.source} />
           : <p>Session interactions are unavailable.</p>}
       </StackItem>
     </Stack>
@@ -185,11 +181,18 @@ function SourceSessionReading({ sessionsUrl, selection, detailAddress }: {
 }
 
 export function SourceSessionView({ url, source }: { url: string; source: string }) {
-  const { selection, select, detailAddress } = useNativeSelection(`${source}/interactions`);
+  const legacyRoot = `${source}/interactions`;
+  const { selection, select, detailAddress } = useNativeSelection(url, legacyRoot);
+  // Old bookmarks identify a Source record. Read it through the current
+  // session's endpoint so the server can verify membership before returning evidence.
+  const scopedSelection = selection?.startsWith(legacyRoot + '/')
+    ? url + selection.slice(legacyRoot.length) : selection;
   return (
     <Stack hasGutter>
-      <StackItem><SessionInteractions url={url} selection={selection} detailAddress={detailAddress} /></StackItem>
-      {selection && <StackItem><SourceNativeDetail key={selection} url={selection} onClose={() => select()} focusOnOpen /></StackItem>}
+      <StackItem><SessionInteractions url={url} selection={scopedSelection} detailAddress={detailAddress} /></StackItem>
+      {scopedSelection && (
+        <StackItem><SourceNativeDetail key={scopedSelection} url={scopedSelection} onClose={() => select()} focusOnOpen /></StackItem>
+      )}
     </Stack>
   );
 }
@@ -295,7 +298,7 @@ export function SourceNativeViews({ interactionsUrl, entitiesUrl, sessionsUrl }:
 }) {
   const [search, setSearch] = useSearchParams();
   const { pathname, state } = useLocation();
-  const { selection, select, detailAddress } = useNativeSelection(interactionsUrl, entitiesUrl);
+  const { selection, select } = useNativeSelection(interactionsUrl, entitiesUrl);
   const selectedId = selection?.split('/').at(-1) ?? null;
   const currentPath = pathname.replace(/\/$/, '');
   const initialTab = currentPath === sourceUiPath(entitiesUrl) ? 'entities' : 'interactions';
@@ -366,7 +369,7 @@ export function SourceNativeViews({ interactionsUrl, entitiesUrl, sessionsUrl }:
         <StackItem><EntityCatalogue url={entitiesUrl} selectedId={selectedId} select={select} /></StackItem>
       ) : sessionView && sessionsUrl ? (
         <StackItem>
-          <SourceSessionReading sessionsUrl={sessionsUrl} selection={selection} detailAddress={detailAddress} />
+          <SourceSessionReading sessionsUrl={sessionsUrl} />
         </StackItem>
       ) : (
         <>
@@ -408,8 +411,8 @@ export function SourceNativeViews({ interactionsUrl, entitiesUrl, sessionsUrl }:
           ) : !query.isError && <StackItem><Spinner aria-label="Loading matching graph" /></StackItem>}
         </>
       )}
-      {selection && (
-        <StackItem><SourceNativeDetail key={selection} url={selection} onClose={() => select()} focusOnOpen={sessionView} /></StackItem>
+      {!sessionView && selection && (
+        <StackItem><SourceNativeDetail key={selection} url={selection} onClose={() => select()} /></StackItem>
       )}
     </Stack>
   );

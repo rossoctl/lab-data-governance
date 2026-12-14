@@ -538,7 +538,7 @@ export function SourcesPage() {
       </Stack>
     );
   } else if ((parts.length === 4 && ['interactions', 'entities'].includes(parts[2])) ||
-    (parts.length === 6 && parts[2] === 'sessions' && parts[4] === 'entities')) {
+    (parts.length === 6 && parts[2] === 'sessions' && ['entities', 'interactions'].includes(parts[4]))) {
     view = <SourceNativeDetail key={url} url={url} />;
   } else if (exchangeUrl) {
     view = <Exchange key={`${parts[1]}/${last}`} url={url} />;
