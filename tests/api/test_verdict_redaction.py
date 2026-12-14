@@ -221,18 +221,53 @@ def test_within_keeps_the_longest_prefix_that_fits_and_says_how_many_more(seed) 
     assert len(kept) >= len(_old_within(items, budget, "rules")) - 1
 
 
-def test_fitting_a_large_quotation_is_far_below_the_gate_s_wait() -> None:
-    """The fixture of test_verdict_route's large-quotation case took 160-194 ms to fit against a 100 ms wait."""
-    import time
+def _count_encodes(monkeypatch):
+    """Spy on verdict_routes._encoded_size: how many list entries it is asked to encode (a
+    string or a dict counts one). Machine-independent work, unlike wall-clock time."""
+    from data_governance.risk.api import verdict_routes
 
-    from data_governance.risk.api.verdict_routes import ANSWER_MAX_BYTES, _encoded_size, _fit
+    real, work = verdict_routes._encoded_size, {"entries": 0, "bytes": 0}
 
-    said = [f"Sentence {n}: " + "漢" * 40_000 for n in range(12)]
-    rules = [f"org/R{n}" for n in range(12)] + [f"org/a-rule-with-a-long-identifier-{n:05d}-" + "x" * 24
-                                                 for n in range(1500)]
-    record = {"state": "decided", "verdict": "block", "rules": rules, "sentences": said, "labels": []}
-    start = time.perf_counter()
-    fitted = _fit(record)
-    elapsed = time.perf_counter() - start
-    assert _encoded_size(fitted) <= ANSWER_MAX_BYTES
-    assert elapsed < 0.02, f"{elapsed * 1000:.0f} ms"
+    def spy(value):
+        size = real(value)
+        work["entries"] += len(value) if isinstance(value, list) else 1
+        work["bytes"] += size
+        return size
+
+    monkeypatch.setattr(verdict_routes, "_encoded_size", spy)
+    return verdict_routes, real, work
+
+
+def _rules(count: int) -> list[str]:
+    return [f"org/a-rule-with-a-long-identifier-{n:05d}-" + "x" * 24 for n in range(count)]
+
+
+def test_within_encodes_each_item_a_bounded_number_of_times(monkeypatch) -> None:
+    """_within is linear (#419's re-review, #420 review 3, 8): each item is encoded about once,
+    and doubling the items doubles the work. The quadratic loop it replaced re-encoded every
+    growing prefix: N items cost ~N\u00b2/4 entry encodes, so it fails both checks."""
+    verdict_routes, real, work = _count_encodes(monkeypatch)
+    counts = {}
+    for n in (1000, 2000):
+        items = _rules(n)
+        budget = real(items) // 2  # about half the items fit
+        work["entries"] = 0
+        got = verdict_routes._within(items, budget, "rules")
+        assert real(got) <= budget and 0 < len(got) - 1 < n
+        counts[n] = work["entries"]
+        assert counts[n] <= 2 * n + 10, f"{counts[n]} entry encodes for {n} items"
+    assert counts[2000] <= 2.2 * counts[1000], counts
+
+
+def test_fitting_a_large_quotation_encodes_linearly_in_its_size(monkeypatch) -> None:
+    """The fixture of test_verdict_route's large-quotation case once took 160-194 ms to fit
+    against the gate's 100 ms wait (that endpoint deadline is test_verdict_route's). Here the
+    work is counted, not timed: _fit encodes a bounded multiple of the record's size."""
+    verdict_routes, real, work = _count_encodes(monkeypatch)
+    said = [f"Sentence {n}: " + "\u6f22" * 40_000 for n in range(12)]
+    record = {"state": "decided", "verdict": "block", "rules": [f"org/R{n}" for n in range(12)] + _rules(1500),
+              "sentences": said, "labels": []}
+    size = real(record)
+    fitted = verdict_routes._fit(record)
+    assert real(fitted) <= verdict_routes.ANSWER_MAX_BYTES
+    assert work["bytes"] <= 8 * size, f"{work['bytes']} bytes encoded for a {size}-byte record"
