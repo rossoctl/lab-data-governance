@@ -30,6 +30,7 @@ from . import (
 )
 from .config import CORTEX_SOURCE_TYPE, valid_source_id
 from .location import Location
+from .native_identity import ExchangeIdentity
 from .protocol import CaptureError
 
 _LOG = logging.getLogger(__name__)
@@ -41,6 +42,9 @@ _THREADS = _SESSION + "/threads"
 _THREAD = _THREADS + "/{thread_id}"
 _EXCHANGE = _THREAD + "/exchanges/{exchange_id}"
 _LEG = _EXCHANGE + "/{phase}"
+_CAPTURES = _SOURCE + "/captures"
+_SOURCE_CAPTURE = _CAPTURES + "/{capture_key}"
+_SOURCE_CAPTURE_LEG = _SOURCE_CAPTURE + "/{phase}"
 _METADATA_REPLY_LIMIT = 4 << 20
 
 
@@ -196,7 +200,7 @@ def _source_links(source_id: str) -> dict:
     url = _source_link(source_id)
     return {
         "self": url, "sessions": f"{url}/sessions", "diagnostics": f"{url}/diagnostics",
-        "interactions": f"{url}/interactions", "entities": f"{url}/entities",
+        "interactions": f"{url}/interactions", "entities": f"{url}/entities", "captures": f"{url}/captures",
     }
 
 
@@ -414,6 +418,8 @@ def _catalogue(request: Request, kind: str, *, detail=False) -> Response:
     except ValueError:
         return _metadata_error(scope, links, "not_found", 404)
     token = None
+    cursor_token = None
+    total = None
     try:
         with navigation.read_catalogue(source, session, thread) as browse:
             state = browse.state()
@@ -447,8 +453,11 @@ def _catalogue(request: Request, kind: str, *, detail=False) -> Response:
                 else:
                     links |= _thread_links(source, session.hex, thread.hex)
                 return _metadata_reply(request, {"data": item, "scope": scope, "links": links}, token)
-            limit, offset = _paging(request, scope_key, token)
-            if kind == "exchanges":
+            cursor_token = _token(scope_key, browse.captures_page_state()) if kind == "captures" else token
+            limit, offset = _paging(request, scope_key, cursor_token)
+            if kind == "captures":
+                items, total = browse.captures(limit + 1, offset)
+            elif kind == "exchanges":
                 items = browse.exchanges(limit + 1, offset)
             else:
                 items = browse.groups(kind, limit + 1, offset)
@@ -462,18 +471,25 @@ def _catalogue(request: Request, kind: str, *, detail=False) -> Response:
             item["links"] = _session_links(source, item["id"])
         elif kind == "threads":
             item["links"] = _thread_links(source, session.hex, item["id"])
+        elif kind == "captures":
+            identity = ExchangeIdentity(source, item["producer_instance_id"], item["reported_id"])
+            item["id"] = _capture_key(identity)
+            item["links"] = {"self": _source_capture_link(identity)}
         else:
             item["links"] = _exchange_links(source, item["session_id"], item["thread_id"], item["id"])
             if interaction_id := item.pop("native_interaction_id"):
                 item["links"]["interaction"] = native_detail.interaction_link(source, interaction_id)
     shown = min(limit, len(items))
     while True:
-        continuation = _cursor(scope_key, token, offset + shown) if shown < len(items) else None
+        continuation = _cursor(scope_key, cursor_token, offset + shown) if shown < len(items) else None
         page_links = links
         if continuation:
             page_links = links | {"next": links["self"] + "?" + urlencode({"limit": limit, "cursor": continuation})}
+        page = _page(limit, shown, continuation)
+        if total is not None:
+            page["total"] = total
         response = _metadata_reply(request, {
-            "items": items[:shown], "page": _page(limit, shown, continuation),
+            "items": items[:shown], "page": page,
             "scope": scope, "links": page_links,
         }, token)
         if response.status_code != 422 or shown <= 1:
@@ -486,6 +502,98 @@ def _catalogue_endpoint(kind: str, *, detail=False):
     async def endpoint(request: Request) -> Response:
         return await asyncio.to_thread(_catalogue, request, kind, detail=detail)
     return endpoint
+
+
+def _capture_key(identity: ExchangeIdentity) -> str:
+    # Reported exchange IDs may contain Unicode and path delimiters.
+    exchange = base64.urlsafe_b64encode(identity.exchange_id.encode()).decode().rstrip("=")
+    return f"{identity.instance_id}:{exchange}"
+
+
+def _capture_identity(request: Request) -> ExchangeIdentity:
+    source = _source_id(request)
+    key = request.path_params["capture_key"]
+    instance, _, encoded = key.partition(":")
+    if not protocol.IDENTIFIER.fullmatch(instance) or not re.fullmatch(r"[A-Za-z0-9_-]{1,683}", encoded):
+        raise CaptureError("capture_not_found", 404)
+    try:
+        exchange = base64.b64decode(encoded + "=" * (-len(encoded) % 4), altchars=b"-_").decode()
+    except (UnicodeError, binascii.Error):
+        raise CaptureError("capture_not_found", 404) from None
+    identity = ExchangeIdentity(source, instance, exchange)
+    if not 1 <= len(exchange) <= 128 or "\x00" in exchange or _capture_key(identity) != key:
+        raise CaptureError("capture_not_found", 404)
+    return identity
+
+
+def _source_capture_link(identity: ExchangeIdentity) -> str:
+    return f"{_source_link(identity.source_id)}/captures/{_capture_key(identity)}"
+
+
+def _source_capture_metadata(request: Request) -> Response:
+    identity = _capture_identity(request)
+    phase = request.path_params.get("phase")
+    if phase not in {None, "request", "response"}:
+        raise CaptureError("capture_not_found", 404)
+    source = identity.source_id
+    exchange_url = _source_capture_link(identity)
+    scope = dict(request.path_params) | {"view": "captures"}
+    links = {
+        "self": exchange_url, "source": _source_link(source), "captures": f"{_source_link(source)}/captures",
+        "request": f"{exchange_url}/request", "response": f"{exchange_url}/response",
+    }
+    with store.read_source_capture(identity) as read:
+        captures = read.captures
+        if not captures:
+            return _metadata_error(scope, links, "not_found", 404)
+        by_phase = {capture.phase: capture for capture in captures}
+        observed_at = read.observed_at()
+        if phase is not None:
+            links |= {"self": links[phase], "exchange": exchange_url}
+            capture = by_phase.get(phase)
+            if capture is None:
+                return _metadata_error(scope, links, f"{phase}_not_observed", 404)
+            data = _diagnostic_entry(capture, observed_at, detail=True, reported=read.reported_context(capture))
+            diagnostic_links = data.pop("links")
+            links["diagnostic"] = diagnostic_links["self"]
+            if "raw" in diagnostic_links:
+                links |= {"raw": diagnostic_links["raw"], "content": f"{links['self']}/content"}
+            if "interaction" in diagnostic_links:
+                links["interaction"] = diagnostic_links["interaction"]
+            if "phase" in diagnostic_links:
+                links["context_phase"] = diagnostic_links["phase"]
+            data |= {"saved": True, "capture_mode": "capture_only"}
+            history = navigation.capture_history(capture, observed_at)
+        else:
+            response = by_phase.get("response")
+            observed_response = response or by_phase["request"]
+            data = {
+                "id": request.path_params["capture_key"], "producer_instance_id": identity.instance_id,
+                "reported_id": identity.exchange_id,
+                "phases": {name: {"saved": name in by_phase, "native_leg": name in by_phase and by_phase[name].native_leg}
+                           for name in ("request", "response")},
+                "response_state": navigation.response_state(observed_response, observed_at),
+                "first_observed_at": min(capture.created_at for capture in captures).isoformat(),
+                "last_observed_at": max(capture.updated_at for capture in captures).isoformat(),
+            }
+            if response is None:
+                data["response_due_at"] = observations.missing_deadline(observed_response.created_at).isoformat()
+            location = next((capture.location for capture in captures if capture.location), None)
+            if location:
+                context_links = _exchange_links(source, location.session_key.hex, location.thread_key.hex,
+                                                location.exchange_key.hex)
+                links |= {"context_exchange": context_links["self"], "session": context_links["session"],
+                          "thread": context_links["thread"]}
+            interaction = next((capture.native_interaction_id for capture in captures if capture.native_interaction_id), None)
+            if interaction:
+                links["interaction"] = native_detail.interaction_link(source, interaction)
+            history = [item for capture in captures for item in navigation.capture_history(capture, observed_at)]
+    return _history_reply(request, scope, links, data, history)
+
+
+@_source_read("captures")
+async def _source_capture(request: Request) -> Response:
+    return await asyncio.to_thread(_source_capture_metadata, request)
 
 
 def _diagnostic_entry(
@@ -845,12 +953,20 @@ def _content_page(
 def _content_read(request: Request, view_kind: str) -> Response:
     scope = dict(request.path_params) | {"view": "content"}
     try:
-        source_id, location, phase = _leg_location(request)
+        if "capture_key" in request.path_params:
+            identity = _capture_identity(request)
+            source_id, location = identity.source_id, None
+            phase = request.path_params["phase"]
+            if phase not in {"request", "response"}:
+                raise CaptureError("capture_not_found", 404)
+            requested_leg = f"{_source_capture_link(identity)}/{phase}"
+        else:
+            source_id, location, phase = _leg_location(request)
+            assert phase is not None
+            scope = _nested_scope(source_id, location, phase, "content")
+            requested_leg = location.leg(source_id, phase)
     except CaptureError:
         return _metadata_error(scope, {"self": request.url.path}, "not_found", 404)
-    assert phase is not None
-    scope = _nested_scope(source_id, location, phase, "content")
-    requested_leg = location.leg(source_id, phase)
     if view_kind in {"value", "download"}:
         identifier = request.path_params["value_id"]
         if not re.fullmatch(r"[0-9a-f]{64}", identifier):
@@ -869,7 +985,11 @@ def _content_read(request: Request, view_kind: str) -> Response:
             suffix += "/" + identifier
     links = {"self": request.url.path, "restart": f"{requested_leg}/content"}
     try:
-        capture_id, content, current = store.content(source_id, location, phase)
+        if location is not None:
+            capture_id, content, current = store.content(source_id, location, phase)
+        else:
+            capture_id, content = store.source_capture_content(identity, phase)
+            current = None
     except store.ContextChanged as exc:
         leg = exc.location.leg(source_id, phase)
         current_target = leg + suffix
@@ -880,7 +1000,7 @@ def _content_read(request: Request, view_kind: str) -> Response:
         known = {"content_removed", "request_not_observed", "response_not_observed"}
         return _metadata_error(scope, links, exc.code if exc.code in known else "not_found", exc.status)
 
-    leg = current.leg(source_id, phase)
+    leg = current.leg(source_id, phase) if current else requested_leg
     token = _read_token(content)
     if current != location:
         current_target = leg + suffix
@@ -1343,6 +1463,14 @@ def routes() -> list[Route]:
         Route(_LEG + "/values/{value_id}", _content_endpoint("value"), methods=["GET"]),
         Route(_LEG + "/values/{value_id}/download", _content_endpoint("download"), methods=["GET"]),
         Route(_LEG + "/raw", _exchange_raw, methods=["GET"]),
+        Route(_CAPTURES, _catalogue_endpoint("captures"), methods=["GET"]),
+        Route(_SOURCE_CAPTURE, _source_capture, methods=["GET"]),
+        Route(_SOURCE_CAPTURE_LEG, _source_capture, methods=["GET"]),
+        Route(_SOURCE_CAPTURE_LEG + "/content", _content_endpoint("overview"), methods=["GET"]),
+        Route(_SOURCE_CAPTURE_LEG + "/content/items", _content_endpoint("items"), methods=["GET"]),
+        Route(_SOURCE_CAPTURE_LEG + "/content/items/{item_id}", _content_endpoint("item"), methods=["GET"]),
+        Route(_SOURCE_CAPTURE_LEG + "/values/{value_id}", _content_endpoint("value"), methods=["GET"]),
+        Route(_SOURCE_CAPTURE_LEG + "/values/{value_id}/download", _content_endpoint("download"), methods=["GET"]),
         Route(_SOURCE + "/diagnostics", _diagnostics, methods=["GET"]),
         Route(_SOURCE + "/diagnostics/{diagnostic_id}/reprocess", _capture_reprocess, methods=["POST"]),
         Route(_SOURCE + "/diagnostics/{diagnostic_id}", _diagnostic, methods=["GET"]),

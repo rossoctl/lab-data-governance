@@ -474,6 +474,9 @@ class CaptureRead:
     def body(self, capture: CaptureInput, start: int, stop: int) -> bytes:
         return raw_bytes(self._tx, capture.capture_id, start, stop)
 
+    def interpretation_content(self, capture: CaptureInput) -> tuple | None:
+        return _interpretation_content(self._tx, capture)
+
 
 @contextmanager
 def read_diagnostic(source_id: str, capture_id: UUID) -> Iterator[CaptureRead]:
@@ -485,6 +488,34 @@ def read_diagnostic(source_id: str, capture_id: UUID) -> Iterator[CaptureRead]:
 def read_exchange(source_id: str, exchange_id: UUID) -> Iterator[CaptureRead]:
     with read_snapshot() as tx:
         yield CaptureRead(tuple(exchange_inputs(tx, source_id, exchange_id)), tx)
+
+
+@contextmanager
+def read_source_capture(identity: ExchangeIdentity) -> Iterator[CaptureRead]:
+    with read_snapshot() as tx:
+        rows = tx.fetch_all(
+            f"""
+            SELECT {_INPUT_COLUMNS}, capture.metadata, {_INTERPRETATION_COLUMNS}
+            {_INPUT_WITH_PAIR}
+            WHERE capture.source_id = %s AND capture.instance_id = %s AND capture.exchange_id = %s
+            ORDER BY capture.phase
+            """,
+            identity.parts(),
+        )
+        yield CaptureRead(tuple(_capture_record(row) for row in rows), tx)
+
+
+def source_capture_content(identity: ExchangeIdentity, phase: str) -> tuple[UUID, dict]:
+    with read_source_capture(identity) as read:
+        if not read.captures:
+            raise CaptureError("capture_not_found", 404)
+        capture = next((record for record in read.captures if record.phase == phase), None)
+        if capture is None:
+            raise CaptureError(f"{phase}_not_observed", 404)
+        if not capture.raw_available:
+            raise CaptureError("content_removed", 410)
+        row = read.interpretation_content(capture)
+    return capture.capture_id, _readable_content(capture, row)
 
 
 def diagnostic(source_id: str, capture_id: UUID) -> tuple[CaptureInput, dict, datetime]:
@@ -555,23 +586,31 @@ def content(source_id: str, location: Location, phase: str) -> tuple[UUID, dict,
             if current != location:
                 raise ContextChanged(current)
             raise CaptureError("content_removed", 410)
-        row = tx.fetch_one(
-            """
-            SELECT c.content FROM capture_interpretations AS c
-            WHERE c.capture_id = %s AND c.input_revision = %s
-            """,
-            (capture.capture_id, capture.input_revision),
-        )
-    if row is None:
-        if current != location:
-            raise ContextChanged(current)
-        from .interpretation import interpret
+        row = _interpretation_content(tx, capture)
+    if row is None and current != location:
+        raise ContextChanged(current)
+    return capture.capture_id, _readable_content(capture, row), current
 
-        content = interpret(capture, "pending", None, {}).data
-        eligible = bool(capture.completed_at or capture.cancelled_at)
-        content.update(status="pending" if eligible else "not_eligible", parsing_eligible=eligible)
-        return capture.capture_id, content, current
-    return capture.capture_id, json_numbers.loads(row[0]), current
+
+def _interpretation_content(tx: db.Transaction, capture: CaptureInput) -> tuple | None:
+    return tx.fetch_one(
+        """
+        SELECT c.content FROM capture_interpretations AS c
+        WHERE c.capture_id = %s AND c.input_revision = %s
+        """,
+        (capture.capture_id, capture.input_revision),
+    )
+
+
+def _readable_content(capture: CaptureInput, row: tuple | None) -> dict:
+    if row is not None:
+        return json_numbers.loads(row[0])
+    from .interpretation import interpret
+
+    content = interpret(capture, "pending", None, {}).data
+    eligible = bool(capture.completed_at or capture.cancelled_at)
+    content.update(status="pending" if eligible else "not_eligible", parsing_eligible=eligible)
+    return content
 
 
 class ContextChanged(Exception):
