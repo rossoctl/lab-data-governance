@@ -397,6 +397,55 @@ after `component uninstall` and `install` draw a new one, every gated namespace 
 `verdict_unauthorized` until its `instrument --enforce` (or `--observe`) runs again. The secret reaches
 no command line and no log of `dg.sh`.
 
+### The TLS bridge
+
+`--enforce` and `--observe` also turn the sidecar's forward-proxy TLS bridge on. They write one
+top-level block into `authbridge-runtime-config`, replacing any `tls_bridge` it had (block or inline):
+
+```yaml
+tls_bridge:
+  mode: enabled
+  ca_dir: /etc/authbridge/tls-bridge-ca
+  passthrough_hosts: []
+```
+
+Without it, an HTTPS call is an opaque CONNECT tunnel: its outbound span carries no validated principal,
+so a role exemption ([policy-text-rules.md](policy-text-rules.md), scenario 38) never applies to HTTPS
+egress. With it, HTTPS egress is decrypted and the span carries the principal. `passthrough_hosts: []`
+matters: left out, the sidecar's built-in list tunnels github.com, `*.github.com`, `*.githubusercontent.com`,
+ghcr.io and the Go module hosts, so a call to api.github.com would stay opaque. `fail_closed` is not set:
+a connection the bridge cannot decrypt (a client that rejects the bridge's certificate, a port outside
+443 and 8443) still passes, as an opaque tunnel with no principal. A role exemption never applies to it
+(the exemption fails closed), but the bridge does not refuse the call itself.
+
+`/v1/pipeline` does not show the bridge, so the checks read the ConfigMap: the live check
+(`gate_config.py pipeline-valid --runtime-config`) wants the bridge above in the runtime ConfigMap, and
+`status` on a gated namespace whose source's bridge is missing, disabled or passes hosts through reports
+its workloads `live=no`, names the problem and advises the gated run. `gate_config.py read` reports the
+source's `tls_bridge` and its problems.
+
+Operational notes:
+
+- The bridge works only in `proxy-sidecar` or `lite` mode, not `envoy-sidecar`.
+- The webhook mounts the bridge CA's `ca.crt` into the agent containers and points `SSL_CERT_FILE`,
+  `REQUESTS_CA_BUNDLE` and the like at it. Those replace the system roots for the agent, so an agent that
+  also needs another private CA must have it added to that bundle.
+- With the bridge on, the sidecar's session API binds to loopback only. `dg.sh`'s own reads
+  (`kubectl exec ... wget http://127.0.0.1:9094/v1/pipeline`, `/v1/plugins`, `gate-report`) still work;
+  anything that reaches the pod IP on 9094 does not.
+- **The CA Secret.** Each instrumented workload needs Secret `<workload>-tls-bridge-ca` (`tls.crt`,
+  `tls.key`, `ca.crt`) in its namespace, which the webhook mounts into the sidecar at
+  `/etc/authbridge/tls-bridge-ca`. The sidecar refuses `mode: enabled` without it, so a pod admitted
+  without the Secret blocks at start. `dg.sh` does not provide it yet (`TODO(tls-bridge-ca)` in
+  `namespace_instrument`): it will either set `spec.tlsBridgeMode: enabled` on the workload's
+  AgentRuntime, which the operator reconciles through cert-manager, or create the Secret itself. Until
+  then, create it (or set `tlsBridgeMode`) before running `instrument --enforce` or `--observe`.
+- `instrument` rolls a workload only when its live `/v1/pipeline` differs from the gated one; Rossoctl may
+  also roll every workload when the namespace ConfigMap changes. The webhook decides the CA mounts at
+  admission, so a pod admitted before the bridge was in the source keeps an opaque HTTPS egress until it
+  is rolled: on a namespace gated before the bridge, roll its workloads (`kubectl rollout restart`) after
+  the run if Rossoctl did not.
+
 ### The fail-mode document
 
 ```sh

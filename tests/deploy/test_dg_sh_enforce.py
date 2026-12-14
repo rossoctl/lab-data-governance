@@ -671,7 +671,8 @@ SLICED = (
 def gate_text(box) -> str:
     """The gate's entry in the written source, as text: from its name line to the end of the outbound chain."""
     config = json.loads((box.fixdir / "cm-authbridge-runtime-config-wired.json").read_text())["data"]["config.yaml"]
-    return "    - name: sentry-gate\n" + config.split("    - name: sentry-gate\n", 1)[1]
+    # The top-level tls_bridge block follows the pipeline; it is not the gate's.
+    return "    - name: sentry-gate\n" + config.split("    - name: sentry-gate\n", 1)[1].split("\ntls_bridge:", 1)[0] + "\n"
 
 
 def test_instrument_renders_the_slices_after_the_rows(gated) -> None:
@@ -1042,7 +1043,9 @@ def test_read_takes_the_gate_keys_not_a_row_s(tmp_path) -> None:
                             capture_output=True, text=True, timeout=30)
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout) == {"mode": "enforce", "pass_hosts": ["h.example"], "wait_ms": None, "fallback": None, "deny_on": None,
-                                         "fail_mode_rows": 2, "sources": 2, "fail_mode_revision": "0e" + "1" * 62}
+                                         "fail_mode_rows": 2, "sources": 2, "fail_mode_revision": "0e" + "1" * 62,
+                                         "tls_bridge": {"mode": None, "ca_dir": None, "passthrough_hosts": None,
+                                                        "problems": ["tls_bridge is absent, so HTTPS egress is an opaque tunnel"]}}
 
 
 def test_the_live_check_wants_the_gate_after_lineage() -> None:
@@ -1122,3 +1125,141 @@ def test_instrument_refuses_without_pyyaml(gated) -> None:
     result = gated.run("namespace", "travel-advisor", "instrument", "--enforce")
     assert result.returncode != 0 and "PyYAML" in result.stderr, result.stderr
     assert mutations(gated) == []
+
+
+# --- the TLS bridge: HTTPS egress decrypted, so its span carries the principal (#420 review 3, 13)
+
+
+BRIDGE = {"mode": "enabled", "ca_dir": "/etc/authbridge/tls-bridge-ca", "passthrough_hosts": []}
+
+
+def _runtime_text(box) -> str:
+    return json.loads((box.fixdir / "cm-authbridge-runtime-config-wired.json").read_text())["data"]["config.yaml"]
+
+
+def _with_namespace_bridge(box, block: str) -> None:
+    """The namespace source carries ``block`` as top-level keys after its pipeline."""
+    path = box.fixdir / "cm-authbridge-runtime-config.json"
+    cm = json.loads(path.read_text())
+    cm["data"]["config.yaml"] = cm["data"]["config.yaml"].rstrip("\n") + "\n" + block
+    path.write_text(json.dumps(cm))
+
+
+@pytest.mark.parametrize("mode", ["--enforce", "--observe"])
+def test_the_gate_turns_the_tls_bridge_on(gated, mode) -> None:
+    """--enforce and --observe write the one tls_bridge block: enabled, the CA mount, no passthrough hosts."""
+    result = gated.run("namespace", "travel-advisor", "instrument", mode)
+    assert result.returncode == 0, result.stderr
+    text = _runtime_text(gated)
+    assert written(gated)["tls_bridge"] == BRIDGE
+    assert text.endswith(gate_config.TLS_BRIDGE_BLOCK) and text.count("tls_bridge:") == 1
+    assert "fail_closed" not in text
+
+
+@pytest.mark.parametrize("block", [
+    "tls_bridge:\n  mode: disabled\n",
+    "tls_bridge:\n  mode: enabled\n  ca_dir: /elsewhere\n  # a comment\n\n  passthrough_hosts:\n  - github.com\n  - '*.github.com'\n",
+    "tls_bridge: {mode: disabled}\n",
+    "tls_bridge: {mode: enabled, ca_dir: /etc/authbridge/tls-bridge-ca, passthrough_hosts: [ghcr.io]}\n",
+])
+def test_the_gate_replaces_a_tls_bridge_the_source_had(gated, block) -> None:
+    """A tls_bridge already in the source, in block or inline form, disabled or with other passthrough hosts, is replaced."""
+    _with_namespace_bridge(gated, block)
+    result = gated.run("namespace", "travel-advisor", "instrument", "--enforce")
+    assert result.returncode == 0, result.stderr
+    text = _runtime_text(gated)
+    assert written(gated)["tls_bridge"] == BRIDGE
+    assert text.count("tls_bridge") == 1 and "github" not in text and "disabled" not in text
+
+
+@pytest.mark.parametrize("config", [
+    "a: 1\n",
+    "a: 1\ntls_bridge:\n  mode: disabled\n  # inside\n\n  passthrough_hosts: [x]\nb: 2\n",
+    "tls_bridge: {mode: disabled}\nb:\n  c: 3\n# trailing\n",
+    "a: 1\ntls_bridge:\n  mode: enabled\n",
+    "a: 1",
+])
+def test_with_tls_bridge_keeps_every_other_key_and_is_idempotent(config) -> None:
+    """Only the tls_bridge block goes; every other top-level key stays; a second pass changes nothing."""
+    once = gate_config.with_tls_bridge(config)
+    assert gate_config.with_tls_bridge(once) == once
+    loaded = yaml.safe_load(once)
+    assert loaded.pop("tls_bridge") == BRIDGE
+    assert loaded == {k: v for k, v in (yaml.safe_load(config) or {}).items() if k != "tls_bridge"}
+
+
+def test_read_reports_the_tls_bridge(gated) -> None:
+    """read gives the source's tls_bridge and, on a source without one, the problem."""
+    import subprocess
+
+    assert gated.run("namespace", "travel-advisor", "instrument", "--enforce").returncode == 0
+    cm = (gated.fixdir / "cm-authbridge-runtime-config-wired.json").read_text()
+
+    def read(document: str) -> dict:
+        result = subprocess.run([sys.executable, str(REPO_ROOT / "deploy" / "gate_config.py"), "read", "--kit-dir",
+                                 str(REPO_ROOT / "deploy" / "lineage-attach")], input=document,
+                                capture_output=True, text=True, timeout=30)
+        assert result.returncode == 0, result.stderr
+        return json.loads(result.stdout)
+
+    assert read(cm)["tls_bridge"] == {**BRIDGE, "problems": []}
+    doc = json.loads(cm)
+    doc["data"]["config.yaml"] = doc["data"]["config.yaml"].split("tls_bridge:")[0]
+    bridge = read(json.dumps(doc))["tls_bridge"]
+    assert bridge["mode"] is None and bridge["problems"], bridge
+
+
+_BAD_BRIDGES = {
+    "missing": "",
+    "disabled": "tls_bridge:\n  mode: disabled\n  ca_dir: /etc/authbridge/tls-bridge-ca\n  passthrough_hosts: []\n",
+    "passthrough": "tls_bridge:\n  mode: enabled\n  ca_dir: /etc/authbridge/tls-bridge-ca\n  passthrough_hosts: [github.com]\n",
+    "default-passthrough": "tls_bridge:\n  mode: enabled\n  ca_dir: /etc/authbridge/tls-bridge-ca\n",
+}
+
+
+@pytest.mark.parametrize("bridge", [None, *_BAD_BRIDGES])
+def test_the_live_check_reads_the_runtime_configmaps_tls_bridge(tmp_path, bridge) -> None:
+    """pipeline-valid --runtime-config fails when the ConfigMap's bridge is missing, disabled or passes hosts through."""
+    import subprocess
+
+    doc, expected = _live()
+    block = gate_config.TLS_BRIDGE_BLOCK if bridge is None else _BAD_BRIDGES[bridge]
+    runtime = tmp_path / "runtime.json"
+    runtime.write_text(json.dumps({"data": {"config.yaml": "pipeline: {}\n" + block}}))
+    spec = tmp_path / "spec.json"
+    spec.write_text(json.dumps(SPEC))
+    result = subprocess.run([sys.executable, str(REPO_ROOT / "deploy" / "gate_config.py"), "pipeline-valid",
+                             "--kit-dir", str(REPO_ROOT / "deploy" / "lineage-attach"), "--spec", str(spec),
+                             "--mode", "enforce", "--otel-endpoint", ENDPOINT, "--expected", json.dumps(expected),
+                             "--runtime-config", str(runtime)],
+                            input=json.dumps(doc), capture_output=True, text=True, timeout=30)
+    assert (result.returncode == 0) == (bridge is None), result.stderr
+    if bridge is not None:
+        assert "tls_bridge" in result.stderr
+
+
+@pytest.mark.parametrize("bridge", list(_BAD_BRIDGES))
+def test_status_names_a_gated_source_whose_tls_bridge_is_not_the_gates(gated, bridge) -> None:
+    """status on a gated namespace whose source's bridge is missing, disabled or passes hosts through reports
+    the workload not live, names the bridge and advises the gated run."""
+    gated.set_namespace({"travel-advisor": RUNNING})
+    assert gated.run("namespace", "travel-advisor", "instrument", "--observe").returncode == 0
+    _adopt_written(gated)
+    path = gated.fixdir / "cm-authbridge-runtime-config.json"
+    cm = json.loads(path.read_text())
+    cm["data"]["config.yaml"] = cm["data"]["config.yaml"].split("tls_bridge:")[0] + _BAD_BRIDGES[bridge]
+    path.write_text(json.dumps(cm))
+    result = gated.run("namespace", "travel-advisor", "status")
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    line = next((l for l in result.stdout.splitlines() if l.startswith("travel-advisor")), result.stdout + result.stderr)
+    assert "live=no" in line and "TLS bridge" in line and "instrument --observe" in line, line
+    assert mutations(gated) == []
+
+
+def test_status_reports_a_gated_source_with_the_tls_bridge_live(gated) -> None:
+    gated.set_namespace({"travel-advisor": RUNNING})
+    assert gated.run("namespace", "travel-advisor", "instrument", "--enforce").returncode == 0
+    _adopt_written(gated)
+    result = gated.run("namespace", "travel-advisor", "status")
+    line = next(l for l in result.stdout.splitlines() if l.startswith("travel-advisor"))
+    assert "live=yes" in line, line

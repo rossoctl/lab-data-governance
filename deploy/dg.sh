@@ -617,11 +617,14 @@ namespace_status() {
     fi
 
     # Read once: every pod admission renders this ConfigMap's pipeline.
-    local runtime_json runtime_reason=""
+    local runtime_json runtime_reason="" bridge_problems
     if ! runtime_json="$(kubectl -n "${ns}" get configmap "${DG_RUNTIME_CONFIGMAP}" -o json 2>/dev/null)"; then
         runtime_reason="namespace ${DG_RUNTIME_CONFIGMAP} could not be read"
     elif ! adopt_namespace_gate "${ns}" "${runtime_json}" status; then
         runtime_reason="namespace ${DG_RUNTIME_CONFIGMAP} carries a Sentry gate, and the verdict Secret ${DG_NAMESPACE}/${DG_VERDICT_SECRET} cannot be read, or the fail-mode document ${ns}/${DG_FAIL_MODE_CONFIGMAP} cannot be read or is not valid (its problems are above; 'dg.sh namespace ${ns} fail-mode show' prints it, 'fail-mode validate <file>' checks a fixed one)"
+    elif [[ -n "${DG_GATE_MODE}" ]] && bridge_problems="$(gate_tls_bridge_problems "$(read_namespace_gate "${runtime_json}")")" \
+            && [[ -n "${bridge_problems}" ]]; then
+        runtime_reason="namespace ${DG_RUNTIME_CONFIGMAP}'s TLS bridge is not the gate's (${bridge_problems}), so HTTPS egress carries no principal; run 'dg.sh namespace ${ns} instrument --${DG_GATE_MODE}'"
     elif ! configmap_is_canonical "${runtime_json}"; then
         runtime_reason="namespace ${DG_RUNTIME_CONFIGMAP} differs from the canonical lineage pipeline; run 'dg.sh namespace ${ns} instrument${DG_GATE_MODE:+ --${DG_GATE_MODE}}'"
     fi
@@ -1045,7 +1048,7 @@ live_pipeline_is_canonical() {
     expected="$(printf '%s' "${cm_json}" | python3 "${KIT_DIR}/reconcile-existing-proxy.py" pipeline-contract 2>/dev/null)" \
         || return 1
     if [[ -n "${DG_GATE_MODE}" ]]; then
-        gated_pipeline_valid "${body}" "${expected}"
+        gated_pipeline_valid "${body}" "${expected}" "${cm_json}"
         return
     fi
     printf '%s' "${body}" | python3 "${KIT_DIR}/reconcile-existing-proxy.py" pipeline-valid \
@@ -1282,6 +1285,20 @@ namespace_instrument() {
     plan_file="$(mktemp)"
     preflight_trusted_proxies "${ns}" "${names}" "${plan_file}"
 
+    # TODO(tls-bridge-ca): the gate turns the sidecar's TLS bridge on (gate_config.py
+    # TLS_BRIDGE_BLOCK), and a pod admitted with it blocks at start until Secret
+    # <workload>-tls-bridge-ca (tls.crt, tls.key, ca.crt) exists in <ns>: the webhook mounts
+    # it into the sidecar at /etc/authbridge/tls-bridge-ca and its ca.crt into the agent
+    # containers (SSL_CERT_FILE, REQUESTS_CA_BUNDLE...). How dg.sh provides it is undecided:
+    #   (a) set spec.tlsBridgeMode: enabled on each workload's AgentRuntime, which the
+    #       operator reconciles into the Secret through cert-manager; or
+    #   (b) create the Secret here.
+    # Either belongs here, under [[ -n "${DG_GATE_MODE}" ]], for each name in
+    # ${plan_file}: after every preflight (its own check, that the Secret or the
+    # AgentRuntime can be written, goes in preflight_trusted_proxies), before the first
+    # roll below and before the ConfigMap write, so no pod is admitted with the bridge
+    # and no CA. Until then the Secret must exist beforehand.
+
     # Rossoctl may roll every workload in <ns> when the namespace ConfigMap
     # changes, so every application propagates trace context before it does.
     while IFS=$'\t' read -r name app shim; do
@@ -1396,11 +1413,21 @@ render_gated_runtime_config() {
             --mode "${DG_GATE_MODE}" --otel-endpoint "${OTEL_ENDPOINT:-${DG_OTEL_ENDPOINT}}"
 }
 
+# gated_pipeline_valid <pipeline-body> <expected> <runtime-cm-json>: the live /v1/pipeline is
+# the gated one, and the runtime ConfigMap's tls_bridge is the gate's (/v1/pipeline does not
+# show the bridge). The ConfigMap carries the secret, so it goes as a file, not an argument.
 gated_pipeline_valid() {
-    local body="$1" expected="$2"
+    local body="$1" expected="$2" cm_json="$3"
     printf '%s' "${body}" | python3 "${GATE_CONFIG_TOOL}" pipeline-valid --kit-dir "${KIT_DIR}" \
         --spec "${DG_GATE_SPEC_FILE}" --mode "${DG_GATE_MODE}" \
-        --otel-endpoint "${OTEL_ENDPOINT:-${DG_OTEL_ENDPOINT}}" --expected "${expected}" 2>/dev/null
+        --otel-endpoint "${OTEL_ENDPOINT:-${DG_OTEL_ENDPOINT}}" --expected "${expected}" \
+        --runtime-config <(printf '%s' "${cm_json}") 2>/dev/null
+}
+
+# gate_tls_bridge_problems <gate-json>: how the namespace source's tls_bridge differs from the
+# gate's (gate_config.py read), joined by "; "; empty when it is the gate's.
+gate_tls_bridge_problems() {
+    python3 -c 'import json, sys; print("; ".join((json.loads(sys.argv[1]).get("tls_bridge") or {"problems": ["tls_bridge unread"]})["problems"]))' "$1"
 }
 
 # proxy_catalog_has_gate <ns> <pod>: the sidecar's catalog has a sentry-gate

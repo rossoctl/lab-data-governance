@@ -17,26 +17,33 @@ from), then pipes the result through ``apply`` here, which:
   ``fail_mode`` rows and the ``sources`` slices rendered from the namespace's fail-mode
   document (``fail_mode.py``) and that document's ``fail_mode_revision``, and under
   ``--observe`` the framework's ``on_error: observe``. Every other gate key keeps the gate's default (``wait_ms`` absent
-  is the gate's 2000, ``fallback`` absent its ``deny``).
+  is the gate's 2000, ``fallback`` absent its ``deny``);
+- writes the one top-level ``tls_bridge`` block (``TLS_BRIDGE_BLOCK``), replacing any the
+  config had: the sidecar's forward proxy then decrypts HTTPS egress, so its outbound span
+  carries the validated principal instead of an opaque CONNECT tunnel's nothing.
 
 ``pipeline-valid`` reads a sidecar's ``/v1/pipeline`` and says whether it runs
 exactly that: the plugin names of the ConfigMap, lineage before the gate, the
 lineage values above, the gate's URL, pass list, wait, fallback, ``fail_mode`` rows (as a set
 by destination), ``sources`` slices (by source, each slice's rows as a set by destination),
 ``fail_mode_revision`` and mode, and a secret present (the endpoint masks its value).
+``/v1/pipeline`` does not show the TLS bridge, so with ``--runtime-config`` it also reads
+that ConfigMap and wants its ``tls_bridge`` enabled with ``passthrough_hosts: []``.
 
 ``deny_on``, when the spec names it (``--written-policy``: block and the four outcomes a
 policy written from text may ask for, which the first version refuses), lists the verdicts
 the gate refuses; absent is the gate's ``[block]``.
 
 ``read`` gives the gate entry of a runtime ConfigMap: its mode, pass list, wait, fallback, deny_on, the
-number of its ``fail_mode`` rows, the number of its ``sources`` slices and its
-``fail_mode_revision``. It parses the config as YAML, so it needs PyYAML (``dg.sh`` checks that its
+number of its ``fail_mode`` rows, the number of its ``sources`` slices, its
+``fail_mode_revision`` and the config's ``tls_bridge`` (``mode``, ``ca_dir``,
+``passthrough_hosts``, and ``problems``: how it differs from ``TLS_BRIDGE_BLOCK``). It parses the config as YAML, so it needs PyYAML (``dg.sh`` checks that its
 ``python3`` has it before it reads or rewrites a namespace's gate).
 
 ``pass-host-problem <glob>`` says why the gate would refuse a ``--pass-host`` glob.
 
-Standard library only but for ``read``'s PyYAML, as ``dg.sh`` is a standalone cluster-management script.
+Standard library only but for the PyYAML of ``read`` and of ``pipeline-valid --runtime-config``
+(``dg.sh`` checks for it before instrument or status), as ``dg.sh`` is a standalone cluster-management script.
 """
 
 from __future__ import annotations
@@ -59,6 +66,17 @@ DEFAULT_DENY_ON = ["block"]  # the gate's own default when its entry has no deny
 WRITTEN_POLICY_DENY_ON = ["block", "mask", "redact", "require_approval", "escalate"]
 EXPORT_DELAY_MS = 10
 MODES = ("enforce", "observe")
+# The sidecar's forward-proxy TLS bridge, on for the Sentry gate. ca_dir is where the
+# webhook mounts the workload's <workload>-tls-bridge-ca Secret (the sidecar refuses
+# mode enabled without it). passthrough_hosts [] replaces the built-in list, which
+# tunnels github.com, *.github.com, *.githubusercontent.com, ghcr.io and the Go module
+# hosts opaquely. fail_closed is deliberately not set.
+TLS_BRIDGE_CA_DIR = "/etc/authbridge/tls-bridge-ca"
+TLS_BRIDGE_BLOCK = f"tls_bridge:\n  mode: enabled\n  ca_dir: {TLS_BRIDGE_CA_DIR}\n  passthrough_hosts: []\n"
+_TLS_BRIDGE_KEY = re.compile(r"tls_bridge\s*:")
+# A line that ends a top-level block: a column-0 key or a document marker, not an
+# indented line, a blank one or a comment.
+_TOP_LEVEL = re.compile(r"[^\s#]")
 
 
 def load_reconcile(kit_dir: str):
@@ -133,7 +151,7 @@ def gate_block(indent: int, spec: dict, mode: str) -> list[str]:
 def apply_gate(config: str, reconcile, otel_endpoint: str, spec: dict, mode: str) -> str:
     """In both directions: the lineage entries as reconcile wrote them, lineage-telemetry's
     with capture_io true and export_delay_ms, and no gate entry wherever one sat; on outbound,
-    the canonical gate after lineage."""
+    the canonical gate after lineage; and the one top-level tls_bridge block (:func:`with_tls_bridge`)."""
     lines = config.splitlines(keepends=True)
     for direction in ("inbound", "outbound"):
         indent, entries = reconcile.plugin_entries(lines, direction)
@@ -146,7 +164,27 @@ def apply_gate(config: str, reconcile, otel_endpoint: str, spec: dict, mode: str
         if direction == "outbound":
             entries.append(gate_block(indent, spec, mode))
         lines = reconcile.with_plugin_entries(lines, direction, entries)
-    return "".join(lines)
+    return with_tls_bridge("".join(lines))
+
+
+def with_tls_bridge(config: str) -> str:
+    """``config`` with every top-level ``tls_bridge`` removed (its line, block or inline,
+    and every indented, blank or comment line after it up to the next column-0 key) and
+    ``TLS_BRIDGE_BLOCK`` appended. On the text, so ``apply`` needs no YAML parser; a
+    second pass gives the same text."""
+    kept, inside = [], False
+    for line in config.splitlines(keepends=True):
+        if _TLS_BRIDGE_KEY.match(line):
+            inside = True
+            continue
+        if inside and not _TOP_LEVEL.match(line):
+            continue
+        inside = False
+        kept.append(line)
+    text = "".join(kept)
+    if text and not text.endswith("\n"):
+        text += "\n"
+    return text + TLS_BRIDGE_BLOCK
 
 
 def apply_command(args: argparse.Namespace) -> int:
@@ -231,11 +269,34 @@ def pipeline_problems(document: dict, expected: dict, otel_endpoint: str, namesp
     return problems
 
 
+def tls_bridge_problems(bridge: dict | None) -> list[str]:
+    """How a runtime config's ``tls_bridge`` (as :func:`read_tls_bridge` gives it) differs
+    from ``TLS_BRIDGE_BLOCK``."""
+    if bridge is None:
+        return ["tls_bridge is absent, so HTTPS egress is an opaque tunnel"]
+    problems = []
+    if bridge.get("mode") != "enabled":
+        problems.append(f"tls_bridge mode is {bridge.get('mode')!r}, want 'enabled'")
+    if bridge.get("ca_dir") != TLS_BRIDGE_CA_DIR:
+        problems.append(f"tls_bridge ca_dir is {bridge.get('ca_dir')!r}, want {TLS_BRIDGE_CA_DIR!r}")
+    if bridge.get("passthrough_hosts") != []:
+        problems.append(f"tls_bridge passthrough_hosts is {bridge.get('passthrough_hosts')!r}, want [] "
+                        "(absent, the built-in list tunnels GitHub opaquely)")
+    return problems
+
+
+def runtime_config_text(document: dict) -> str:
+    return (document.get("data") or {}).get("config.yaml") or ""
+
+
 def pipeline_valid_command(args: argparse.Namespace) -> int:
     spec = json.loads(Path(args.spec).read_text(encoding="utf-8"))
     reconcile = load_reconcile(args.kit_dir)
     problems = pipeline_problems(json.load(sys.stdin), json.loads(args.expected), args.otel_endpoint,
                                  reconcile.NAMESPACE_FILE, reconcile.MANAGED_PLUGINS, spec, args.mode)
+    if args.runtime_config:
+        config = runtime_config_text(json.loads(Path(args.runtime_config).read_text(encoding="utf-8")))
+        problems += tls_bridge_problems(read_tls_bridge(config))
     for problem in problems:
         print(problem, file=sys.stderr)
     return 1 if problems else 0
@@ -252,11 +313,27 @@ def _texts(value) -> list[str] | None:
     return [v for v in value if isinstance(v, str)] if isinstance(value, list) else None
 
 
+def read_tls_bridge(config: str) -> dict | None:
+    """A runtime config's top-level ``tls_bridge`` as {"mode", "ca_dir", "passthrough_hosts"}
+    (each None when absent; passthrough_hosts a list as written), None when it has none."""
+    import yaml  # noqa: PLC0415 — dg.sh checks python3 has PyYAML first (require_pyyaml)
+
+    document = yaml.load(config, Loader=yaml.BaseLoader) or {}
+    bridge = document.get("tls_bridge") if isinstance(document, dict) else None
+    if not isinstance(bridge, dict):
+        return None
+    return {"mode": _text(bridge.get("mode")), "ca_dir": _text(bridge.get("ca_dir")),
+            "passthrough_hosts": _texts(bridge.get("passthrough_hosts"))}
+
+
 def read_gate(config: str) -> dict:
     """The gate entry of a runtime config's ``pipeline.outbound.plugins`` as {"mode",
     "pass_hosts", "wait_ms", "fallback", "deny_on", "fail_mode_rows", "sources",
-    "fail_mode_revision"}, {} when none; wait_ms, fallback, deny_on and fail_mode_revision
-    are None when the entry has no such key; sources counts the slices.
+    "fail_mode_revision", "tls_bridge"}, {} when none; wait_ms, fallback, deny_on and fail_mode_revision
+    are None when the entry has no such key; sources counts the slices; tls_bridge is the
+    config's top-level block (not the entry's) as {"mode", "ca_dir", "passthrough_hosts",
+    "problems"}: the first three as :func:`read_tls_bridge` reads them (None when absent),
+    problems as :func:`tls_bridge_problems` gives them ([] when it is the gate's).
 
     The config is parsed as YAML (PyYAML's ``BaseLoader``: every scalar the text written),
     so every form YAML allows is read: an inline ``deny_on: [block, mask]``, a block list
@@ -281,14 +358,21 @@ def read_gate(config: str) -> dict:
                 "deny_on": _texts(gate.get("deny_on")),
                 "fail_mode_rows": len(rows) if isinstance(rows, list) else 0,
                 "sources": len(sources) if isinstance(sources, dict) else 0,
-                "fail_mode_revision": _text(gate.get("fail_mode_revision"))}
+                "fail_mode_revision": _text(gate.get("fail_mode_revision")),
+                "tls_bridge": bridge_report(config)}
     return {}
+
+
+def bridge_report(config: str) -> dict:
+    """The config's tls_bridge and its problems, as :func:`read_gate` reports them."""
+    bridge = read_tls_bridge(config)
+    return {**(bridge or {"mode": None, "ca_dir": None, "passthrough_hosts": None}),
+            "problems": tls_bridge_problems(bridge)}
 
 
 def read_command(args: argparse.Namespace) -> int:
     """:func:`read_gate` of the runtime ConfigMap on stdin."""
-    config = (json.load(sys.stdin).get("data") or {}).get("config.yaml") or ""
-    json.dump(read_gate(config), sys.stdout)
+    json.dump(read_gate(runtime_config_text(json.load(sys.stdin))), sys.stdout)
     return 0
 
 
@@ -357,6 +441,8 @@ def main() -> int:
         p.add_argument("--otel-endpoint", required=True)
         if name == "pipeline-valid":
             p.add_argument("--expected", required=True, help="the ConfigMap's plugin names (reconcile pipeline-contract)")
+            p.add_argument("--runtime-config", help="the runtime ConfigMap (JSON file) the pipeline was rendered from: "
+                                                    "its tls_bridge must be the gate's, which /v1/pipeline does not show")
         p.set_defaults(func=func)
     read = sub.add_parser("read")
     read.add_argument("--kit-dir", required=True)

@@ -143,6 +143,10 @@ Both parts are optional, and at least one is given. The rule applies to everyone
   its residual risk. The shipped pre-1.9.0 producer emits no `lineage.principal.roles`, so against it nobody holds
   a role and the exemption is never granted: the rule blocks every caller (fail closed). Both cases are tested
   through OPA in `tests/risk/rules/test_inherited_principal.py`.
+  On HTTPS egress the outbound span carries the principal only when the sidecar's TLS bridge decrypts the
+  call; an opaque CONNECT tunnel carries none, and the exemption never applies. The Sentry gate turns the
+  bridge on, with no passthrough hosts, so a call to api.github.com is decrypted too
+  ([cli.md](cli.md#the-tls-bridge): its modes, the CA Secret each workload needs, loopback-only session API).
   A flow names one person today (`accessing_user`); when it names several, each of them must hold one. A flow that
   names no person does not meet it.
 - **Agents.** A flow's processing agents are the agents among the call's caller and callee, each named by its pod's
