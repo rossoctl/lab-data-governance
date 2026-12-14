@@ -3,7 +3,7 @@ import { useLocation, useSearchParams } from 'react-router-dom';
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
 
 export type Links = Record<string, string>;
-export type Page = { next_cursor: string | null };
+export type Page = { next_cursor: string | null; total?: number };
 export type ReadError = { status: number; code?: string; message: string; links?: Links };
 export type Envelope<T> = { data?: T; items?: T[]; links: Links; page?: Page; etag?: string };
 
