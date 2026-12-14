@@ -276,13 +276,13 @@ class Browse:
     def session_flow(self) -> dict | None:
         """Read matching entities and observed legs independently of catalogue pages."""
         assert self.session_id is not None
-        tree = session_interactions.read_in_snapshot(self.tx, self.source_id, self.session_id)
-        if tree is None:
-            return None
-        spawns = {row.id: row.display_parent_id for row in tree if row.relationship == "spawned_thread"}
         events = self.tx.fetch_all(f"WITH {self.publications}" + _FLOW_LEGS, self.params)
+        requests = {iid: parent for iid, leg, parent, *_ in events if leg == "request"}
+        predecessors = session_interactions.request_predecessors(self.tx, self.source_id, self.session_id, requests)
+        if predecessors is None:
+            return None
         order = order_legs(
-            LegOrderEvent(iid, leg, parent, at, seq, request_predecessor_id=spawns.get(iid))
+            LegOrderEvent(iid, leg, parent, at, seq, request_predecessor_id=predecessors.get(iid))
             for iid, leg, parent, at, seq in events
         )
         prefix = order[:_FLOW_LEG_LIMIT]

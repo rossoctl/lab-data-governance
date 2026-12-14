@@ -252,3 +252,29 @@ test('update the selected capture during polling and keep its phase when the str
   await expect(response).toHaveAttribute('aria-selected', 'true');
   await expect(panel.getByText('Complete', { exact: true })).toBeVisible();
 });
+
+test('canonicalize a direct response-only capture bookmark before its request arrives', async ({ page, request }) => {
+  test.skip(process.env.DG_CAPTURE_E2E !== '1', 'Requires a local DG API and running capture processor.');
+
+  const producer = `capture-bookmark-${randomUUID()}`;
+  const exchange = 'response-first';
+  await savePhase(request, 'cortex', producer, exchange, 'response');
+  const selected = `${producer}:${Buffer.from(exchange).toString('base64url')}`;
+  const params = new URLSearchParams({ selected });
+  await page.goto('/ui/sources/cortex/captures?' + params);
+  const panel = page.getByRole('complementary', { name: 'Exchange details' });
+  const response = panel.getByRole('tab', { name: 'Response' });
+  await expect(response).toHaveAttribute('aria-selected', 'true');
+  params.set('phase', 'response');
+  const bookmark = '/ui/sources/cortex/captures?' + params;
+  await expect(page).toHaveURL(bookmark);
+
+  await savePhase(request, 'cortex', producer, exchange, 'request');
+  await expect.poll(async () => {
+    const detail = await request.get(`/api/sources/cortex/captures/${selected}`);
+    return (await detail.json()).data.phases.request.saved;
+  }).toBe(true);
+  await expect(page).toHaveURL(bookmark);
+  await page.reload();
+  await expect(response).toHaveAttribute('aria-selected', 'true');
+});

@@ -469,7 +469,22 @@ def _catalogue(request: Request, kind: str, *, detail=False) -> Response:
                     links |= _thread_links(source, session.hex, thread.hex)
                 return _metadata_reply(request, {"data": item, "scope": scope, "links": links}, token)
             cursor_token = _token(scope_key, browse.captures_page_state()) if kind == "captures" else token
-            limit, offset = _paging(request, scope_key, cursor_token)
+            limit, offset, previous = _page_request(request, scope_key)
+            restoring = request.query_params.get("restore")
+            if restoring is not None and kind in ("sources", "sessions", "threads"):
+                if kind == "sources" and valid_source_id(restoring):
+                    selected = restoring
+                elif kind != "sources" and re.fullmatch(r"[a-f0-9]{32}", restoring):
+                    selected = UUID(restoring)
+                else:
+                    raise CaptureError("invalid_page", 400)
+                offset = browse.restore_group_offset(kind, selected, offset, limit)
+                params = {"limit": limit}
+                if offset:
+                    params["cursor"] = _cursor(scope_key, cursor_token, offset)
+                links["current"] = links["self"] + "?" + urlencode(params)
+            elif offset and previous != cursor_token:
+                raise CaptureError("read_changed", 409)
             if kind == "captures":
                 items, total = browse.captures(limit + 1, offset)
             elif kind == "exchanges":

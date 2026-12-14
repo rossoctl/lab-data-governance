@@ -154,3 +154,47 @@ test('draw arrows across interaction pages and identify the displayed range', as
   await expect(page.getByText('Showing causal steps 1–200 of 204 observed legs.')).toBeVisible();
   await expect(arrows).toHaveCount(200);
 });
+
+test('use unique reported parent turns and ignore ambiguous or cyclic claims in Diagram', async ({ page, request }) => {
+  test.skip(process.env.DG_CAPTURE_E2E !== '1', 'Requires a local DG API and running capture processor.');
+  const session = 'diagram-parent-' + Date.now().toString(36);
+  const capture = captureFixture(request, session);
+  const claims = (thread: string, turn: string) => ({ parent_thread_id: thread, parent_turn_id: turn });
+
+  await capture('cortex', session, 'child', 'child', 'unique-child', { metadata: claims('root', 'opening') });
+  await capture('cortex', session, 'opening', 'root', 'unique-parent');
+  await capture('cortex', session, 'ambiguous-child', 'ambiguous-child', 'ambiguous-child-model', {
+    metadata: claims('ambiguous-root', 'shared-turn'),
+  });
+  await capture('cortex', session, 'first-possible', 'ambiguous-root', 'possible-parent-one', {
+    metadata: { turn_id: 'shared-turn' },
+  });
+  await capture('cortex', session, 'second-possible', 'ambiguous-root', 'possible-parent-two', {
+    metadata: { turn_id: 'shared-turn' },
+  });
+  await capture('cortex', session, 'cycle-a', 'cycle-a', 'cycle-model-a', { metadata: claims('cycle-b', 'cycle-b') });
+  await capture('cortex', session, 'cycle-b', 'cycle-b', 'cycle-model-b', { metadata: claims('cycle-a', 'cycle-a') });
+  await capture('cortex', session + '-sibling', 'foreign-turn', 'root', 'sibling-parent', {
+    metadata: { turn_id: 'opening' },
+  });
+
+  await page.goto('/ui/sources/cortex');
+  const row = page.getByRole('grid', { name: 'Sessions', exact: true }).getByRole('row').filter({
+    has: page.getByRole('button', { name: session, exact: true }),
+  });
+  await row.getByRole('gridcell', { name: '7 exchanges', exact: true }).dblclick();
+  await page.getByRole('link', { name: 'Diagram', exact: true }).click();
+  const diagram = page.getByTestId('interaction-diagram');
+  const arrows = diagram.getByRole('button', { name: /^Step / });
+  const lifelines = diagram.getByTestId('dg-seq-lifeline');
+  await expect(arrows).toHaveCount(7);
+  async function stepTo(model: string) {
+    const x = await lifelineX(lifelines, model);
+    return Number(await arrows.filter({ has: page.locator(`line[x2="${x}"]`) }).getAttribute('data-step'));
+  }
+  expect(await stepTo('unique-parent')).toBeLessThan(await stepTo('unique-child'));
+  expect(await stepTo('ambiguous-child-model')).toBeLessThan(await stepTo('possible-parent-one'));
+  expect(await stepTo('ambiguous-child-model')).toBeLessThan(await stepTo('possible-parent-two'));
+  expect(await stepTo('cycle-model-a')).toBeLessThan(await stepTo('cycle-model-b'));
+  await expect(lifelines.getByText('sibling-parent', { exact: true })).toHaveCount(0);
+});

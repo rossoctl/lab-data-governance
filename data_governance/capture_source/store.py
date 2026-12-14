@@ -37,11 +37,31 @@ _INPUT_COLUMNS = """
     capture.completed_at, capture.cancelled_at, capture.permission, paired.capture_id,
     capture.observation_history
 """
-_INPUT_WITH_PAIR = """
+CAPTURE_PAIR = """
     FROM capture_inputs AS capture
     LEFT JOIN capture_inputs AS paired
         ON paired.source_id = capture.source_id AND paired.instance_id = capture.instance_id
         AND paired.exchange_id = capture.exchange_id AND paired.phase <> capture.phase
+"""
+# A current request interpretation establishes the location, even when it
+# reports no usable session. Only in its absence may the response supply it.
+INTERPRETATION_CONTEXT = """
+    LEFT JOIN capture_interpretations AS interpretation
+        ON interpretation.capture_id = capture.capture_id AND interpretation.input_revision = capture.input_revision
+    LEFT JOIN capture_interpretations AS paired_request
+        ON capture.phase = 'response' AND paired_request.capture_id = paired.capture_id
+        AND paired_request.input_revision = paired.input_revision
+    CROSS JOIN LATERAL (
+        SELECT COALESCE(paired_request.capture_id, interpretation.capture_id) AS capture_id,
+               CASE WHEN paired_request.capture_id IS NULL THEN interpretation.session_key
+                    ELSE paired_request.session_key END AS session_key,
+               CASE WHEN paired_request.capture_id IS NULL THEN interpretation.thread_key
+                    ELSE paired_request.thread_key END AS thread_key,
+               CASE WHEN paired_request.capture_id IS NULL THEN interpretation.exchange_key
+                    ELSE paired_request.exchange_key END AS exchange_key
+    ) AS context
+"""
+_INPUT_WITH_PAIR = CAPTURE_PAIR + """
     LEFT JOIN capture_work work
         ON work.capture_id = capture.capture_id AND work.input_revision = capture.input_revision
     LEFT JOIN LATERAL (
@@ -49,11 +69,7 @@ _INPUT_WITH_PAIR = """
         WHERE a.capture_id = capture.capture_id AND a.input_revision = capture.input_revision AND a.failure_code IS NOT NULL
         ORDER BY a.completed_at DESC, a.attempt_id LIMIT 1
     ) AS last_failure ON TRUE
-    LEFT JOIN capture_interpretations AS interpretation
-        ON interpretation.capture_id = capture.capture_id AND interpretation.input_revision = capture.input_revision
-    LEFT JOIN capture_interpretations AS paired_request
-        ON capture.phase = 'response' AND paired_request.capture_id = paired.capture_id
-        AND paired_request.input_revision = paired.input_revision
+""" + INTERPRETATION_CONTEXT + """
     LEFT JOIN capture_publications AS publication
         ON publication.kind = 'llm' AND publication.source_id = capture.source_id AND publication.instance_id = capture.instance_id
         AND publication.exchange_id = capture.exchange_id
@@ -66,15 +82,6 @@ _INPUT_WITH_PAIR = """
         ON native_classification.content_hash = native_leg.payload_hash
     LEFT JOIN payload_classification_failures AS native_failure
         ON native_failure.content_hash = native_leg.payload_hash
-    CROSS JOIN LATERAL (
-        SELECT COALESCE(paired_request.capture_id, interpretation.capture_id) AS capture_id,
-               CASE WHEN paired_request.capture_id IS NULL THEN interpretation.session_key
-                    ELSE paired_request.session_key END AS session_key,
-               CASE WHEN paired_request.capture_id IS NULL THEN interpretation.thread_key
-                    ELSE paired_request.thread_key END AS thread_key,
-               CASE WHEN paired_request.capture_id IS NULL THEN interpretation.exchange_key
-                    ELSE paired_request.exchange_key END AS exchange_key
-    ) AS context
 """
 # A capture can establish a declaration or proposal while its LLM leg
 # remains unavailable. Keep the exchange publication reachable in that case.

@@ -15,23 +15,16 @@ from data_governance import db
 from . import store
 from .native_identity import native_id
 
-# Use the current request's interpretation when present, matching Source navigation.
-# Otherwise the response can establish the exchange's location on its own.
-SESSION_EXCHANGES = """
+# Keep one row per exchange. A response whose location comes from its paired
+# request is already represented by that request's row.
+SESSION_EXCHANGES = f"""
     SELECT capture.source_id, capture.instance_id, capture.exchange_id, context.thread_key,
-           capture.phase, context.reported_context->'reported_identity' AS identity,
+           capture.phase, interpretation.reported_context->'reported_identity' AS identity,
            LEAST(capture.created_at, paired.created_at) AS first_observed_at
-    FROM capture_interpretations context
-    JOIN capture_inputs capture ON capture.capture_id = context.capture_id
-                                AND capture.input_revision = context.input_revision
-    LEFT JOIN capture_inputs paired ON (paired.source_id, paired.instance_id, paired.exchange_id) =
-                                      (capture.source_id, capture.instance_id, capture.exchange_id)
-                                   AND paired.phase <> capture.phase
-    LEFT JOIN capture_interpretations request ON capture.phase = 'response'
-                                              AND request.capture_id = paired.capture_id
-                                              AND request.input_revision = paired.input_revision
+    {store.CAPTURE_PAIR}
+    {store.INTERPRETATION_CONTEXT}
     WHERE context.session_key = %(session)s AND context.exchange_key IS NOT NULL
-      AND capture.source_id = %(source)s AND request.capture_id IS NULL
+      AND capture.source_id = %(source)s AND context.capture_id = interpretation.capture_id
 """
 
 _OWNERS = f"""
@@ -266,7 +259,9 @@ def _cycle_members(parents: dict[str, str]) -> set[str]:
     return cycles
 
 
-def _ordered(rows: list[_Native], anchors: dict[str, str], names: dict[str, str]) -> list[Interaction]:
+def _parent_links(
+    rows: list[_Native], anchors: dict[str, str], names: dict[str, str],
+) -> tuple[dict[str, str], dict[str, str]]:
     ids = {row.id for row in rows}
     native = {row.id: row.native_parent for row in rows if row.native_parent and row.native_parent in ids}
     # Break malformed native cycles before applying the presentation-only edges.
@@ -277,9 +272,13 @@ def _ordered(rows: list[_Native], anchors: dict[str, str], names: dict[str, str]
         if parent := spawned.get(member):
             # A contradictory chain makes the corresponding whole-thread anchor ambiguous.
             names.pop(parent, None)
-    spawned = {child: parent for child, parent in spawned.items() if parent in names}
-    parents = native | spawned
+    return native, {child: parent for child, parent in spawned.items() if parent in names}
 
+
+def _ordered(
+    rows: list[_Native], native: dict[str, str], spawned: dict[str, str], names: dict[str, str],
+) -> list[Interaction]:
+    parents = native | spawned
     children: dict[str | None, list[_Native]] = defaultdict(list)
     for row in rows:
         children[parents.get(row.id)].append(row)
@@ -298,10 +297,22 @@ def _ordered(rows: list[_Native], anchors: dict[str, str], names: dict[str, str]
 
 def read(source_id: str, session_id: UUID) -> list[Interaction] | None:
     with store.read_snapshot() as tx:
-        return read_in_snapshot(tx, source_id, session_id)
+        snapshot = _read_relationships(tx, source_id, session_id)
+        if snapshot is None:
+            return None
+        return _ordered(snapshot.rows, snapshot.native, snapshot.spawned, snapshot.names)
 
 
-def read_in_snapshot(tx: db.Transaction, source_id: str, session_id: UUID) -> list[Interaction] | None:
+@dataclass(frozen=True)
+class _Relationships:
+    contexts: list[_Context]
+    rows: list[_Native]
+    native: dict[str, str]
+    spawned: dict[str, str]
+    names: dict[str, str]
+
+
+def _read_relationships(tx: db.Transaction, source_id: str, session_id: UUID) -> _Relationships | None:
     params = {"source": source_id, "session": session_id}
     contexts = [_Context(*row) for row in tx.fetch_all(_CONTEXTS, params)]
     if not contexts:
@@ -323,7 +334,46 @@ def read_in_snapshot(tx: db.Transaction, source_id: str, session_id: UUID) -> li
     caller_anchors = {
         native_id("agent", source_id, *identities[thread]): anchor for thread, anchor in thread_anchors.items()
     }
-    return _ordered(rows, caller_anchors, names)
+    native, spawned = _parent_links(rows, caller_anchors, names)
+    return _Relationships(contexts, rows, native, spawned, names)
+
+
+def request_predecessors(
+    tx: db.Transaction, source_id: str, session_id: UUID, requests: dict[str, str | None],
+) -> dict[str, str] | None:
+    snapshot = _read_relationships(tx, source_id, session_id)
+    if snapshot is None:
+        return None
+    native = {child: parent for child, parent in requests.items() if parent in requests and parent != child}
+    spawns = {
+        child: parent for child, parent in snapshot.spawned.items()
+        if child in requests and parent in requests and child not in native
+    }
+
+    requests_by_turn: dict[tuple[str, str], set[str]] = defaultdict(set)
+    claims_by_turn: dict[tuple[UUID, str | None], set[tuple[str, str]]] = defaultdict(set)
+    for ctx in snapshot.contexts:
+        if ctx.owner_id in requests and ctx.thread_id and ctx.turn_id:
+            requests_by_turn[ctx.thread_id, ctx.turn_id].add(ctx.owner_id)
+        if ctx.parent_thread_id and ctx.parent_turn_id:
+            claims_by_turn[ctx.thread_key, ctx.turn_id].add((ctx.parent_thread_id, ctx.parent_turn_id))
+
+    # Native parent and spawn-return evidence take precedence. A reported
+    # parent turn supplies ordering only when it identifies one observed request.
+    reported = {}
+    for ctx in snapshot.contexts:
+        child = ctx.owner_id
+        if child not in requests or child in native or child in spawns:
+            continue
+        if not ctx.parent_thread_id or not ctx.parent_turn_id or ctx.parent_thread_id == ctx.thread_id:
+            continue
+        if len(claims_by_turn[ctx.thread_key, ctx.turn_id]) != 1:
+            continue
+        candidates = requests_by_turn[ctx.parent_thread_id, ctx.parent_turn_id]
+        if len(candidates) == 1:
+            reported[child], = candidates
+    cycles = _cycle_members(native | spawns | reported)
+    return spawns | {child: parent for child, parent in reported.items() if child not in cycles}
 
 
 def change_state(interactions: list[Interaction]) -> str:

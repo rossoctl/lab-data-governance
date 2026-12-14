@@ -1,4 +1,4 @@
-import { useCallback, useRef, type MouseEvent, type ReactNode } from 'react';
+import type { ReactNode } from 'react';
 import { useLocation, useSearchParams } from 'react-router-dom';
 import { Alert, Button, Flex, Spinner, Stack, StackItem } from '@patternfly/react-core';
 import { TimesIcon } from '@patternfly/react-icons';
@@ -6,6 +6,8 @@ import { Table, Tbody, Td, Th, Thead, Tr } from '@patternfly/react-table';
 
 import { rowProps } from '../components/flow/rowChrome';
 import { useSourcePage, useSourceRead } from '../lib/sourceRead';
+
+import { useCataloguePanel } from './useCataloguePanel';
 
 type Phase = 'request' | 'response';
 type CaptureRow = {
@@ -32,17 +34,7 @@ export function SourceCaptures({ url, renderExchange }: {
   const selected = parameters.get('selected');
   const next = list.isError ? undefined : list.data?.links.next;
   const total = list.data?.page?.total;
-  const selectedButton = useRef<HTMLButtonElement>(null);
-  const listRegion = useRef<HTMLDivElement>(null);
-  const panel = useRef<HTMLElement | null>(null);
-  const focusOnOpen = useRef(false);
-  const attachPanel = useCallback((element: HTMLElement | null) => {
-    panel.current = element;
-    if (element && focusOnOpen.current) {
-      focusOnOpen.current = false;
-      element.focus();
-    }
-  }, []);
+  const { selectedButton, listRegion, attachPanel, focusList, selectRow } = useCataloguePanel();
 
   function select(row?: CaptureRow) {
     const updated = new URLSearchParams(parameters);
@@ -58,19 +50,8 @@ export function SourceCaptures({ url, renderExchange }: {
     setParameters(updated, { state, preventScrollReset: true });
   }
 
-  function selectRow(event: MouseEvent, row: CaptureRow) {
-    const native = event.nativeEvent;
-    const moveFocus = event.detail === 0 || ('pointerType' in native && native.pointerType === 'touch');
-    if (row.id === selected) {
-      if (moveFocus) panel.current?.focus();
-      return;
-    }
-    focusOnOpen.current = moveFocus;
-    select(row);
-  }
-
   function close() {
-    (selectedButton.current ?? listRegion.current)?.focus();
+    focusList();
     select();
   }
 
@@ -98,7 +79,7 @@ export function SourceCaptures({ url, renderExchange }: {
                       const response = row.response_state.replace(/_/g, ' ');
                       return (
                         <Tr key={row.id} {...rowProps(active)} className="dg-catalogue-row" aria-selected={active}
-                          onClick={event => selectRow(event, row)}>
+                          onClick={event => selectRow(event, active, () => select(row))}>
                           <Td dataLabel={columns[0]} modifier="breakWord">
                             <Button variant="link" isInline aria-expanded={active}
                               aria-controls={active ? panelId : undefined} innerRef={active ? selectedButton : undefined}>

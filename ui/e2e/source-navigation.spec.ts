@@ -39,7 +39,7 @@ test('browse a saved exchange through Sources while Traces remains available', a
   await page.getByRole('grid', { name: 'Sources', exact: true })
     .getByRole('button', { name: catalogue.data.display_name ?? 'cortex', exact: true }).click();
   await page.getByRole('link', { name: 'Open source', exact: true }).click();
-  await expect(page).toHaveURL('/ui/sources/cortex');
+  await expect(page).toHaveURL('/ui/sources/cortex/sessions');
   await page.getByRole('grid', { name: 'Sessions', exact: true })
     .getByRole('button', { name: instance, exact: true }).click();
   await page.getByRole('link', { name: 'Open session', exact: true }).click();
@@ -130,19 +130,19 @@ test('configured Sources of the same type keep captured sessions and counts sepa
   await expect(bookshopRow.getByRole('gridcell', { name: /^cortex$/i })).toBeVisible();
   await expect(supportRow.getByRole('gridcell', { name: /^cortex$/i })).toBeVisible();
   await supportCount.dblclick();
-  await expect(page).toHaveURL('/ui/sources/support-staging');
+  await expect(page).toHaveURL('/ui/sources/support-staging/sessions');
 
   const sessions = page.getByRole('grid', { name: 'Sessions', exact: true });
   await expect(sessions.getByRole('button', { name: supportOnly, exact: true })).toBeVisible();
   await expect(sessions.getByRole('button', { name: bookshopOnly, exact: true })).toHaveCount(0);
   const shared = sessions.getByRole('row').filter({ has: page.getByRole('button', { name: instance, exact: true }) });
   await shared.getByRole('gridcell', { name: '2 exchanges', exact: true }).click();
-  await expect(page).toHaveURL(`/ui/sources/support-staging?selected=${supportShared.id}`);
+  await expect(page).toHaveURL(`/ui/sources/support-staging/sessions?selected=${supportShared.id}`);
   const details = page.getByRole('complementary', { name: 'Session details' });
   await expect(details.getByRole('term').filter({ hasText: /^Reported session ID$/ }).locator('xpath=following-sibling::dd[1]'))
     .toHaveText(instance);
   await details.getByRole('link', { name: 'Open session', exact: true }).click();
-  await expect(page).toHaveURL(`/ui/sources/support-staging/sessions/${supportShared.id}`);
+  await expect(page).toHaveURL(`/ui/sources/support-staging/sessions/${supportShared.id}/threads`);
   await page.getByRole('button', { name: 'shared-thread', exact: true }).click();
   await page.getByRole('link', { name: 'View exchanges', exact: true }).click();
   const exchanges = page.getByRole('grid', { name: 'Exchanges', exact: true });

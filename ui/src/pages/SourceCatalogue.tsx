@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, type MouseEvent, type ReactNode } from 'react';
+import { useEffect, useRef, type ReactNode } from 'react';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Alert, Button, DescriptionList, DescriptionListDescription, DescriptionListGroup, DescriptionListTerm,
@@ -9,6 +9,10 @@ import { Table, Tbody, Td, Th, Thead, Tr } from '@patternfly/react-table';
 
 import { rowProps } from '../components/flow/rowChrome';
 import { sourceName, sourceUiPath, useSourcePage, useSourceRead, type CatalogueItem } from '../lib/sourceRead';
+
+import { useCataloguePanel } from './useCataloguePanel';
+
+const PAGE_PARAMETER = 'catalogue_page';
 
 type CatalogueParent = {
   pathname: string;
@@ -25,9 +29,8 @@ type CatalogueState = {
 export function BackToCatalogue({ to, kind }: { to: string; kind: 'source' | 'session' }) {
   const state = useLocation().state as CatalogueState | null;
   const parent = state?.catalogueParent;
-  const parentPath = parent?.pathname.replace(/\/$/, '');
-  const matches = parentPath === to || (kind === 'session' && parentPath === `${to}/sessions`);
-  const address = matches && parent ? parent.pathname + parent.search : undefined;
+  const parentPath = parent && sourceUiPath(parent.pathname.replace(/\/$/, ''));
+  const address = parentPath === to && parent ? parentPath + parent.search : undefined;
   const returnState: CatalogueState | undefined = address && parent ? {
     catalogueParent: parent.parent,
     restoreCatalogueFocus: address,
@@ -68,7 +71,7 @@ export function SourceCatalogue({ url, kind }: { url: string; kind: 'source' | '
   const { pathname, search, key, state } = useLocation();
   const navigation = state as CatalogueState | null;
   const [parameters, setParameters] = useSearchParams();
-  const [page, setPage] = useSourcePage(url, 'catalogue_page');
+  const [page, setPage] = useSourcePage(url, PAGE_PARAMETER);
   const list = useSourceRead<CatalogueItem>(page ?? url);
   const selected = parameters.get('selected');
   const validSelection = selected && (isSource
@@ -81,24 +84,32 @@ export function SourceCatalogue({ url, kind }: { url: string; kind: 'source' | '
   const openLink = isThread ? detail.data?.links.exchanges : detail.data?.links.self;
   const rows = list.data?.items ?? [];
   const next = list.isError ? undefined : list.data?.links.next;
-  const selectedButton = useRef<HTMLButtonElement>(null);
-  const listRegion = useRef<HTMLDivElement>(null);
-  const panel = useRef<HTMLElement | null>(null);
-  const focusOnOpen = useRef(false);
+  const { selectedButton, listRegion, attachPanel, focusList, selectRow } = useCataloguePanel();
   const restoredKey = useRef<string>();
-  const attachPanel = useCallback((element: HTMLElement | null) => {
-    panel.current = element;
-    if (element && focusOnOpen.current) {
-      element.focus();
-      focusOnOpen.current = false;
-    }
-  }, []);
+  const restoring = navigation?.restoreCatalogueFocus === pathname + search;
+  const recoveryUrl = restoring && page && validSelection && list.error?.code === 'read_changed'
+    ? `${page}&restore=${encodeURIComponent(selected)}` : undefined;
+  const recovery = useSourceRead<CatalogueItem>(recoveryUrl, { onDemand: true });
 
   useEffect(() => {
-    if (navigation?.restoreCatalogueFocus !== pathname + search || list.isPending || restoredKey.current === key) return;
-    (selectedButton.current ?? listRegion.current)?.focus();
+    if (!restoring || list.isPending || list.isFetching || restoredKey.current === key) return;
+    if (recoveryUrl) {
+      if (recovery.isPending) return;
+      const current = recovery.data?.links.current;
+      if (current && current !== page) {
+        const next = new URLSearchParams(parameters);
+        next.set(PAGE_PARAMETER, current);
+        setParameters(next, {
+          replace: true, preventScrollReset: true,
+          state: { ...navigation, restoreCatalogueFocus: `${pathname}?${next}` },
+        });
+        return;
+      }
+    }
+    focusList();
     restoredKey.current = key;
-  }, [navigation, pathname, search, key, list.isPending]);
+  }, [restoring, list.isPending, list.isFetching, key, recoveryUrl, recovery.isPending, recovery.data,
+    page, parameters, setParameters, navigation, pathname, focusList]);
 
   function openState(id: string, destination: string): CatalogueState {
     const resume = new URLSearchParams(parameters);
@@ -116,20 +127,8 @@ export function SourceCatalogue({ url, kind }: { url: string; kind: 'source' | '
     setParameters(next, { preventScrollReset: true, state });
   }
 
-  function selectRow(event: MouseEvent, id: string) {
-    if (event.detail > 1) return;
-    const native = event.nativeEvent;
-    const moveFocus = event.detail === 0 || ('pointerType' in native && native.pointerType === 'touch');
-    if (id === selected) {
-      if (moveFocus) panel.current?.focus();
-      return;
-    }
-    focusOnOpen.current = moveFocus;
-    select(id);
-  }
-
   function close() {
-    (selectedButton.current ?? listRegion.current)?.focus();
+    focusList();
     select();
   }
 
@@ -153,8 +152,15 @@ export function SourceCatalogue({ url, kind }: { url: string; kind: 'source' | '
     if (isThread && item.parent_thread_id) {
       fields.push(['Parent thread', <code>{item.parent_thread_id}</code>]);
     }
-    if (isSource && item.harness?.name) {
-      fields.push(['Reported harness', [item.harness.name, item.harness.version].filter(Boolean).join(' ')]);
+    if (isSource && item.harness) {
+      const harness = item.harness;
+      const observations = harness.name ? [harness] : harness.claims?.items ?? [];
+      const labels = [...new Set(observations.map(({ name, version }) => [name, version].filter(Boolean).join(' ')))];
+      if (labels.length) {
+        fields.push(['Reported harness', labels.length === 1 ? labels[0] : (
+          <ul>{labels.map(label => <li key={label}>{label}</li>)}</ul>
+        )]);
+      }
     }
   }
 
@@ -181,7 +187,7 @@ export function SourceCatalogue({ url, kind }: { url: string; kind: 'source' | '
                       const destination = sourceUiPath(row.links?.self ?? `${url}/${row.id}`);
                       return (
                         <Tr key={row.id} {...rowProps(active)} className="dg-catalogue-row" aria-selected={active}
-                          onClick={event => selectRow(event, row.id)}
+                          onClick={event => selectRow(event, active, () => select(row.id))}
                           onDoubleClick={isThread ? undefined : () => navigate(destination, { state: openState(row.id, destination) })}>
                           <Td dataLabel={label} modifier="breakWord">
                             <Button variant="link" isInline aria-expanded={active}

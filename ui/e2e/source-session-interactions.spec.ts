@@ -166,7 +166,7 @@ test('inspect a returning thread and follow its exchanges and interactions', asy
   const siblingBookmark = new URL(selected);
   siblingBookmark.searchParams.set('record', siblingRecord);
   await page.goto(siblingBookmark.href);
-  await expect(page.getByText('The requested resource is unavailable in this scope.', { exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { name: /The requested resource is unavailable in this scope./ })).toBeVisible();
   await expect(detail).toHaveCount(0);
   await expect(original).toHaveCount(0);
 

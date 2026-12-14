@@ -83,7 +83,7 @@ test('source rows select in place and preserve the right panel across reload and
     finishDetailRead();
   }
   await expect(details.getByRole('heading', { name: 'Bookshop pilot', exact: true })).toBeVisible();
-  await expect(details.getByRole('link', { name: 'Open source' })).toHaveAttribute('href', '/ui/sources/cortex');
+  await expect(details.getByRole('link', { name: 'Open source' })).toHaveAttribute('href', '/ui/sources/cortex/sessions');
   await expect(details.getByRole('term').filter({ hasText: /^Source ID$/ }).locator('xpath=following-sibling::dd[1]')).toHaveText('cortex');
   await expect(details.locator('time')).toHaveCount(2);
   const listBox = (await catalogue.boundingBox())!;
@@ -143,7 +143,7 @@ test('double-clicks outside the name open canonical Source and Session pages', a
   const catalogue = page.getByRole('grid', { name: 'Sources', exact: true });
   const bookshopRow = catalogue.getByRole('row', { name: /Bookshop pilot/ });
   await bookshopRow.getByRole('gridcell', { name: '1 session', exact: true }).dblclick();
-  await expect(page).toHaveURL('/ui/sources/cortex');
+  await expect(page).toHaveURL('/ui/sources/cortex/sessions');
   const sessions = page.getByRole('grid', { name: 'Sessions', exact: true });
   await expect(sessions.getByText(sessionRow.reported_id, { exact: true })).toBeVisible();
   await expect(page.getByRole('grid', { name: 'Session interactions' })).toHaveCount(0);
@@ -165,7 +165,7 @@ test('double-clicks outside the name open canonical Source and Session pages', a
     .toHaveText(sessionRow.reported_id);
   await details.getByRole('button', { name: 'Close details' }).click();
   await sessionRowMatch.getByRole('gridcell', { name: /2026/ }).dblclick();
-  await expect(page).toHaveURL(`/ui/sources/cortex/sessions/${sessionId}`);
+  await expect(page).toHaveURL(`/ui/sources/cortex/sessions/${sessionId}/threads`);
   await expect(page.getByRole('heading', { name: `Session ${sessionRow.reported_id}` })).toBeVisible();
 });
 
@@ -199,19 +199,19 @@ test.describe('touch catalogue', () => {
     expect(panelBox.x + panelBox.width).toBeLessThanOrEqual(391);
 
     await openSource.tap();
-    await expect(page).toHaveURL('/ui/sources/cortex');
+    await expect(page).toHaveURL('/ui/sources/cortex/sessions');
     const sessions = page.getByRole('grid', { name: 'Sessions', exact: true });
     await sessions.getByRole('row', { name: /bookshop-reported-session/ })
       .getByRole('gridcell', { name: /2026/ }).tap();
-    await expect(page).toHaveURL(`/ui/sources/cortex?selected=${sessionId}`);
+    await expect(page).toHaveURL(`/ui/sources/cortex/sessions?selected=${sessionId}`);
     const sessionDetails = page.getByRole('complementary', { name: 'Session details' });
     const openSession = sessionDetails.getByRole('link', { name: 'Open session' });
     await expect(openSession).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(391);
     await openSession.tap();
-    await expect(page).toHaveURL(`/ui/sources/cortex/sessions/${sessionId}`);
+    await expect(page).toHaveURL(`/ui/sources/cortex/sessions/${sessionId}/threads`);
     await page.goBack();
-    await expect(page).toHaveURL(`/ui/sources/cortex?selected=${sessionId}`);
+    await expect(page).toHaveURL(`/ui/sources/cortex/sessions?selected=${sessionId}`);
     await expect(openSession).toBeVisible();
   });
 });

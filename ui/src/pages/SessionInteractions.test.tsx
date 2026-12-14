@@ -10,12 +10,12 @@ const source = '/api/sources/cortex';
 const sessionId = 'a'.repeat(32);
 const session = `${source}/sessions/${sessionId}`;
 const interactions = session + '/interactions';
-const detail = `${source}/interactions/reviewer`;
+const detail = interactions + '/reviewer';
 const timestamp = '2026-12-14T08:00:00Z';
 const root = {
   id: 'root', summary: 'Opening exchange', first_observed_at: timestamp,
   caller: { id: 'agent', display_name: '/root' }, callee: { id: 'model', display_name: 'Model' },
-  depth: 0, display_parent_id: null, relationship: null, links: { detail: `${source}/interactions/root` },
+  depth: 0, display_parent_id: null, relationship: null, links: { detail: interactions + '/root' },
 };
 const reviewer = {
   ...root,
@@ -58,7 +58,7 @@ it('pins the Source session and keeps the native record while restarting an expi
   vi.stubGlobal('fetch', fetch);
 
   renderWithProviders(<><SourcesPage /><LocationProbe /></>, { route: '/sources/cortex?native_view=interactions' });
-  expect(await screen.findByRole('link', { name: 'Session Bookshop' })).toHaveAttribute('href', session.slice(4));
+  expect(await screen.findByRole('link', { name: 'Session Bookshop' })).toHaveAttribute('href', session.slice(4) + '/threads');
   expect(screen.getByTestId('location')).toHaveTextContent('session=' + sessionId);
   expect(screen.getByRole('link', { name: 'All source interactions (newest first)' })).toBeVisible();
   const first = await screen.findByRole('row', { name: /Opening exchange \/root Model/ });

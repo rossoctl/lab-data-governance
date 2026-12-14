@@ -62,6 +62,7 @@ _GROUPS = {
     "sessions": "session_key",
     "threads": "thread_key",
 }
+_GROUP_ORDER = "latest DESC, id"
 _HARNESS_CLAIMS = """
     WITH claims AS (
         SELECT CASE WHEN lower(matches[1]) LIKE 'codex%%' THEN 'codex'
@@ -164,10 +165,10 @@ class Browse:
                 SELECT {key} AS id, max(updated_at) AS latest, min(context_id::text)::uuid AS representative,
                        {_TIME}, {_COUNTS}
                 FROM inputs WHERE {key} IS NOT NULL GROUP BY {key}
-                ORDER BY latest DESC, id LIMIT %(limit)s OFFSET %(offset)s
+                ORDER BY {_GROUP_ORDER} LIMIT %(limit)s OFFSET %(offset)s
             )
             SELECT page.*, {label}, {legacy}
-            FROM page {labels_join} ORDER BY latest DESC, id
+            FROM page {labels_join} ORDER BY {_GROUP_ORDER}
             """,
             params,
         )
@@ -182,6 +183,25 @@ class Browse:
         if kind == "threads" and items:
             self._add_thread_labels(items)
         return items
+
+    def restore_group_offset(self, kind: str, selected: str | UUID, offset: int, limit: int) -> int:
+        key = _GROUPS[kind]
+        row = self.tx.fetch_one(
+            f"""
+            WITH inputs AS ({_INPUTS}), grouped AS (
+                SELECT {key} AS id, max(updated_at) AS latest
+                FROM inputs WHERE {key} IS NOT NULL GROUP BY {key}
+            ), ranked AS (
+                SELECT id, row_number() OVER (ORDER BY {_GROUP_ORDER}) - 1 AS position FROM grouped
+            )
+            SELECT position FROM ranked WHERE id = %(selected)s
+            """,
+            self.params | {"selected": selected},
+        )
+        if row is None:
+            return 0
+        position, = row
+        return offset if offset <= position < offset + limit else (position // limit) * limit
 
     def _add_thread_labels(self, items: list[dict]) -> None:
         # Read all captured claims for the page's threads. A later turn may

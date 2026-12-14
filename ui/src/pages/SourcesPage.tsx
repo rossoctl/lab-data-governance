@@ -293,9 +293,15 @@ function Exchange({ url, sourceCapture }: { url: string; sourceCapture?: boolean
   const phases = query.data?.data?.phases;
   const observedPhase = phases?.response.saved && !phases.request.saved ? 'response' : 'request';
   useEffect(() => {
-    if (phases) setInitialPhase(previous => previous ?? observedPhase);
-  }, [phases, observedPhase]);
-  const defaultPhase = initialPhase ?? observedPhase;
+    if (!sourceCapture && phases) setInitialPhase(previous => previous ?? observedPhase);
+  }, [sourceCapture, phases, observedPhase]);
+  const defaultPhase = sourceCapture ? observedPhase : initialPhase ?? observedPhase;
+  useEffect(() => {
+    if (!sourceCapture || !phases || selection === 'request' || selection === 'response') return;
+    const current = new URLSearchParams(parameters);
+    current.set('phase', observedPhase);
+    setParameters(current, { replace: true, preventScrollReset: true, state });
+  }, [sourceCapture, phases, selection, parameters, observedPhase, setParameters, state]);
   const phase = selection === 'request' || selection === 'response' ? selection : defaultPhase;
   useEffect(() => {
     if (moved && moved.startsWith(source + '/sessions/') && moved.endsWith('/exchanges/' + exchange)) {
@@ -515,7 +521,9 @@ export function SourcesPage() {
         .some(parameter => parameters.has(parameter));
     const captures = parts.length === 3 && last === 'captures';
     const native = legacyNative || (parts.length === 3 && !captures && last !== 'sessions');
-    view = <SourceDestination key={source} url={source} native={native} captures={captures} />;
+    view = parts.length === 2 && !legacyNative
+      ? <Navigate to={uiPath(source, search)} state={state} replace />
+      : <SourceDestination key={source} url={source} native={native} captures={captures} />;
   } else if (parts[2] === 'sessions' &&
     (parts.length === 4 || (parts.length === 5 && ['threads', 'entities', 'interactions', 'graph', 'diagram'].includes(last)))) {
     const session = `${source}/sessions/${parts[3]}`;
@@ -523,8 +531,8 @@ export function SourcesPage() {
     const legacySelection = parts.length === 4 && (parameters.has('record') || parameters.has('session_interactions_page'));
     const tab = parts.length === 5 && (last === 'entities' || last === 'interactions' || last === 'graph' || last === 'diagram')
       ? last : 'threads';
-    view = legacySelection
-      ? <Navigate to={uiPath(`${session}/interactions`, search)} state={state} replace />
+    view = parts.length === 4
+      ? <Navigate to={uiPath(legacySelection ? `${session}/interactions` : session, search)} state={state} replace />
       : <SessionDestination key={session} url={session} source={source} tab={tab} />;
   } else if (parts.length === 7 && parts[2] === 'sessions' && parts[4] === 'threads' && last === 'exchanges') {
     view = <Detail key={url} url={url.slice(0, -'/exchanges'.length)} kind="thread" />;

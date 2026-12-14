@@ -17,7 +17,11 @@ export type CatalogueItem = {
   first_observed_at?: string | null;
   last_observed_at?: string | null;
   counts?: Record<string, number>;
-  harness?: { name?: string | null; version?: string | null };
+  harness?: {
+    name?: string | null;
+    version?: string | null;
+    claims?: { items: { name: string; version?: string | null }[] };
+  };
   links?: Links;
 };
 
@@ -27,6 +31,8 @@ export function sourceName(item: CatalogueItem) {
 
 export function sourceUiPath(link: string, search = ''): string {
   const path = link.replace(/^\/api\//, '/');
+  const catalogue = /^(\/sources\/[^/?]+)(\/sessions\/[^/?]+)?\/?$/.exec(path);
+  if (catalogue) return catalogue[1] + (catalogue[2] ? catalogue[2] + '/threads' : '/sessions') + search;
   const phase = /^(\/sources\/[^/]+\/sessions\/[^/]+\/threads\/[^/]+\/exchanges\/[^/?]+)\/(request|response)(\/content(?:\/items\/[^?]+)?|\/values\/[^?]+)?(?:\?.*)?$/.exec(path);
   if (!phase) return path + search;
   const [, exchange, leg, value] = phase;

@@ -78,14 +78,14 @@ it('selects Source and Session rows without navigating, and keeps their selectio
   expect(await within(sourcePanel).findByText('Codex 1.0')).toBeVisible();
   expect(within(sourcePanel).getByText('Cortex')).toBeVisible();
   expect(within(sourcePanel).getByText('cortex')).toBeVisible();
-  expect(within(sourcePanel).getByRole('link', { name: 'Open source' })).toHaveAttribute('href', '/sources/cortex');
+  expect(within(sourcePanel).getByRole('link', { name: 'Open source' })).toHaveAttribute('href', '/sources/cortex/sessions');
 
   await user.click(within(sourcePanel).getByRole('button', { name: 'Close details' }));
   expect(name).toHaveFocus();
   expect(location()).toBe('/sources');
   await user.dblClick(within(source).getByText('1 session'));
   const sessionTable = await screen.findByRole('grid', { name: 'Sessions' });
-  expect(location()).toBe('/sources/cortex');
+  expect(location()).toBe('/sources/cortex/sessions');
   expect(screen.getByRole('heading', { name: 'Bookshop pilot' })).toHaveFocus();
   expect(screen.queryByRole('link', { name: 'Native interactions' })).not.toBeInTheDocument();
 
@@ -94,12 +94,12 @@ it('selects Source and Session rows without navigating, and keeps their selectio
   await user.keyboard('{Enter}');
   const sessionPanel = screen.getByRole('complementary', { name: 'Session details' });
   expect(sessionPanel).toHaveFocus();
-  expect(location()).toBe('/sources/cortex?selected=' + sessionId);
+  expect(location()).toBe('/sources/cortex/sessions?selected=' + sessionId);
   expect(await within(sessionPanel).findByText('2 exchanges')).toBeVisible();
   expect(sessionPanel.querySelector('time')).toHaveAttribute('datetime', firstObserved);
   await user.click(within(sessionPanel).getByRole('link', { name: 'Open session' }));
   expect(await screen.findByRole('heading', { name: 'Session ' + opening.reported_id })).toHaveFocus();
-  expect(location()).toBe('/sources/cortex/sessions/' + sessionId);
+  expect(location()).toBe('/sources/cortex/sessions/' + sessionId + '/threads');
 
   await user.click(screen.getByRole('button', { name: 'Back' }));
   expect(await screen.findByRole('link', { name: 'Open session' })).toBeVisible();
@@ -169,5 +169,5 @@ it('opens the canonical detail path for a source named request', async () => {
   });
   vi.stubGlobal('fetch', fetch);
   renderWithProviders(<SourcesPage />, { route: '/sources?selected=request' });
-  expect(await screen.findByRole('link', { name: 'Open source' })).toHaveAttribute('href', '/sources/request');
+  expect(await screen.findByRole('link', { name: 'Open source' })).toHaveAttribute('href', '/sources/request/sessions');
 });
