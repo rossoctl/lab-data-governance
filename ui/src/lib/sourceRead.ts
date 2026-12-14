@@ -1,9 +1,9 @@
 import { useCallback } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useLocation, useSearchParams } from 'react-router-dom';
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
 
 export type Links = Record<string, string>;
-export type Page = { next_cursor: string | null };
+export type Page = { next_cursor: string | null; total?: number };
 export type ReadError = { status: number; code?: string; message: string; links?: Links };
 export type Envelope<T> = { data?: T; items?: T[]; links: Links; page?: Page; etag?: string };
 
@@ -39,6 +39,7 @@ export function sourceUiPath(link: string, search = ''): string {
 }
 
 export function useSourcePage(url: string, parameter: string) {
+  const { state } = useLocation();
   const [search, setSearch] = useSearchParams();
   const candidate = search.get(parameter);
   const prefix = url.split('?', 1)[0] + '?';
@@ -47,7 +48,7 @@ export function useSourcePage(url: string, parameter: string) {
     const parameters = new URLSearchParams(search);
     if (next?.startsWith(prefix)) parameters.set(parameter, next);
     else parameters.delete(parameter);
-    setSearch(parameters);
+    setSearch(parameters, { state });
   }
   return [page, setPage] as const;
 }

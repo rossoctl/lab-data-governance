@@ -1605,6 +1605,10 @@ tr[data-dg-track='lit'] > td:first-child {
   --pf-v5-c-button--PaddingBottom: 0;
 }
 
+.dg-catalogue-panel-heading > .pf-v5-c-button:only-child {
+  margin-inline-start: auto;
+}
+
 .dg-catalogue-loading {
   display: grid;
   gap: var(--pf-v5-global--spacer--sm);

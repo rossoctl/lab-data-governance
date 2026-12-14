@@ -180,6 +180,52 @@ class Browse:
             for identifier, _, _, *values, reported, legacy_content in rows
         ]
 
+    def captures_page_state(self) -> tuple[int, int]:
+        # The cursor depends on exchange order and membership. Saving a
+        # counterpart or interpreting a phase leaves the exchange on its page.
+        return self.tx.fetch_one(
+            """
+            WITH exchanges AS (
+                SELECT instance_id, exchange_id, min(created_at) AS first_observed
+                FROM capture_inputs WHERE source_id = %(source)s
+                GROUP BY instance_id, exchange_id
+            )
+            SELECT count(*), COALESCE(bit_xor(hashtextextended(row_to_json(exchanges)::text, 0)), 0)
+            FROM exchanges
+            """,
+            self.params,
+        )
+
+    def captures(self, limit: int, offset: int) -> tuple[list[dict], int]:
+        rows = self.tx.fetch_all(
+            f"""
+            WITH inputs AS ({_INPUTS}), exchanges AS (
+                SELECT instance_id, exchange_id, min(created_at) AS first_observed, max(updated_at),
+                       bool_or(phase = 'request') AS request_saved,
+                       bool_or(phase = 'response') AS response_saved,
+                       bool_or(phase = 'request' AND native_leg) AS native_request,
+                       bool_or(phase = 'response' AND native_leg) AS native_response,
+                       max(observation) AS response_state
+                FROM inputs
+                GROUP BY instance_id, exchange_id
+            )
+            SELECT *, count(*) OVER ()
+            FROM exchanges
+            ORDER BY first_observed DESC, instance_id, exchange_id
+            LIMIT %(limit)s OFFSET %(offset)s
+            """,
+            self.params | {"limit": limit, "offset": offset},
+        )
+        return [
+            {
+                "producer_instance_id": instance, "reported_id": exchange,
+                "first_observed_at": first.isoformat(), "last_observed_at": last.isoformat(),
+                "phases": phases(request, response, native_request, native_response),
+                "response_state": state or "waiting",
+            }
+            for instance, exchange, first, last, request, response, native_request, native_response, state, _ in rows
+        ], rows[0][-1] if rows else 0
+
     def exchanges(self, limit: int, offset: int) -> list[dict]:
         rows = self.tx.fetch_all(
             f"""
