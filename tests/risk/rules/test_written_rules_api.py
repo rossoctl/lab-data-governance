@@ -138,9 +138,28 @@ def test_a_policy_opa_lost_is_published_again(client, opa_client):
 
 def test_a_policy_opa_has_is_left_alone(client, opa_client, monkeypatch):
     assert client.put(ORG, json=_write(_rule())).status_code == 200
-    calls: list[str] = []
-    monkeypatch.setattr(written, "publish_stored", lambda **kw: calls.append("published"))
-    assert written.republish_if_missing() is False and calls == []
+    puts: list[str] = []
+    import sys
+
+    publish = sys.modules["sentry.store.publish"]
+    real = publish.publish_stored
+    monkeypatch.setattr(publish, "publish_stored", lambda *a, **kw: (puts.append("published"), real(*a, **kw))[1])
+    assert written.republish_if_stale() is False and puts == []
+
+
+def test_a_policy_opa_serves_that_is_not_stored_is_replaced(client, opa_client):
+    """#419's re-review: a write reported as failed whose put back failed too leaves OPA answering 200 with a
+    policy that is not stored. The check compares OPA's policy with the stored one and publishes again."""
+    assert client.put(ORG, json=_write(_rule())).status_code == 200
+    stored = opa_client.get("/v1/policies/data_governance").json()["result"]["raw"]
+    other = stored.replace('"org/R1"', '"org/R-not-stored"')
+    assert other != stored
+    assert opa_client.put("/v1/policies/data_governance", content=other.encode(),
+                          headers={"Content-Type": "text/plain"}).status_code == 200
+    assert _decide(opa_client, _flow()).triggered_rules == ["org/R-not-stored"]
+    assert written.republish_if_stale() is True
+    assert _decide(opa_client, _flow()).triggered_rules == ["org/R1"]
+    assert written.republish_if_stale() is False
 
 
 def test_the_watch_publishes_once_opa_lost_its_policy_and_stops_cleanly(client, opa_client):

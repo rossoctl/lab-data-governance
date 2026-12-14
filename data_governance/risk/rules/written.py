@@ -23,8 +23,9 @@ in dg:
   under the writers' lock, so OPA serves them after a restart of the API;
 - :func:`watch_published_policy`: OPA keeps a policy pushed through its REST API in
   memory only, so the API checks every ``RISK_WRITTEN_POLICY_CHECK_SECONDS`` (30) that
-  OPA still has it, and publishes the stored rules again when OPA answers 404, after a
-  restart of OPA alone (issue #421). Until then the risk engine's decisions are deferred
+  OPA still serves exactly the stored policy, and publishes the stored rules again when
+  OPA answers 404 (a restart of OPA alone, issue #421) or serves another policy (a write
+  reported as failed whose put back failed too, #419's re-review). Until then the risk engine's decisions are deferred
   (an error, never an allow).
 """
 
@@ -56,6 +57,7 @@ from sentry.data_rules.written import (  # noqa: F401
 )
 from sentry.store import PublishFailed, write_and_publish
 from sentry.store import publish_stored as _publish_stored
+from sentry.store import republish_if_stale as _republish_if_stale
 from sentry.store.postgres import PostgresRuleStore
 
 from data_governance import db
@@ -81,6 +83,7 @@ __all__ = [
     "publish_stored",
     "publish_stored_in_background",
     "republish_if_missing",
+    "republish_if_stale",
     "watch_published_policy",
     "verify_published",
 ]
@@ -261,28 +264,28 @@ def publish_stored_in_background(*, attempts: int = 30, delay: float = 2.0) -> t
     return thread
 
 
-def republish_if_missing(*, base_url: str | None = None) -> bool:
-    """Ask OPA for the published policy (``GET /v1/policies/<RISK_OPA_POLICY_ID>``) and, when
-    OPA answers 404, publish the stored rules again (:func:`publish_stored`, recomposed from
-    the store under sentry's writers' lock; never a cached copy, and never this function's own
-    lock, which sentry's would wait on). Whether it published. Raises what the check or the
-    publish raised: the caller logs it and asks again."""
-    url = f"{base_url or config.OPA_BASE_URL}/v1/policies/{config.OPA_POLICY_ID}"
-    response = httpx.get(url, timeout=config.OPA_TIMEOUT_SECONDS)
-    if response.status_code == 200:
-        return False
-    if response.status_code != 404:
-        raise PublishFailed(f"OPA answered {response.status_code} for the published policy")
-    publish_stored(base_url=base_url)
-    return True
+def republish_if_stale(*, base_url: str | None = None) -> bool:
+    """Ask OPA for the policy it serves (``GET /v1/policies/<RISK_OPA_POLICY_ID>``) and publish
+    the stored rules again unless it is exactly the policy composed from the store (sentry's
+    ``republish_if_stale``: a 404 after OPA restarted, and any other policy, such as a write the
+    API reported as failed whose put back failed too, #419's re-review). The publish is
+    :func:`publish_stored`'s, recomposed under sentry's writers' lock; never a cached copy, and
+    never this module's own lock, which sentry's would wait on. Whether it published. Raises
+    what the check or the publish raised: the caller logs it and asks again."""
+    with _opa_client(base_url) as opa:
+        return _republish_if_stale(store(), opa, policy_id=config.OPA_POLICY_ID)
+
+
+#: The name it had, when only a missing policy was published again.
+republish_if_missing = republish_if_stale
 
 
 def watch_published_policy(
     stop: threading.Event, *, period: float | None = None, base_url: str | None = None
 ) -> threading.Thread | None:
-    """Check every *period* seconds (``RISK_WRITTEN_POLICY_CHECK_SECONDS``) that OPA has the
-    published policy, and publish the stored rules again when it has none
-    (:func:`republish_if_missing`), until *stop* is set. A failed check or publish (OPA or
+    """Check every *period* seconds (``RISK_WRITTEN_POLICY_CHECK_SECONDS``) that OPA serves the
+    stored policy, and publish the stored rules again when it has none or another one
+    (:func:`republish_if_stale`), until *stop* is set. A failed check or publish (OPA or
     Postgres unreachable) is logged and tried again at the next period; it never ends the
     loop. ``None`` (no thread) when the period is 0 or less."""
     period = config.WRITTEN_POLICY_CHECK_SECONDS if period is None else period
@@ -292,9 +295,9 @@ def watch_published_policy(
     def run() -> None:
         while not stop.wait(period):
             try:
-                if republish_if_missing(base_url=base_url):
-                    log.warning("written rules: OPA had no policy %s; published the stored rules again",
-                                config.OPA_POLICY_ID)
+                if republish_if_stale(base_url=base_url):
+                    log.warning("written rules: OPA did not serve the stored policy %s; published the stored "
+                                "rules again", config.OPA_POLICY_ID)
             except Exception as exc:  # noqa: BLE001 — logged, checked again next period
                 # sentry's and dg's messages name a status or an error type, never an answer's body.
                 log.warning("written rules: checking OPA's policy failed (%s: %s); checking again in %gs",
