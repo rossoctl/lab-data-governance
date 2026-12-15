@@ -11,11 +11,11 @@ from __future__ import annotations
 import psycopg
 
 
-def test_head_is_0034(migrated_dsn: str) -> None:
+def test_head_is_0037(migrated_dsn: str) -> None:
     """Both migration branches converge on one head. Other migration tests assert
     their schema and reachability without duplicating this head assertion."""
     with psycopg.connect(migrated_dsn) as conn:
         (version,) = conn.execute(
             "SELECT version_num FROM alembic_version"
         ).fetchone()
-    assert version == "0034_policy_text_rules"
+    assert version == "0037_backfill_rule_origins"

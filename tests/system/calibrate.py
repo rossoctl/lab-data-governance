@@ -20,7 +20,7 @@ from .render import payload_texts, render
 
 
 def main(argv: list[str]) -> int:
-    from data_governance.processors.classification.detector import ModelDetector
+    from sentry.classification.detector import ModelDetector
 
     t = time.time()
     detector = ModelDetector(model_dir=classify.MODEL_DIR)

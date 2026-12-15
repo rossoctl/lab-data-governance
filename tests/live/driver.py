@@ -153,7 +153,7 @@ def mint_span_id() -> str:
 # claims it (protocol http), and since contract v1.8 both raw bodies are the
 # captured payloads. Predicted classifications come from
 # the classifier's tag table
-# (data_governance/processors/classification/_config_data/
+# (sentry's sentry/data/
 # EntityTypesForTokenClassification_with_tags.csv) and its ladder
 # (logic.py: CREDENTIALS/PHI/PCI or a person-ID ⇒ RESTRICTED, PII ⇒
 # CONFIDENTIAL, PI ⇒ INTERNAL; an identity bundle forces RESTRICTED).

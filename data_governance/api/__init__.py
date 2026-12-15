@@ -738,13 +738,20 @@ async def _lifespan(app: Starlette) -> AsyncIterator[None]:
     """Run the change hub for the server's lifetime (ADR-0034)."""
     hub: ChangeHub = app.state.change_hub
     hub.start(asyncio.get_running_loop())
+    stop_watch = threading.Event()
+    watch = None
     if risk_config.WRITTEN_POLICIES and app.state.publish_written_rules:
         from data_governance.risk.rules import written  # noqa: PLC0415
 
         written.publish_stored_in_background()
+        # OPA keeps a REST-pushed policy in memory only: publish again after OPA restarts (#421).
+        watch = written.watch_published_policy(stop_watch)
     try:
         yield
     finally:
+        stop_watch.set()
+        if watch is not None:
+            await asyncio.to_thread(watch.join, 5)
         hub.stop()
 
 

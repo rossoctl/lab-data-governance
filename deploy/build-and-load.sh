@@ -25,6 +25,11 @@
 #   IMAGE_REPO       Image repo prefix (default: data-governance)
 #   IMAGE_TAG        Image tag (default: latest)
 #   CONTAINER_TOOL   docker | podman (default: auto-detect; recognizes Docker/Podman shims)
+#
+# Both images install sentry, the platform-free core dg depends on
+# (s-and-p-team/sentry#13), from the public repo at the commit pyproject.toml pins
+# (a uv git source, carried into the uv.lock refreshed below): the builder stage
+# clones it, so a build needs github.com reachable, and no sentry checkout.
 
 set -euo pipefail
 

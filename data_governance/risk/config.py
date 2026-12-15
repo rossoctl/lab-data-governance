@@ -72,6 +72,7 @@ __all__ = [
     "RULES_SOURCE",
     "WRITTEN_POLICIES",
     "OPA_POLICY_ID",
+    "WRITTEN_POLICY_CHECK_SECONDS",
     "inherited_labels_mode",
     "cross_conversation",
 ]
@@ -208,6 +209,10 @@ RULES_SOURCE = _str_env("RISK_RULES_SOURCE", "")
 # (the default) changes nothing.
 WRITTEN_POLICIES = _str_env("RISK_WRITTEN_POLICIES", "off") == "on"
 OPA_POLICY_ID = _str_env("RISK_OPA_POLICY_ID", "data_governance")
+# With WRITTEN_POLICIES on, how often (seconds) the API checks that OPA still has the
+# policy it published, and publishes the stored rules again when OPA answers 404
+# (an OPA restarted on its own keeps no REST-pushed policy; issue #421). 0 or less: off.
+WRITTEN_POLICY_CHECK_SECONDS = _int_env("RISK_WRITTEN_POLICY_CHECK_SECONDS", 30)
 
 # --- api.risk_rules.* (issue #113) ------------------------------------------
 
@@ -272,13 +277,14 @@ API_METRICS_TOP_TRACES_MAX_LIMIT = _int_env(
 
 # --- risk.internal_url_whitelist.* (issue #163) -------------------------------
 # Wildcard hostname patterns (e.g. "*.corp.internal") identifying destinations
-# that are "internal" for data_destination_categories purposes
-# (engine/utils.py:build_opa_input); an address or CIDR entry ("::1",
+# that are "internal" for data_destination_categories purposes: dg's
+# destination catalogue (risk/destinations.py) passes them to sentry's as
+# its internal_patterns; an address or CIDR entry ("::1",
 # "10.96.0.0/16") matches IP-literal destinations instead. Default empty:
 # with no patterns configured, every destination classifies as "external" —
 # the safer default when internal-ness can't be determined. This is
 # deliberately simple (no path/scheme awareness) for MVP; see
-# build_opa_input's docstring for the caveat.
+# sentry.data_rules.destinations for the caveat.
 
 INTERNAL_URL_WHITELIST_PATTERNS = _list_env("RISK_INTERNAL_URL_WHITELIST_PATTERNS", [])
 

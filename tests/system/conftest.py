@@ -9,7 +9,7 @@ import httpx
 import pytest
 
 from data_governance.risk.engine.opa import create_opa_client
-from data_governance.risk.rules.rego import compile_policy
+from sentry.data_rules.rego import compile_policy
 
 # The real-OPA container fixture of the rules suite, reused as is.
 from tests.risk.rules.conftest import opa_base_url  # noqa: F401

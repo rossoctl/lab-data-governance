@@ -19,7 +19,7 @@ from pathlib import Path
 import yaml
 
 from component_access import Access
-from component_resources import OWNER, PART_OF, POSTGRES, RECORD, load_config, render, resource_key
+from component_resources import API, OWNER, PART_OF, POSTGRES, RECORD, load_config, render, resource_key, written_policies_on
 from image_delivery import Images, InstallError, image_name, kind_cluster_name, run
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -38,7 +38,18 @@ def port(value: str) -> int:
     return int(value)
 
 
+WRITER_TOKENS = "dg-writer-tokens"
+# The writers the installer gives a token when it creates WRITER_TOKENS: Sentry's onboarder,
+# which writes as "sentry" (docs/policy-text-rules.md section 2). Another writer is another key
+# of the Secret (docs/cli.md); a key the operator adds or rotates is never overwritten.
+INSTALLED_WRITERS = ("sentry",)
+
+
 def credential_keys(name: str) -> list[str]:
+    """The keys a credential Secret must hold, nonempty. The writer tokens hold one key per
+    writer, and none is required: with none, the API refuses every write."""
+    if name == WRITER_TOKENS:
+        return []
     return ["POSTGRES_DB", "POSTGRES_USER", "POSTGRES_PASSWORD"] if name == POSTGRES else ["secret"]
 
 
@@ -177,8 +188,12 @@ def settings(args, saved: dict) -> None:
 
 
 def policy(root: Path, installation: str, namespace: str) -> tuple[dict, str]:
-    from data_governance.risk.rules.compile import compile_bundle
-    path = root / "data_governance/risk/rules/_policy_data/rules_source.json"
+    from importlib import resources
+
+    from sentry.data_rules.compile import compile_bundle
+    # The shipped catalogue is sentry's package data (s-and-p-team/sentry#13); *root*
+    # is kept for the callers.
+    path = Path(str(resources.files("sentry.data") / "rules_source.json"))
     rego = compile_bundle(path)
     digest = hashlib.sha256(rego.strip().encode()).hexdigest()
     return {
@@ -188,9 +203,114 @@ def policy(root: Path, installation: str, namespace: str) -> tuple[dict, str]:
     }, digest
 
 
-def check_policy(kube: Kubernetes, args, expected: str) -> None:
-    # Use the legitimate OPA caller. Do not broaden OPA's writable REST ingress
-    # for an installer probe; exec makes the request from the leg-ready pod.
+# With written policies on: run in dg's API pod, which stores the policy OPA must serve, and
+# which OPA's ingress admits (component_resources.opa_peers). It composes the stored policy and
+# compares OPA's with it (data_governance.risk.rules.written.verify_published), waiting for the
+# API's start-up publish.
+WRITTEN_POLICY_CHECK = (
+    "import os; from data_governance import db; db.configure(os.environ['DATABASE_URL'], min_size=0, max_size=1); "
+    "from data_governance.risk.rules import written; "
+    "digest=written.verify_published(); "
+    "print('OPA: stored policy '+digest[:12]+' and decision endpoint verified')"
+)
+
+
+def installed_written_policies(kube: Kubernetes, namespace: str) -> bool:
+    """Whether the INSTALLED API runs written policies: ``RISK_WRITTEN_POLICIES`` as the live
+    API Deployment gets it, from the live ConfigMap its ``configMapKeyRef`` names
+    (``dg-risk-settings``), compared as the API compares it (``== "on"``,
+    data_governance/risk/config.py). Status picks its OPA probe from this, never from the
+    manifests rendered for that invocation, which may lack the overlay the installation used
+    (#420 review 3, 7). A mode that cannot be read fails status rather than guessing a probe."""
+    def unreadable(why: str) -> InstallError:
+        return InstallError(f"cannot read the installed written-policies mode: {why}")
+
+    deployment = kube.get("deployment", API, namespace)
+    if not deployment:
+        raise unreadable(f"deployment/{API} is missing in {namespace}")
+    for container in deployment["spec"]["template"]["spec"].get("containers", []):
+        for env in container.get("env", []):
+            if env.get("name") != "RISK_WRITTEN_POLICIES":
+                continue
+            if "value" in env:
+                return env["value"] == "on"
+            ref = (env.get("valueFrom") or {}).get("configMapKeyRef")
+            if not ref:
+                raise unreadable(f"deployment/{API} sets RISK_WRITTEN_POLICIES from a source other than a ConfigMap")
+            settings = kube.get("configmap", ref["name"], namespace)
+            value = ((settings or {}).get("data") or {}).get(ref["key"])
+            if value is None:
+                if ref.get("optional"):
+                    return False
+                raise unreadable(f"ConfigMap {namespace}/{ref['name']} or its key {ref['key']} is missing")
+            return value == "on"
+    return False  # unset: the API's default, off
+
+
+# Run in a ready API pod: the RISK_WRITTEN_POLICIES the running process got, which Kubernetes
+# resolved from dg-risk-settings when the pod was created (a later ConfigMap edit reaches it
+# only on a restart).
+RUNNING_MODE_CHECK = "import os; print('RISK_WRITTEN_POLICIES=' + os.environ.get('RISK_WRITTEN_POLICIES', ''))"
+
+
+def running_written_policies(kube: Kubernetes, namespace: str) -> bool:
+    """Whether the RUNNING API runs written policies: ``RISK_WRITTEN_POLICIES`` as each ready
+    API pod's process holds it (read in the pod, :data:`RUNNING_MODE_CHECK`), compared as the
+    API compares it (``== "on"``). Kubernetes snapshots a pod's environment when it creates
+    the pod, so after a ConfigMap edit and before the restart this is the old mode, the one
+    that decides what OPA serves (#420 review 4, 4). Fails (never guesses) when no API pod is
+    ready, a pod cannot be read, or two ready pods hold different modes (a rollout under way)."""
+    def unreadable(why: str) -> InstallError:
+        return InstallError(f"cannot read the running API's written-policies mode: {why}")
+
+    deployment = kube.get("deployment", API, namespace)
+    if not deployment:
+        raise unreadable(f"deployment/{API} is missing in {namespace}")
+    labels = (deployment["spec"].get("selector") or {}).get("matchLabels") or {}
+    if not labels:
+        raise unreadable(f"deployment/{API} has no label selector")
+    containers = deployment["spec"]["template"]["spec"].get("containers", [])
+    container = next((c["name"] for c in containers
+                      if any(e.get("name") == "RISK_WRITTEN_POLICIES" for e in c.get("env", []))),
+                     containers[0]["name"] if containers else None)
+    selector = ",".join(f"{k}={v}" for k, v in sorted(labels.items()))
+    pods = kube.call(["-n", namespace, "get", "pods", "-l", selector, "-o", "json"], json_output=True).get("items", [])
+    ready = [
+        pod for pod in pods
+        if not pod["metadata"].get("deletionTimestamp") and pod.get("status", {}).get("phase") == "Running"
+        and any(c.get("type") == "Ready" and c.get("status") == "True" for c in pod["status"].get("conditions", []))
+    ]
+    if not ready:
+        raise unreadable(f"no ready pod of deployment/{API}")
+    modes = {}
+    for pod in ready:
+        name = pod["metadata"]["name"]
+        argv = ["-n", namespace, "exec", f"pod/{name}"] + (["-c", container] if container else [])
+        output = kube.call(argv + ["--", "python", "-c", RUNNING_MODE_CHECK])
+        line = next((line for line in output.splitlines() if line.startswith("RISK_WRITTEN_POLICIES=")), None)
+        if line is None:
+            raise unreadable(f"pod/{name} did not state it")
+        modes[name] = line.removeprefix("RISK_WRITTEN_POLICIES=").strip() == "on"
+    if len(set(modes.values())) > 1:
+        on = sorted(name for name, mode in modes.items() if mode)
+        raise unreadable(f"the ready API pods disagree (on in {', '.join(on)}, off in the others): a rollout is under way")
+    return next(iter(modes.values()))
+
+
+def check_policy(kube: Kubernetes, args, expected: str, *, written: bool = False) -> None:
+    """OPA serves the policy it should, and its decision endpoint answers. With written policies
+    off, the compiled shipped catalogue (*expected*, its hash), from the leg-ready pod. With them
+    on, OPA loads no policy from disk and serves the one dg's API stores and publishes (the
+    shipped and written rules composed): compared with the API's stored policy, from the API's
+    pod (:data:`WRITTEN_POLICY_CHECK`), never with the shipped hash."""
+    if written:
+        kube.call(["-n", args.namespace, "exec", f"deployment/{API}", "--", "python", "-c", WRITTEN_POLICY_CHECK],
+                  capture=False)
+        return
+    # Use a legitimate OPA caller. OPA's writable REST ingress admits the leg-ready
+    # consumer, and dg's API only when it runs written policies (it publishes them,
+    # component_resources.opa_peers); never broaden it for an installer probe: exec
+    # makes the request from the leg-ready pod, which is admitted either way.
     code = (
         "import hashlib,json,sys,urllib.request; "
         "modules=json.load(urllib.request.urlopen('http://opa:8181/v1/policies',timeout=10))['result']; "
@@ -333,7 +453,7 @@ class Installation:
                                        "reuse its --storage-class/--storage-size (PVC expansion or migration is an operator storage operation)")
             if not kube.get("secret", POSTGRES, args.namespace):
                 raise InstallError("existing Postgres PVC has no credential Secret; restore the original Secret before reinstalling")
-        for name in (POSTGRES, "dg-verdict-secret"):
+        for name in (POSTGRES, "dg-verdict-secret", WRITER_TOKENS):
             existing = kube.get("secret", name, args.namespace)
             if existing:
                 self.check_owner(existing, adopt=args.adopt_existing)
@@ -348,7 +468,7 @@ class Installation:
             return
         if adopt and not labels.get(OWNER) and labels.get("app.kubernetes.io/part-of") == "data-governance":
             return
-        known_data = (doc["kind"] == "Secret" and doc["metadata"]["name"] in {POSTGRES, "dg-verdict-secret"}) or (
+        known_data = (doc["kind"] == "Secret" and doc["metadata"]["name"] in {POSTGRES, "dg-verdict-secret", WRITER_TOKENS}) or (
             doc["kind"] == "PersistentVolumeClaim" and doc["metadata"]["name"] == "data-" + POSTGRES + "-0") or (
             doc["kind"] == "ConfigMap" and doc["metadata"]["name"] == "opa-policy")
         if adopt and self.legacy_storage and known_data and not labels.get(OWNER):
@@ -375,6 +495,8 @@ class Installation:
         secrets_docs = [
             self.secret(POSTGRES, {"POSTGRES_DB": "data_governance", "POSTGRES_USER": "data_governance", "POSTGRES_PASSWORD": secrets.token_hex(32)}),
             self.secret("dg-verdict-secret", {"secret": secrets.token_hex(32)}),
+            # Each policy writer's bearer token (data_governance/risk/api/writers.py).
+            self.secret(WRITER_TOKENS, {writer: secrets.token_hex(32) for writer in INSTALLED_WRITERS}),
         ]
         pvc_key = {"apiVersion": "v1", "kind": "PersistentVolumeClaim", "name": "data-" + POSTGRES + "-0", "namespace": args.namespace}
         inventory = [resource_key(doc) for doc in self.docs + secrets_docs] + [pvc_key]
@@ -412,7 +534,7 @@ class Installation:
                     kube.call(["-n", args.namespace, "rollout", "restart", "deployment/" + name], capture=False)
             for doc in deployments:
                 kube.wait("deployment", doc["metadata"]["name"], args.namespace, args.timeout)
-            check_policy(kube, args, self.policy_hash)
+            check_policy(kube, args, self.policy_hash, written=written_policies_on(self.docs))
             if args.for_rossoctl:
                 collector_tee(kube, args)
                 # A no-op tee refresh still needs a live collector. A scaled-to-
@@ -492,7 +614,7 @@ class Installation:
                         print(f"  Secret/{item['name']}: required credentials MISSING")
                         ready = False
                 elif item["kind"] == "ConfigMap" and item["name"] == "opa-policy":
-                    from data_governance.risk.rules.rego import compile_policy
+                    from sentry.data_rules.rego import compile_policy
                     data = exists.get("data", {})
                     rego_hash = hashlib.sha256(data.get("data_governance.rego", "").strip().encode()).hexdigest()
                     try:
@@ -504,8 +626,21 @@ class Installation:
                         ready = False
         if ready:
             try:
-                check_policy(self.kube, self.args, self.saved["policy_sha256"])
+                # The probe follows the mode the running API loaded, which decides what OPA
+                # serves; a ConfigMap edit not yet restarted into the pods is reported as such
+                # (#420 review 4, 4), never probed as if it were in force.
+                configured = installed_written_policies(self.kube, self.args.namespace)
+                running = running_written_policies(self.kube, self.args.namespace)
+                check_policy(self.kube, self.args, self.saved["policy_sha256"], written=running)
                 self.access.verify_ui()
+                if running != configured:
+                    print(f"  written policies: restart pending: the running API loaded RISK_WRITTEN_POLICIES="
+                          f"{'on' if running else 'off'}, dg-risk-settings now says {'on' if configured else 'off'}; "
+                          "run kubectl rollout restart deploy/data-governance-ui deploy/data-governance-leg-ready "
+                          "deploy/data-governance-risk-alerts")
+                    ready = False
+                else:
+                    print(f"  written policies: {'on' if running else 'off'} (the running API's)")
             except InstallError as exc:
                 print(str(exc))
                 ready = False

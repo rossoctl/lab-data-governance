@@ -2,17 +2,15 @@
 
 A policy split reads dg's vocabulary from dg itself: the rule schema as dg
 enforces it, and the classifier's entity table, whose every TAG, category and
-regulatory tag must be a value of the schema's enums.
+regulatory tag must be a value of the schema's enums. Both are sentry's
+(:mod:`sentry.vocabulary`, s-and-p-team/sentry#13): dg serves them as they are.
 """
 
 from __future__ import annotations
 
-import json
-from pathlib import Path
+from sentry import vocabulary
 
-from data_governance.risk.rules import catalog
-
-_SCHEMA = json.loads((Path(catalog.__file__).parent / "schema" / "policy.schema.json").read_text())
+_SCHEMA = vocabulary.schema()
 
 
 def test_the_schema_is_the_one_dg_enforces(client):
@@ -35,6 +33,7 @@ def test_the_entity_table_is_served_as_json(client):
                      "data_type": "data", "regulatory_tags": ["PII"], "description": "any email", "detail": ""}
     assert next(r for r in rows if r["tag"] == "MRN")["regulatory_tags"] == ["PII", "PHI"]
     assert len({r["tag"] for r in rows}) == len(rows)
+    assert response.json() == vocabulary.entity_types()
 
 
 def test_every_tag_category_and_regulatory_tag_is_in_the_schema(client):

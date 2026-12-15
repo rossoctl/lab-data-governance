@@ -28,7 +28,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from data_governance.processors.classification.detector import Annotation
+from sentry.classification.detector import Annotation
 
 MODEL_DIR = "classification/model/20260304"
 MODEL_VERSION = 2
@@ -60,7 +60,7 @@ def authored_map(case, renderer) -> dict[str, set[str]]:
     :func:`subtract` removes a value's findings from the whole text, wherever that text travels, and a unit is
     labelled only by a finding on its own value (``Case.labelled``); so the one subtraction refused is of a value a
     must_see leg with the same text needs labelled. The other units of that text keep their findings."""
-    from data_governance.processors.classification import projection
+    from sentry.classification import projection
 
     text_of = {r.leg.index: projection.project(r.content) for r in renderer.rendered}
     out: dict[str, set[str]] = {}
@@ -87,7 +87,7 @@ def recorded_findings(case, renderer) -> dict[int, list[tuple[str, str]]]:
     """leg -> the findings ``findings.json`` holds for its payload, as (type, text): what every run replays. Read
     without a run, so a held case's premise and its stated types (R8) are checked too; as in a run, a payload the
     file does not hold and a record calibrated for another ``must_miss`` or ``authored`` flag are refused."""
-    from data_governance.processors.classification import projection
+    from sentry.classification import projection
 
     detector = load(case.dir)
     check_authored(case, renderer, detector.authored)
@@ -101,7 +101,7 @@ def recorded_findings(case, renderer) -> dict[int, list[tuple[str, str]]]:
 def without(detector: ReplayDetector, renderer, values_at: dict[int, list[str]]) -> ReplayDetector:
     """*detector* reading the payloads of the legs in *values_at* without its findings on those values (a
     reclassification the case states): subtracted, never invented, as an authored case is."""
-    from data_governance.processors.classification import projection
+    from sentry.classification import projection
 
     by_text = {t: list(a) for t, a in detector._by_text.items()}
     text_of = {r.leg.index: projection.project(r.content) for r in renderer.rendered}
@@ -123,8 +123,8 @@ def calibrate(case_dir: Path, texts: dict[str, dict[str, Any]], detector,
               authored: dict[str, set[str]] | None = None) -> dict[str, Any]:
     """Run *detector* (the real model) on every payload text and write findings.json.
     *authored* maps a payload text to the unit values to subtract there."""
-    from data_governance.processors.classification import logic
-    from data_governance.processors.classification import config as _config
+    from sentry.classification import logic
+    from sentry.classification import config as _config
 
     meta = _config.load_entity_metadata()
     cfg = _config.load_config()

@@ -123,6 +123,14 @@ spec:
             # rather than being alerted with an unnamed rule.
             - name: RISK_RULES_SOURCE
               value: /policies/rules_source.json
+            # With written policies on, alerts name the rules OPA enforces (the
+            # composed policy), as /risk/rules serves them: the switch is the one
+            # the API and the engine read (38-risk-settings.yaml).
+            - name: RISK_WRITTEN_POLICIES
+              valueFrom:
+                configMapKeyRef:
+                  name: dg-risk-settings
+                  key: RISK_WRITTEN_POLICIES
           # No ports / no Service: the processor has no inbound API. Its
           # Prometheus /metrics surface (9096 in-pod) is intentionally
           # undeclared and unexposed, like the sibling processors (v1 has no

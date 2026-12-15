@@ -3,6 +3,7 @@ import { Card, CardTitle, CardHeader, CardBody, EmptyState, EmptyStateBody } fro
 import { Table, Thead, Tbody, Tr, Th, Td } from '@patternfly/react-table';
 import { RiskBadge } from '../../../risk-components/RiskBadge';
 import type { TopRuleItem } from '../../../risk-api/types';
+import { ruleDetailPath } from '../../../lib/ruleLinks';
 
 interface TopRulesCardProps {
   items: TopRuleItem[];
@@ -47,7 +48,7 @@ export function TopRulesCard({ items }: TopRulesCardProps) {
               {items.map((item) => (
                 <Tr key={item.rule_id}>
                   <Td dataLabel="Rule">
-                    <Link to={`/risk/rules/${item.rule_id}`}>{item.rule_name ?? item.rule_id}</Link>
+                    <Link to={ruleDetailPath(item.rule_id)}>{item.rule_name ?? item.rule_id}</Link>
                   </Td>
                   <Td dataLabel="Traces">{item.trace_count}</Td>
                   <Td dataLabel="Risk level">

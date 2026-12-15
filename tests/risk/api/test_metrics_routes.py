@@ -773,3 +773,34 @@ def test_only_summary_echoes_from_and_to(client, configured_db, path):
     body = client.get(path).json()
     assert "from" not in body
     assert "to" not in body
+
+
+@pytest.mark.parametrize("path, name", [
+    ("/risk/metrics/summary", "get_summary"),
+    ("/risk/metrics/risk-distribution", "get_risk_distribution"),
+    ("/risk/metrics/enforcement-distribution", "get_enforcement_distribution"),
+    ("/risk/metrics/top-rules", "get_top_rules"),
+    ("/risk/metrics/top-traces", "get_top_traces"),
+    ("/risk/metrics/risk-by-category", "get_risk_by_category"),
+])
+def test_each_aggregate_runs_off_the_event_loop(client, configured_db, monkeypatch, path, name):
+    """#419's re-review: the aggregates read PostgreSQL synchronously (and the leaderboards the served
+    rules, composed with written policies on); they run in the thread pool, never on the loop."""
+    import asyncio
+
+    from data_governance.risk.metrics import aggregate
+
+    real = getattr(aggregate, name)
+    where: list[str] = []
+
+    def spy(*args, **kwargs):
+        try:
+            asyncio.get_running_loop()
+            where.append("loop")
+        except RuntimeError:
+            where.append("worker")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(aggregate, name, spy)
+    assert client.get(path).status_code == 200
+    assert where == ["worker"]

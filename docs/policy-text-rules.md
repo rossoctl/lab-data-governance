@@ -70,7 +70,8 @@ refuses the write.
 
 The split takes entity types from `EntityTypesForTokenClassification_with_tags.csv` (its `TAG` column), and tags and
 categories from `policy.schema.json`. dg serves both, read-only, beside `GET /risk/rules`: `GET /risk/rules/schema` is
-`policy.schema.json` as dg enforces it, and `GET /risk/rules/entity-types` is the entity table as JSON,
+`policy.schema.json` as dg enforces it, and `GET /risk/rules/entity-types` is the entity table as JSON (both are
+sentry's, `sentry.vocabulary`, s-and-p-team/sentry#13),
 `{"entity_types": [{"tag", "entity_type", "category", "domain", "data_type", "regulatory_tags", "description",
 "detail"}]}`. Every `tag`, `category` and regulatory tag in it is a value of the schema's enums. Where a sentence names a tag or a category ("personal data", "contact details"),
 the rule uses the tag or the category, not a list of entity types.
@@ -102,7 +103,7 @@ the rule uses the tag or the category, not a list of entity types.
 ```json
 "unless": {
   "accessing_user_roles": ["tester"],
-  "processing_agents": ["support-bot"]
+  "processing_agents": ["team1/support-bot"]
 }
 ```
 
@@ -111,13 +112,46 @@ Both parts are optional, and at least one is given. The rule applies to everyone
 - **The rule does not fire on a flow that meets the exception.** It fires when the flow satisfies every field and the
   exception is not met.
 - **People.** `accessing_user_roles` is met when every person the flow names holds at least one of these realm roles,
-  which dg reads from the request span's `lineage.principal.roles` (the validated token's realm roles; the sidecar does
-  not emit them yet, and until it does nobody holds a role).
+  which dg reads from the inbound request span's `lineage.principal.roles` (the validated token's realm roles; the
+  sidecar does not emit them yet, and until it does nobody holds a role). The wire contract puts them on the inbound
+  request only, so an outbound call (an agent sending to GitHub) takes the principal of the inbound request it was made
+  under: in the same trace, recorded by the same pod's sidecar, part of its parent interaction. A principal an outbound
+  span states itself is never read (scenario 38: a tester's request, then the agent's call to GitHub, is allowed).
+  **Residual risk.** The link from an outbound call to its inbound request is the trace's parent chain, which the
+  application sets: an app that controls the `traceparent` of its outbound requests can parent a call under an
+  earlier inbound request of its own pod (in the same trace) and so borrow that request's principal and roles. dg
+  also trusts a span as the sidecar's by its attributes (`lineage.role`, `lineage.direction`, its exchange id), not
+  by a signature. Until the sidecar stamps the validated principal on the outbound span itself, a role-based
+  exemption ("only testers may…") is as strong as the agent's honesty about which request a call serves.
+  **The outbound role exemption is deferred to dg#423.** Granting a role exemption on an outbound call (scenario 38's
+  tester sending to GitHub) needs a sidecar change: the sidecar must stamp the validated principal, with its roles, on
+  the outbound request span (wire contract v1.9.0, dg#423), and dg must then read it from that span. That is not part
+  of this version. Until then outbound calls fail closed: the shipped producer emits no `lineage.principal.roles`, so on
+  a real cluster nobody holds a role, scenario 38's tester exemption is never granted, and its rule blocks every
+  caller. The inheritance above is exercised only with spans that carry roles
+  (`tests/risk/rules/test_inherited_principal.py`, which also checks that with no roles the call is blocked).
   A flow names one person today (`accessing_user`); when it names several, each of them must hold one. A flow that
   names no person does not meet it.
-- **Agents.** A flow's processing agents are the agents among the call's caller and callee, each named by the name
-  its pod reports (`lineage.self.id`); a tool host, a user or an LLM endpoint is not one. An agent's scope and
-  `unless.processing_agents` name agents the same way. `processing_agents` is met when every processing agent the flow
+- **Agents.** A flow's processing agents are the agents among the call's caller and callee, each named by its pod's
+  verified workload identity, `namespace/name` (the sidecar's `lineage.self.namespace` and `lineage.self.id`), so two
+  same-named workloads in two namespaces are two agents; a tool host, a user or an LLM endpoint is not one. An agent's
+  scope and `unless.processing_agents` name agents the same way: the API takes both `namespace/name` (the form the
+  UI, the API's answers and these docs show) and `namespace:name` (the form sentry's split writes, as stored), in the
+  path and in the body alike, refuses any other form (422), and stores and matches `namespace:name` (the form
+  sentry's agent names take beside a bare name, and the one rule keys carry, `agent/team1:qa-bot/R1`). An agent with no verified identity (a callee named by its
+  host because no echo of it was seen, or a pod whose producer reports no namespace) is an unknown agent: no
+  exemption applies to it, so a call to one never meets an agent exemption, while a rule about any agent still
+  applies. A call held at the gate to an in-cluster Service (`<service>.<namespace>.svc`, `.svc.cluster.local`,
+  `<service>.<namespace>`, or the short `<service>` in the caller's own verified namespace, each with an optional
+  port) has no echo yet: dg takes the Service's name as its workload's, `namespace/service`, and
+  applies that agent's **restrictive** rules to the call ("the reviewer must never receive SSNs" blocks it), never
+  its exemptions or permissive outcomes, since the host is the caller's word, not an identity the callee proved: dg
+  decides the call as with the callee unknown and as with that agent, and keeps the stricter answer. A Service
+  named otherwise than its workload is not matched (the call is decided with the callee unknown). The two shorter
+  spellings also match some hosts outside the cluster (`github.com` reads as Service `github` in namespace `com`); that
+  is fail-safe, since the stand-in only ever adds that agent's restrictive rules and never meets an exemption. A policy stored before #419 names agents without a `:` (`qa-bot`, or a dotted `team.bot`), so it can never equal a
+  workload identity: it matches no agent until it is written again as `namespace/name`, and the API logs such names
+  once at start. `processing_agents` is met when every processing agent the flow
   names is in the list. A call between two
   agents meets it only when both are listed. A flow that names no agent does not meet it.
 - **Both parts.** The exception is met when either part is met: "everyone except testers, or the support agent".
@@ -152,11 +186,19 @@ The rules of one policy version, for the organisation or for one agent:
 }
 ```
 
-An agent's policy has `"scope": {"kind": "agent", "processing_agents": ["qa-signoff"]}`, one agent per write.
+An agent's policy has `"scope": {"kind": "agent", "processing_agents": ["team1/qa-signoff"]}`, one agent per write,
+the agent named `namespace/name`, the displayed form, or `namespace:name`, sentry's and the stored one
+(`["team1:qa-signoff"]`, as the split writes it; section 1, "Agents"). Answers show `namespace/name`.
 
-- **Endpoints:** `PUT /risk/rules/written/organisation` and `PUT /risk/rules/written/agents/{agent_name}`, beside the
-  existing `GET /risk/rules`; `GET` on the same paths returns what is stored. The body's scope must agree with the
-  path. A refusal is 422 with every reason (`errors`); OPA not taking the policy is 502. Either way nothing changes.
+- **Endpoints:** `PUT /risk/rules/written/organisation` and `PUT /risk/rules/written/agents/{namespace}/{name}` (or
+  `/agents/{namespace}:{name}`, the stored form in one segment), beside the existing `GET /risk/rules`; `GET` on the
+  same paths returns what is stored. The body's scope must agree with the path (either form names the same agent). A refusal is 422 with every reason (`errors`); OPA not taking the policy is 502. Either way nothing changes.
+- **Who writes.** A write carries its writer's bearer token (`Authorization: Bearer <token>`; Secret
+  `dg-writer-tokens`, one key per writer, [cli.md](cli.md)). The writer is the token's, never the body's: `writer` may
+  be left out, and a body whose `writer` names another writer is refused (403). A scope belongs to the writer that
+  first wrote it: another writer's write to it is refused (403). No valid token is 401; with no writer token
+  configured, every write is refused (403) and the API logs why. `GET` needs no token. A scope stored before this
+  (#419) keeps the writer its body named: only a token of that name replaces it.
 - **A write replaces the scope's rules.** It replaces every rule the scope had, at once. A write with no rules clears
   them. The last write wins; dg records the policy's name and version with the rules.
 - **All or nothing.** dg checks every rule against its schema and the subset above, then compiles the whole policy
@@ -169,11 +211,33 @@ An agent's policy has `"scope": {"kind": "agent", "processing_agents": ["qa-sign
 - **An agent's scope.** dg adds `{"agent_name": …}` from the scope to every rule's `processing_agents`; a rule that
   names another agent is refused.
 - **Rule ids.** `rule_id` is the writer's, unique within the write. dg keys a written rule as `org/<rule_id>` or
-  `agent/<agent_name>/<rule_id>`, and a decision's `triggered_rules` uses those keys.
+  `agent/<namespace>:<name>/<rule_id>`, and a decision's `triggered_rules` uses those keys.
+- **A rule's origin** (#420 review 3, 12). Each rule carries where it came from: a written rule is `written` (sentry
+  sets it when it composes the policy; a write cannot state it), a rule of the operator's catalogue (the shipped one,
+  `RISK_RULES_SOURCE`) is `operator`. OPA states each fired rule's origin in every decision (`rule_origins`), and dg
+  stores it with the decision and the record (migration 0036). Whether a written rule fired is read from that, never
+  from the id: an operator's catalogue may name a rule `org/legacy`, with written policies off or on, and its outcome is
+  answered as it is. A record that states no origin (one from before migration 0036, or one an older pod writes
+  during the rollout) was written by code that told a written rule by its key's prefix, which an operator's rule could
+  not take then, so it is read that way: a rule keyed `org/...` or `agent/...` is written (its outcome a block, its
+  sentence quoted), any other an operator's. That fails closed: an operator's `org/legacy` in such a record gates as a
+  block, as it did then. Migration 0037 stores that reading in the records already there; a decision cached before
+  0036 is not reused (the engine asks OPA again). Right after an upgrade, OPA can still serve
+  the policy the previous sentry compiled, which states no origins and no `policy_revision`, until the API
+  republishes: with written policies on, its literal `block` is the decision (not cached: whatever its rules' origins,
+  a block is the verdict), and any other answer is deferred (the gate's fallback) until then. **One id, two rules:** a written rule whose key
+  is also an operator rule's id (an operator's `agent/team1:bot/R1` while that agent writes `R1`) is refused with a
+  422 naming the id (fail closed: one id cannot name two rules of two origins); rename the operator's rule or write
+  the rule under another id. Should a catalogue changed later collide with a stored write, the policy is not composed:
+  the API's rule reads answer 503 and OPA keeps the policy it serves until the collision is removed.
 - **What is enforced.** The organisation's rules and every agent's rules, combined most restrictive. When no rule
   fires, the fallback (`unknown_behavior_enforcement_type`, `allow`) applies. While no organisation write exists, dg
   enforces the shipped catalogue as today; once one exists, the organisation's rules replace it. A sentence that means
   a catalogue rule writes that rule's fields, as in scenarios 1 to 4.
+- **What is served is what is enforced.** With written policies on, `GET /risk/rules` (and `/risk/rules/categories`,
+  `/risk/rules/{rule_id}`), the risk metrics and the alerts read the composed policy, the same one OPA decides with:
+  the organisation's written rules in place of the shipped catalogue once one is written, and every agent's, keyed
+  `org/<rule_id>` and `agent/<namespace>:<name>/<rule_id>`; `catalog_version` is the composed version the decisions carry.
 - **Unclear sentences** are stored with the version and returned by the write and by a `GET` of the scope, for the
   operator to read. They enforce nothing.
 
@@ -270,17 +334,20 @@ dg fills a flow's destination from the entry that matches its host:
   services, chat and code hosts the type enum names), and takes over the patterns of
   `RISK_INTERNAL_URL_WHITELIST_PATTERNS` as operator entries (category internal, trust level `UNKNOWN`, the meaning they
   have today).
-- **Another system** writes entries through the API. A written entry never makes a destination trusted: its trust level
-  is never a `TRUSTED_*` value, and its category is never `internal`, because an internal category would exempt the
-  host from every rule about external destinations, which is trusting it by another name. dg refuses such an entry
-  rather than changing it.
+- **Another system** writes entries through the API. A written entry never makes a destination safer than an unknown
+  one: its category must be `external` and its trust level `UNTRUSTED_EXTERNAL` (what a host no entry names gets), its
+  pattern at least a registrable domain (`tool.example`, `*.example.com`; never `*` or `*.com`) or a bounded network.
+  dg refuses such an entry rather than changing it, and a row stored before that is read
+  clamped to it, or dropped. Its types are its own and `unknown` beside them, at write and at read (`["webhook"]` is
+  stored as `["webhook", "unknown"]`), so a rule on unknown destinations still catches a host a writer named.
 - **A source removes only its own entries.** A write replaces every entry of its source and no other; a delete names
-  its source.
+  its source. A writer's source is its own name, the writer its bearer token names (section 2, "Who writes"):
+  `PUT` or `DELETE /risk/destinations/{source}` of any other source is refused (403).
 
 Endpoints: `GET /risk/destinations` lists every entry with its source; `PUT /risk/destinations/{source}` with
 `{"entries": [...]}` replaces that source's entries, all or none; `DELETE /risk/destinations/{source}` removes them;
 `GET /risk/destinations/resolve?host=` returns the destination dg would fill for a host, and the entry that decided it.
-The operator's source is the file (`data_governance/risk/rules/_policy_data/destinations.json`, or
+The operator's source is the file (sentry's shipped `destinations.json`, `sentry/data/`, or
 `RISK_DESTINATIONS_SOURCE`) and is not written through the API. Written entries are stored in `destination_entries`;
 the risk engine reads them within `RISK_DESTINATIONS_TTL_SECONDS` (5) of a write.
 
@@ -289,12 +356,19 @@ the risk engine reads them within `RISK_DESTINATIONS_TTL_SECONDS` (5) of a write
 - **dg's decision is the policy's outcome.** When a rule asking to mask fires, dg's decision has
   `"enforcement_type": "mask"` (likewise `redact`, `require_approval`, `escalate`), combined with the other rules on the
   enforcement order (`catalog.ENFORCEMENT_ORDER`, block first). dg does not turn it into a block.
-- **The verdict service answers it as it stands:** `verdict` is `mask`, `rules` the rules that fired; it gains the
-  sentences of those rules, so the caller can quote them.
+- **The verdict service answers a written rule's outcome as a block** (issue #418): when a rule written from text
+  fired (by its origin, `rule_origins`, never its id), `verdict` is `block` and `outcome` keeps the record's outcome (`mask`, ...; under a catalogue's `first_fires`
+  an earlier shipped rule can decide the record, even as `allow`, and the verdict is still `block`); `rules` are the rules that fired, and the sentences of the written ones are quoted, so the
+  caller can name them. The sentences are the ones OPA stated when it decided (`rule_explanations`), stored with the
+  decision and the record (migration 0035): a later version that reuses a rule id, or removes it, does not change what
+  an earlier refusal quotes. dg cannot carry out a mask or an approval at the gate yet, so a gate with its default
+  `deny_on: [block]` must refuse it, never let it through. A shipped catalogue rule's outcome is answered as it
+  stands (`verdict: mask`, no `outcome`), as rossoctl deployments have always had it.
 - **The caller refuses in the first version, and names the outcome.** A gate refuses a call whose verdict is in its
-  `deny_on`; for policies written from text, `deny_on` is `[block, mask, redact, require_approval, escalate]`
-  (`dg.sh namespace <ns> instrument --enforce --written-policy` writes it). The
-  refusal says what the policy asked for and quotes the sentence, for example *"the policy asks to mask: 'Phone numbers
+  `deny_on`, `[block]` by default, which now refuses every written rule's outcome. `--written-policy` is no longer
+  needed for safety: it sets `deny_on` to `[block, mask, redact, require_approval, escalate]`
+  (`dg.sh namespace <ns> instrument --enforce --written-policy`), which also refuses a shipped rule's `mask` or
+  `redact`. The refusal says what the policy asked for (the answer's `outcome`) and quotes the sentence, for example *"the policy asks to mask: 'Phone numbers
   must be masked before they are sent to an external destination.'"*. Doing the masking, asking for an approval or
   escalating is a later version.
 
@@ -305,11 +379,25 @@ Where it is tested:
 - **The caller's verdict:** the same test applies the caller's rule (`policy_text.caller_verdict`: refuse block and the
   four outcomes above, name the outcome) to the decision, and checks each probe's `expected.caller`: the verdict, the
   note and the sentences quoted.
-- **The verdict service:** `tests/api/test_verdict_route.py`, a record whose enforcement type is `mask` answers
-  `verdict: mask` and the sentences.
+- **The verdict service:** `tests/api/test_verdict_route.py`: a written rule's `mask` answers `verdict: block`,
+  `outcome: mask` and the sentences, and carries the block's redacted payload; a shipped rule's `mask` answers
+  `verdict: mask` as before; a mix blocks when any written rule fired.
 - **The gate's configuration:** `tests/deploy/test_dg_sh_enforce.py`, `--written-policy` writes that `deny_on`, a
-  re-run keeps it, and without it the gate keeps its `[block]`.
+  re-run keeps it, and without it the gate keeps its `[block]` (which refuses written rules' outcomes, above).
 - The gate's own wording of the refusal is tested where the gate is built.
+
+## Upgrading to the written-policy settings (#419)
+
+- `RISK_WRITTEN_POLICIES` is read from ConfigMap `dg-risk-settings` (`deploy/k8s/38-risk-settings.yaml`) by the API,
+  the engine and the alerts. If it was set on the API with `kubectl set env`, remove it before applying
+  (`kubectl -n data-governance set env deploy/data-governance-ui RISK_WRITTEN_POLICIES-`), then set it in the
+  ConfigMap.
+- `dg.sh component install` (a reinstall too) applies the shipped `dg-risk-settings`, written policies off: set the
+  switch, and any whitelist change, again after it.
+- A destination source is its writer's own name: entries stored under another source name are changed or removed
+  only by a writer whose key in `dg-writer-tokens` has that name.
+- Agent policies stored before name agents without a `:` and match no agent until written again (section 1,
+  "Agents").
 
 ## 5. The scenario fixtures
 
@@ -397,9 +485,33 @@ send to aiac and must not write to dg.
 
 ## 6. Switching it on
 
-`RISK_WRITTEN_POLICIES=on` on the API (the `ui` Deployment) mounts the endpoints of sections 2 and 3 and makes the API
+`RISK_WRITTEN_POLICIES: "on"` in ConfigMap `dg-risk-settings` (`deploy/k8s/38-risk-settings.yaml`, which the API,
+the risk engine and the alerts read, so the three never disagree; restart them after a change) mounts on the API (the
+`ui` Deployment) the endpoints of sections 2 and 3, each write needing a writer's token (section 2), and makes the API
 OPA's policy source: it publishes the stored rules (the shipped catalogue until an organisation policy is written) at
 start and on each write, under `RISK_OPA_POLICY_ID` (`data_governance`), to `RISK_OPA_BASE_URL`. OPA must then load no
-policy of its own from `/policies` (the `opa-policy` ConfigMap), or the two modules collide; the API must be allowed
-to reach OPA. The engine reads the destination catalogue whether the switch is on or not; with it off no entry can be
-written, and the catalogue is the operator's file and the whitelist.
+policy of its own from `/policies` (the `opa-policy` ConfigMap), or the two modules collide (OPA refuses them with
+`multiple default rules`): the component installer, when the API it renders has the switch on, starts OPA with no
+policy on disk (no `/policies` argument nor mount; the ConfigMap stays, for the catalogue the API reads), and its
+install and status checks compare the policy OPA serves with the one the API stores (composed from the shipped and
+written rules, checked from the API's pod), not with the shipped catalogue's hash. Status picks that check by the
+mode the running API pods loaded (Kubernetes resolves the switch into a pod's environment when it creates the pod):
+after an edit of `dg-risk-settings` and before the restart, status says `restart pending` and fails, and it fails
+too while the ready API pods hold two modes (a rollout under way); with a plain `kubectl apply`, drop
+OPA's `/policies` argument and its `policy` volume yourself. Until the API's first publish OPA has no policy and the
+engine's decisions are deferred (never an allow); the API must be allowed
+to reach OPA: OPA's ingress admits only leg-ready by default, so apply `deploy/k8s/written-policies/opa-ingress-api.yaml`
+beside it (the component installer adds the same peer itself when the API it renders has the switch on). With the switch off no entry can be written, and the engine's catalogue
+is the operator's file and the whitelist alone: entries written while it was on are not read, and decide nothing. The
+whitelist (`RISK_INTERNAL_URL_WHITELIST_PATTERNS`) is the same ConfigMap's, so the API's
+`/risk/destinations/resolve` answers what the engine decides.
+
+The gates need no change: the verdict service answers a written rule's softer outcome as `block` (section 4), so a gate
+with the default `deny_on: [block]` refuses it. `--written-policy` is optional; it also refuses shipped rules' `mask`
+and `redact`.
+
+OPA keeps a policy pushed through its REST API in memory only. With the switch on, the API checks every
+`RISK_WRITTEN_POLICY_CHECK_SECONDS` (30; `0` turns the check off) that OPA still serves exactly the stored policy
+(`GET /v1/policies/<RISK_OPA_POLICY_ID>`, its text compared with the policy composed from the store); when OPA answers
+404, after a restart of OPA alone (issue #421), or serves another policy (a write the API reported as failed whose put
+back failed too), the API publishes the stored rules again. An OPA it cannot reach is logged and checked again at the next period.

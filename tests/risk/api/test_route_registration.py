@@ -75,5 +75,5 @@ def test_rules_routes_returns_categories_before_rule_id_route():
     of the build_app() wiring, so a future reordering fails fast here."""
     paths = [r.path for r in rules_routes.routes()]
     assert paths.index("/risk/rules/categories") < paths.index(
-        "/risk/rules/{rule_id:str}"
+        "/risk/rules/{rule_id:path}"
     )

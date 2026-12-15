@@ -28,6 +28,7 @@ aliases = {
     "storageclasses": "StorageClass", "storageclass": "StorageClass",
     "deployment": "Deployment", "deployments": "Deployment",
     "statefulset": "StatefulSet", "service": "Service", "gateway": "Gateway",
+    "pod": "Pod", "pods": "Pod",
 }
 
 
@@ -38,6 +39,36 @@ def key(kind, name, ns=namespace):
 
 def save():
     path.write_text(json.dumps(state))
+
+
+def start_pod(deployment):
+    """A ready pod of *deployment*, its environment resolved from the ConfigMaps NOW, as
+    Kubernetes resolves a pod's configMapKeyRef env once, when it creates the pod."""
+    ns, name = deployment["metadata"].get("namespace") or namespace, deployment["metadata"]["name"]
+    env = {}
+    template = (deployment.get("spec") or {}).get("template") or {}
+    for container in (template.get("spec") or {}).get("containers", []):
+        for var in container.get("env", []):
+            if "value" in var:
+                env[var["name"]] = var["value"]
+            ref = (var.get("valueFrom") or {}).get("configMapKeyRef")
+            if ref:
+                value = ((state.get(key("ConfigMap", ref["name"], ns)) or {}).get("data") or {}).get(ref["key"])
+                if value is not None:
+                    env[var["name"]] = value
+    labels = (template.get("metadata") or {}).get("labels", {})
+    state[key("Pod", name + "-pod", ns)] = {
+        "apiVersion": "v1", "kind": "Pod", "metadata": {"name": name + "-pod", "namespace": ns, "labels": labels},
+        "status": {"phase": "Running", "conditions": [{"type": "Ready", "status": "True"}]}, "fakeEnv": env}
+
+
+def api_mode():
+    """What OPA serves follows the RUNNING API (its pod's env); the live ConfigMap when no pod runs."""
+    pod = state.get(key("Pod", "data-governance-ui-pod"))
+    if pod is not None:
+        return pod["fakeEnv"].get("RISK_WRITTEN_POLICIES") == "on"
+    settings = state.get(key("ConfigMap", "dg-risk-settings")) or {}
+    return (settings.get("data") or {}).get("RISK_WRITTEN_POLICIES") == "on"
 
 
 def fail(message):
@@ -64,7 +95,9 @@ elif args[0] == "get":
             else:
                 print(json.dumps(obj))
     else:
-        print(json.dumps({"items": [value for name, value in state.items() if name.startswith(kind + "/")]}))
+        selector = dict(pair.split("=", 1) for pair in args[args.index("-l") + 1].split(",")) if "-l" in args else {}
+        print(json.dumps({"items": [value for name, value in state.items() if name.startswith(kind + "/")
+                                    and selector.items() <= value.get("metadata", {}).get("labels", {}).items()]}))
 elif args[0] == "apply":
     docs = [doc for doc in yaml.safe_load_all(sys.stdin.read()) if doc]
     if os.environ.get("FAIL_APPLY") == "1":
@@ -86,12 +119,18 @@ elif args[0] == "apply":
         previous = state.get(key(kind, name, ns), {})
         doc["metadata"]["labels"] = previous.get("metadata", {}).get("labels", {}) | doc["metadata"].get("labels", {})
         state[key(kind, name, ns)] = doc
+    for doc in docs:
+        if doc["kind"] == "Deployment":
+            start_pod(doc)
     save()
 elif args[:2] == ["rollout", "status"]:
     if os.environ.get("FAIL_ROLLOUT") in {args[2], args[2].split("/")[-1]}:
         fail("fixture rollout timed out (migration or pod startup failed)")
 elif args[:2] == ["rollout", "restart"]:
-    pass
+    deployment = state.get(key("Deployment", args[2].split("/")[-1]))
+    if deployment is not None:
+        start_pod(deployment)
+        save()
 elif args[0] == "label":
     label, value = args[3].split("=", 1)
     state[key(args[1], args[2])]["metadata"].setdefault("labels", {})[label] = value
@@ -111,9 +150,28 @@ elif args[0] == "patch":
 elif args[0] == "delete":
     state.pop(key(args[1], args[2]), None)
     save()
+elif args[0] == "exec" and "RISK_WRITTEN_POLICIES=" in args[-1]:
+    pod = state.get(key("Pod", args[1].removeprefix("pod/")))
+    if pod is None:
+        fail("pod not found: " + args[1])
+    print("RISK_WRITTEN_POLICIES=" + pod["fakeEnv"].get("RISK_WRITTEN_POLICIES", ""))
 elif args[0] == "exec":
     if os.environ.get("FAIL_POLICY") == "1":
         fail("OPA has no compiled policy or decision")
+    # OPA serves what the RUNNING API mode gives it: with written policies on (the API pod's
+    # environment, resolved from dg-risk-settings when the pod started) the API's composed
+    # policy, so only the API-pod probe passes; with them off the shipped catalogue, so only
+    # the shipped-hash probe passes.
+    written = api_mode()
+    if "verify_published" in args[-1]:
+        if args[1] != "deployment/data-governance-ui":
+            fail("written-policy probe must run in the API pod")
+        if not written:
+            fail("written policies are off: the API publishes no policy")
+        print("OPA: stored policy 0123456789ab and decision endpoint verified")
+        sys.exit(0)
+    if written:
+        fail("OPA loaded policy differs from compiled catalog")
     cm = state[key("ConfigMap", "opa-policy")]
     expected = hashlib.sha256(cm["data"]["data_governance.rego"].strip().encode()).hexdigest()
     if args[-1] != expected:

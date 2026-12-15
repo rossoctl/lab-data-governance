@@ -57,6 +57,7 @@ import { EnforcementChip } from '../../../risk-components/EnforcementChip';
 import { CursorPagination } from '../../../risk-components/CursorPagination';
 import { groupTraceRisksByWorkflow } from '../../../lib/riskAlertGroups';
 import { traceRiskPath } from '../../../lib/riskViolation';
+import { ruleDetailPath } from '../../../lib/ruleLinks';
 import type { TraceRiskRecord } from '../../../risk-api/types';
 
 interface AlertsCardProps {
@@ -160,7 +161,7 @@ export function AlertsCard({ items, hasNextPage, isFetchingNextPage, onNextPage 
                                 : group.summary.triggered_rule_ids.map((ruleId) => (
                                     <Link
                                       key={ruleId}
-                                      to={`/risk/rules/${ruleId}`}
+                                      to={ruleDetailPath(ruleId)}
                                       style={{ marginRight: '0.5rem' }}
                                       onClick={(event) => event.stopPropagation()}
                                     >

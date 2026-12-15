@@ -120,7 +120,7 @@ def test_build_detector_constructs_the_in_process_model(monkeypatch) -> None:
     NER model, ADR-0023) when the skip override is absent — this is what the
     classification image runs."""
     from data_governance.processors.classification import __main__ as entry
-    from data_governance.processors.classification import detector as det_mod
+    from sentry.classification import model as det_mod
 
     monkeypatch.delenv("CLASSIFICATION_SKIP_MODEL", raising=False)
     # Stub the heavy load so no torch/weights are needed in this test.

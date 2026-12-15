@@ -47,7 +47,37 @@ on a Rossoctl-mode install: a mode mismatch fails before mutation. A legacy
 unrecorded installation requires explicit `--adopt-existing` on install; only
 unowned resources carrying `app.kubernetes.io/part-of=data-governance`, plus known
 legacy PVC/credential/policy resources tied to the DG Postgres installation, can
-be adopted. Existing Postgres and verdict credentials are preserved.
+be adopted. Existing Postgres, verdict and writer credentials are preserved.
+
+### Policy writers' tokens
+
+With written policies on (`RISK_WRITTEN_POLICIES: "on"` in ConfigMap `dg-risk-settings`,
+[policy-text-rules.md](policy-text-rules.md) section 6), every write to the policy and destination
+endpoints needs a writer's bearer token. Install creates Secret `dg-writer-tokens` when it is absent,
+with one key, `sentry`, a fresh token for Sentry's onboarder (which writes as `sentry`), and never
+changes it afterwards. Each key of the Secret is one writer: the key is the writer's name (lower-case
+letters, digits, `.`, `_`, `-`; never `operator`) and the value its token. The API reads the mounted
+Secret at each write, so a writer added or a token rotated takes effect once the kubelet updates the
+mount, with no restart:
+
+```sh
+# a writer's token, for its own configuration
+kubectl -n data-governance get secret dg-writer-tokens -o jsonpath='{.data.sentry}' | base64 -d
+# give another writer (an operator's tool) its own token
+kubectl -n data-governance patch secret dg-writer-tokens --type merge \
+  -p "{\"stringData\":{\"operator-tool\":\"$(openssl rand -hex 32)\"}}"
+```
+
+The writer is the token's: a write names its writer only by its token, a writer replaces only the
+policies it wrote and only its own destination source (`/risk/destinations/<writer>`), and a write
+without a valid token is refused (401). With no token in the Secret, or no Secret, every write is
+refused (403) and the API logs why; reads need no token.
+
+Upgrading: `RISK_WRITTEN_POLICIES` now lives in ConfigMap `dg-risk-settings`. If it was set with
+`kubectl set env`, remove it first (`kubectl -n data-governance set env deploy/data-governance-ui
+RISK_WRITTEN_POLICIES-`). A reinstall resets `dg-risk-settings` to its shipped values (written policies
+off), and destination entries stored under a source name need a writer key of that name in
+`dg-writer-tokens` to be changed ([policy-text-rules.md](policy-text-rules.md)).
 
 To change a recorded shared collector or Gateway target, first uninstall with
 `--for-rossoctl --keep-data` using the original targets. Then reinstall with the
@@ -86,12 +116,18 @@ retained data with a new empty database.
 
 Host prerequisites are Kubernetes access (`kubectl`), `uv` for the isolated
 Python 3.11 installer environment, and a usable Docker/Podman runtime when
-building or loading kind images. An existing Python >=3.11 with
+building or loading kind images, and PyYAML for the host's `python3` (below). An existing Python >=3.11 with
 `deploy/requirements-installer.txt` may be selected with `DG_INSTALLER_PYTHON`.
 Application builds need `uv`, Git LFS access to the real model weights and network
 access to the configured registries and tokenizer source. Registry credentials,
 Kubernetes storage provisioning and optional cluster creation are operator
 prerequisites. No shared app virtualenv is repaired by the installer.
+
+The `namespace` commands run the host's `python3`, standard library only, except that
+`instrument`, `status` and `gate-report` read a namespace's gate configuration as YAML, so
+that python3 needs PyYAML (`python3 -m pip install PyYAML`); without it they refuse before
+reading or writing anything, rather than a re-run losing a gate's settings (an inline
+`deny_on: [block, mask]` list, a block list at any indentation).
 
 Rootless Podman hosts also need enough Linux user key quota for their containers.
 Repeated pod creation across clusters can exhaust it: `runc` then reports
@@ -314,7 +350,7 @@ with these keys:
 | `fallback` | `--fallback deny` or `allow`: what a request gets when a slow or dead verdict service gives no verdict (`deny` refuses it with a 503, `allow` delivers it unjudged); left out without `--fallback`, which is the gate's default, `deny` |
 | `fail_mode` | the destination rows of the namespace's fail-mode document ([below](#the-fail-mode-document)), each with only the keys it has; left out when there is no document or it has none |
 | `sources` | one slice per source workload the document names: its defaults and its rows ([below](#the-fail-mode-document)); left out when no row names a source |
-| `deny_on` | with `--written-policy`: `block`, `mask`, `redact`, `require_approval`, `escalate`, the verdicts the gate refuses. A policy written from text may ask for the four after `block`, which the first version refuses, naming them ([policy-text-rules.md](policy-text-rules.md)); left out without the flag, which is the gate's default, `[block]`. A re-run without it keeps the namespace's `deny_on` |
+| `deny_on` | with `--written-policy`: `block`, `mask`, `redact`, `require_approval`, `escalate`, the verdicts the gate refuses; left out without the flag, which is the gate's default, `[block]`. Not needed for safety: the verdict service answers a rule written from a policy's text as `block` whatever it asks for (its outcome in the answer's `outcome`), so the default refuses it ([policy-text-rules.md](policy-text-rules.md)); the flag also refuses a shipped rule's `mask` or `redact`. A re-run without it keeps the namespace's `deny_on` |
 | `fail_mode_revision` | the [revision](#the-revision) of the namespace's fail-mode document, which the gate writes into the record of every request that got no verdict; left out when there is no document |
 
 Every other gate key keeps the gate's default (`pass_single_label`

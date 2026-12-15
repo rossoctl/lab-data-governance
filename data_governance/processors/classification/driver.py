@@ -35,9 +35,11 @@ import threading
 from data_governance import db
 from data_governance.processors import _driver
 
-from . import metrics, projection, verdict
-from .detector import Detector
-from .verdict import STUB_MODEL_VERSION
+from sentry.classification import projection, verdict
+from sentry.classification.detector import Detector
+from sentry.classification.verdict import STUB_MODEL_VERSION
+
+from . import metrics
 
 # The durable ``processor_state`` cursor row for this stream. Distinct from
 # "interactions" so the two Layer-2 processors keep independent cursors.

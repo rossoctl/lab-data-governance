@@ -1,0 +1,83 @@
+"""Migration 0036: each fired rule's origin, on the decision cache and the record (#420 review 3, 12); and 0037,
+which fills the records already there by their keys' prefix (#420 review 4, 7)."""
+
+from __future__ import annotations
+
+import psycopg
+import pytest
+
+_TABLES = ("interaction_policy_decisions", "interaction_risk_records")
+
+
+def _column(dsn: str, table: str):
+    with psycopg.connect(dsn) as conn:
+        return conn.execute(
+            "SELECT data_type, is_nullable, column_default FROM information_schema.columns "
+            "WHERE table_name = %s AND column_name = 'rule_origins'", (table,)).fetchone()
+
+
+@pytest.mark.parametrize("table", _TABLES)
+def test_both_tables_keep_an_object_or_none_for_a_row_before_the_upgrade(migrated_dsn: str, table: str) -> None:
+    assert _column(migrated_dsn, table) == ("jsonb", "YES", None)
+
+
+def test_the_origins_are_an_object(migrated_dsn: str) -> None:
+    with psycopg.connect(migrated_dsn) as conn, pytest.raises(psycopg.errors.CheckViolation):
+        conn.execute(
+            "INSERT INTO interaction_risk_records (interaction_id, trace_id, caller_entity_id, callee_entity_id, "
+            "version, computed_at, risk_level, policy_event_count, triggered_rule_ids, legs_evidenced, "
+            "rule_origins) VALUES ('ix', 't', 'a', 'b', 1, now(), 'low', 0, '{}', '{request}', '[]'::jsonb)")
+
+
+def test_downgrade_drops_the_columns_and_upgrade_restores_them(pg_dsn: str, monkeypatch) -> None:
+    from alembic import command
+
+    from data_governance.db.migrate import _alembic_config
+
+    monkeypatch.setenv("DATABASE_URL", pg_dsn)
+    cfg = _alembic_config()
+    command.upgrade(cfg, "head")
+    command.downgrade(cfg, "0035_decision_sentences")
+    assert all(_column(pg_dsn, t) is None for t in _TABLES)
+    command.upgrade(cfg, "head")
+    assert all(_column(pg_dsn, t) is not None for t in _TABLES)
+
+
+def _insert_record(dsn: str, iid: str, rules: str, origins: str | None = "omit") -> None:
+    columns, values, params = "", "", [iid, rules]
+    if origins != "omit":
+        columns, values = ", rule_origins", ", %s::jsonb"
+        params.append(origins)
+    with psycopg.connect(dsn) as conn:
+        conn.execute(
+            "INSERT INTO interaction_risk_records (interaction_id, trace_id, caller_entity_id, callee_entity_id, "
+            f"version, computed_at, risk_level, policy_event_count, triggered_rule_ids, legs_evidenced{columns}) "
+            f"VALUES (%s, 't', 'a', 'b', 1, now(), 'low', 0, %s::text[], '{{request}}'{values})", params)
+
+
+def test_0037_fills_each_existing_record_by_its_keys_prefix(pg_dsn: str, monkeypatch) -> None:
+    """A record from before 0036 (written by code that told a written rule by its prefix) gets each rule's origin
+    as that code read it; a record that states its origins, and the decision cache, are left as they are."""
+    from alembic import command
+
+    from data_governance.db.migrate import _alembic_config
+
+    monkeypatch.setenv("DATABASE_URL", pg_dsn)
+    cfg = _alembic_config()
+    command.upgrade(cfg, "0035_decision_sentences")
+    _insert_record(pg_dsn, "ix-written", "{org/R1,DG-001,agent/team1:bot/R2}")
+    _insert_record(pg_dsn, "ix-none", "{}")
+    command.upgrade(cfg, "0036_rule_origins")
+    _insert_record(pg_dsn, "ix-stated", "{org/legacy}", '{"org/legacy": "operator"}')
+    _insert_record(pg_dsn, "ix-null", "{org/R3}", None)  # an older pod's, after 0036
+    command.upgrade(cfg, "head")
+    with psycopg.connect(pg_dsn) as conn:
+        got = dict(conn.execute("SELECT interaction_id, rule_origins FROM interaction_risk_records").fetchall())
+    assert got == {
+        "ix-written": {"org/R1": "written", "DG-001": "operator", "agent/team1:bot/R2": "written"},
+        "ix-none": {},
+        "ix-stated": {"org/legacy": "operator"},
+        "ix-null": {"org/R3": "written"},
+    }
+    command.downgrade(cfg, "0036_rule_origins")  # leaves the filled origins
+    command.upgrade(cfg, "head")

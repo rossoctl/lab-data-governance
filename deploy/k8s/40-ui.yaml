@@ -91,6 +91,25 @@ spec:
             # OPA after `rollout restart deploy/opa`.
             - name: RISK_RULES_SOURCE
               value: /policies/rules_source.json
+            # Written policies (docs/policy-text-rules.md section 6) and the
+            # internal whitelist, from dg-risk-settings (38-risk-settings.yaml), the
+            # same keys the risk engine (85-leg-ready.yaml) reads.
+            - name: RISK_WRITTEN_POLICIES
+              valueFrom:
+                configMapKeyRef:
+                  name: dg-risk-settings
+                  key: RISK_WRITTEN_POLICIES
+            - name: RISK_INTERNAL_URL_WHITELIST_PATTERNS
+              valueFrom:
+                configMapKeyRef:
+                  name: dg-risk-settings
+                  key: RISK_INTERNAL_URL_WHITELIST_PATTERNS
+            # Each writer's bearer token (data_governance/risk/api/writers.py):
+            # Secret dg-writer-tokens, one key per writer, mounted below. With
+            # written policies on, a write needs one; with none configured every
+            # write is refused.
+            - name: RISK_WRITER_TOKENS_DIR
+              value: /var/run/secrets/dg-writers
             # Default-on listing policy. The spans remain stored and directly
             # addressable; only CONNECT-only rows in GET /api/traces are hidden.
             - name: DG_FF_HIDE_CONNECT_ONLY_TRACES
@@ -123,6 +142,9 @@ spec:
             - name: policy
               mountPath: /policies
               readOnly: true
+            - name: writer-tokens
+              mountPath: /var/run/secrets/dg-writers
+              readOnly: true
       volumes:
         # `optional`: the ConfigMap is created by deploy/create-opa-configmap.sh,
         # which neither `kubectl apply -f deploy/k8s/` nor `dg.sh component
@@ -137,3 +159,11 @@ spec:
             items:
               - key: rules_source.json
                 path: rules_source.json
+        # `optional`: the API serves reads without it, and refuses every write
+        # (and says so in its log) until it exists. `dg.sh component install`
+        # creates it; no subPath, so an added writer or a rotated token reaches
+        # the pod with no restart.
+        - name: writer-tokens
+          secret:
+            secretName: dg-writer-tokens
+            optional: true

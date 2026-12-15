@@ -29,7 +29,7 @@ from typing import Any
 
 from data_governance import db
 from data_governance.retrieval.risk import SORT_RISK_LEVEL_DESC
-from data_governance.risk.rules.catalog import RISK_LEVEL_ORDER
+from sentry.severity import RISK_LEVEL_ORDER
 
 __all__ = [
     "SORT_TIMESTAMP_DESC",

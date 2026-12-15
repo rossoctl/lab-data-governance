@@ -1,0 +1,157 @@
+"""A held call's answers combined into one decision (compute._combined; #420 review 3)."""
+
+from __future__ import annotations
+
+from data_governance.risk.engine import compute
+
+
+def _answer(enforcement: str, sentences: dict[str, str], version: str = "v1") -> compute.Decision:
+    return compute.Decision(
+        risk_level="high", enforcement_type=enforcement, allowed_actions=[], explanation=None,
+        triggered_rules=sorted(sentences), confidence=1.0, policy_version=version, rule_sentences=sentences,
+    )
+
+
+def test_a_rule_both_answers_fired_is_quoted_from_the_winning_answer() -> None:
+    """#420 review 3, 4: both revisions fired org/R1 with different wording; the callee's answer blocks, so
+    its sentence is the one quoted, never the verified answer's."""
+    verified = _answer("mask", {"org/R1": "Old wording.", "org/R2": "Verified only."}, "v1")
+    by_host = _answer("block", {"org/R1": "New wording."}, "v2")
+    combined = compute._combined(verified, by_host)
+    assert combined.enforcement_type == "block"
+    assert combined.rule_sentences == {"org/R1": "New wording.", "org/R2": "Verified only."}
+    # The verified answer winning: its wording.
+    combined = compute._combined(_answer("block", {"org/R1": "Old wording."}), _answer("mask", {"org/R1": "New."}))
+    assert combined.rule_sentences == {"org/R1": "Old wording."}
+
+
+def test_more_answers_count_and_the_strictest_stands() -> None:
+    first_verified, first_host = _answer("allow", {}, "v1"), _answer("allow", {}, "v2")
+    retried = (_answer("block", {"org/R1": "Kept."}, "v2"),)
+    combined = compute._combined(first_verified, first_host, retried)
+    assert combined.enforcement_type == "block" and combined.rule_sentences == {"org/R1": "Kept."}
+    assert combined.policy_versions == ("v1", "v2") and not combined.cacheable
+
+
+def test_a_rule_any_answer_states_written_stays_written() -> None:
+    """#420 review 3, 12: two revisions disagreeing on a rule's origin fail closed, written (its outcome refused)."""
+    verified = compute.Decision(risk_level="low", enforcement_type="mask", allowed_actions=[], explanation=None,
+                                triggered_rules=["X1", "DG-001"], confidence=1.0, policy_version="v1",
+                                rule_origins={"X1": "operator", "DG-001": "operator"})
+    by_host = compute.Decision(risk_level="low", enforcement_type="mask", allowed_actions=[], explanation=None,
+                               triggered_rules=["X1"], confidence=1.0, policy_version="v2",
+                               rule_origins={"X1": "written"})
+    assert compute._combined(verified, by_host).rule_origins == {"X1": "written", "DG-001": "operator"}
+    assert compute._combined(by_host, verified).rule_origins == {"X1": "written", "DG-001": "operator"}
+
+
+def test_with_written_policies_on_an_answer_from_a_policy_compiled_before_origins_is_not_a_decision(
+        monkeypatch) -> None:
+    """Self-review of #420 review 3, 12: after an upgrade, OPA may still serve a policy compiled before its decisions
+    stated rule_origins (and policy_revision), until the API republishes. A written rule's mask would then read as
+    an operator's, pass the gate and be cached: with written policies on, such an answer is not a decision (the
+    engine defers it). With them off there is no written rule, and it is taken as before."""
+    import pytest
+    from sentry.data_rules.opa import OpaDecision, OpaResponseError
+
+    from data_governance.risk import config
+
+    class _Opa:
+        def __init__(self, revision):
+            self.revision = revision
+
+        def evaluate(self, *, interaction_id, opa_input):
+            return OpaDecision(risk_level="high", enforcement_type="mask", allowed_actions=[], explanation=None,
+                               triggered_rules=["org/R1"], confidence=1.0, policy_version="v1",
+                               policy_revision=self.revision)
+
+    monkeypatch.setattr(config, "WRITTEN_POLICIES", True)
+    with pytest.raises(OpaResponseError, match="compiled before rule_origins"):
+        compute._ask(_Opa(None), "ix", {})
+    assert compute._ask(_Opa("abc"), "ix", {}).policy_revision == "abc"
+    monkeypatch.setattr(config, "WRITTEN_POLICIES", False)
+    assert compute._ask(_Opa(None), "ix", {}).enforcement_type == "mask"
+
+
+def test_with_written_policies_on_a_literal_block_from_a_policy_compiled_before_origins_stands_uncached(
+        monkeypatch) -> None:
+    """#420 review 4, 1: during the upgrade window, OPA's previous policy states no revision. A literal block
+    already determines the verdict, whatever its rules' origins: it is the decision, never discarded for the
+    gate's fallback, and not cached, so the next computation asks the republished policy. Any other answer
+    without a revision is still deferred."""
+    import pytest
+    from sentry.data_rules.opa import OpaDecision, OpaResponseError
+
+    from data_governance.risk import config
+
+    class _Opa:
+        def __init__(self, enforcement, revision=None):
+            self.enforcement, self.revision = enforcement, revision
+
+        def evaluate(self, *, interaction_id, opa_input):
+            return OpaDecision(risk_level="high", enforcement_type=self.enforcement, allowed_actions=[],
+                               explanation=None, triggered_rules=["org/R1"], confidence=1.0, policy_version="v1",
+                               policy_revision=self.revision)
+
+    monkeypatch.setattr(config, "WRITTEN_POLICIES", True)
+    block = compute._ask(_Opa("block"), "ix", {})
+    assert block.enforcement_type == "block" and not block.cacheable
+    for other in ("mask", "allow", "quarantine"):
+        with pytest.raises(OpaResponseError, match="compiled before rule_origins"):
+            compute._ask(_Opa(other), "ix", {})
+    assert compute._ask(_Opa("block", "abc"), "ix", {}).cacheable
+    # Combined with a current answer (a held call), the legacy block keeps the combination uncached.
+    current = compute._ask(_Opa("allow", "abc"), "ix", {})
+    assert not compute._combined(current, block).cacheable
+    monkeypatch.setattr(config, "WRITTEN_POLICIES", False)
+    assert compute._ask(_Opa("block"), "ix", {}).cacheable
+
+
+def test_two_answers_stating_one_version_and_no_revision_are_never_cached(monkeypatch) -> None:
+    """#420 review 4, 2: with written policies off, a legacy operator policy states no revision. Two answers with one
+    version and no revision may still come from two catalogues (one replaced under the same version between the two
+    requests): their combination is the decision, but never cached. With one stated revision it is cached, and the
+    same version and revision are not asked again."""
+    from sentry.data_rules.opa import OpaDecision
+
+    from data_governance.risk import config
+
+    class _Opa:
+        def __init__(self, revision):
+            self.revision, self.calls = revision, 0
+
+        def evaluate(self, *, interaction_id, opa_input):
+            self.calls += 1
+            return OpaDecision(risk_level="low", enforcement_type="allow", allowed_actions=[], explanation=None,
+                               triggered_rules=["0000"], confidence=1.0, policy_version="v1",
+                               policy_revision=self.revision)
+
+    monkeypatch.setattr(config, "WRITTEN_POLICIES", False)
+    legacy = _Opa(None)
+    combined = compute._ask_inputs(legacy, "ix", ({"verified": 1}, {"by_host": 1}))
+    assert combined.enforcement_type == "allow" and not combined.cacheable
+    assert legacy.calls == 2, "asking again cannot reveal a revision no answer states"
+    stated = _Opa("abc")
+    assert compute._ask_inputs(stated, "ix", ({"verified": 1}, {"by_host": 1})).cacheable and stated.calls == 2
+    assert not compute._combined(_answer("allow", {}), _answer("allow", {})).cacheable
+
+
+def test_a_legacy_block_reads_its_rules_origins_by_their_prefix(monkeypatch) -> None:
+    """Self-review of #420 review 4, 1: the previous compiler states no origins; its block's rules are read by their
+    keys' prefix, as a record stating none is (review 4, 7), so the record keeps a written rule's sentence quotable."""
+    from sentry.data_rules.opa import OpaDecision
+
+    from data_governance.risk import config
+    from data_governance.risk.rules import written
+
+    class _Opa:
+        def evaluate(self, *, interaction_id, opa_input):
+            return OpaDecision(risk_level="high", enforcement_type="block", allowed_actions=[], explanation=None,
+                               triggered_rules=["org/R1", "DG-001"], confidence=1.0, policy_version="v1",
+                               rule_explanations={"org/R1": "Personal data stays inside."})
+
+    monkeypatch.setattr(config, "WRITTEN_POLICIES", True)
+    block = compute._ask(_Opa(), "ix", {})
+    assert block.rule_origins == {"org/R1": "written", "DG-001": "operator"}
+    assert written.quoted(block.triggered_rules, block.rule_sentences, block.rule_origins) == [
+        "Personal data stays inside."]

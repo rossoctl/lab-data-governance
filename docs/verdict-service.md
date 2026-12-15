@@ -18,13 +18,18 @@ GitHub clones only, and `run-all.sh` runs the whole experiment and checks each s
 |---|---|---|
 | `state` | always | `decided`, `unjudged` or `pending` (below) |
 | `exchange_id`, `waited_ms` | always | the exchange asked about; the time this request waited |
-| `verdict`, `version` | decided, unjudged | the record's enforcement type as the policy wrote it (a gate denies only those in its `deny_on`, by default `block`), and its version |
+| `verdict`, `version` | decided, unjudged | the record's enforcement type as the policy wrote it (a gate denies only those in its `deny_on`, by default `block`), and its version; `block` when a rule written from a policy's text fired (below) |
+| `outcome` | decided, unjudged, when `verdict` was raised to `block` | the record's own enforcement type, the policy's outcome (`mask`, `redact`, `require_approval`, `escalate`), so the gate's refusal can name it (issue #418) |
 | `reason` | unjudged | `body_not_captured` or `body_truncated` |
 | `tier` | decided, unjudged, when the record has a tier row | the tier of evidence that decided the record: `0` classification, `1` the labels known inside the conversation, `2` the crossed labels (below); on a non-block, the highest tier asked; left out for a record with no tier row (below) |
 | `rules` | decided, unjudged | the rule ids that fired on the record; `[]` when none |
-| `sentences` | decided, unjudged, when a rule written from a policy's text fired | the sentences of those rules, verbatim and each once ([policy-text-rules.md](policy-text-rules.md)), so the gate's refusal can quote the policy; the verdict is the policy's outcome, `mask`, `redact`, `require_approval` or `escalate` as well as `block` |
-| `labels` | decided, unjudged | the sorted distinct categories of the request payload's own findings (a finding's entity type when its category is empty); `[]` when none or not classified |
+| `sentences` | decided, unjudged, when a rule written from a policy's text fired | the sentences of those rules as OPA stated them when it decided, stored with the decision and the record (migration 0035), never the policy stored now; each once ([policy-text-rules.md](policy-text-rules.md)), so the gate's refusal can quote the policy; the verdict is then `block` and the policy's outcome is in `outcome`. Left out for a record written before migration 0035. A sentence above 2 KiB is cut and ends `…[truncated]`; past 16 KiB in all the rest are dropped and a last entry says how many (`…[3 more sentences]`) |
+| `labels` | decided, unjudged | the sorted distinct categories of the request payload's own findings (a finding's entity type when its category is empty); `[]` when none or not classified; past 4 KiB the rest are dropped and a last entry says how many |
 | `redacted_payload` | a `block`, decided or unjudged, whose payload renders | the classifier's text of the payload, each finding replaced by `[<label>]` |
+
+**Size.** A gate reads 64 KiB of an answer, so every answer stays under 60 KiB JSON-encoded: the budgets above, and
+should it still be larger, `redacted_payload` is left out, then the `rules` past what fits are dropped with a last entry
+saying how many. `verdict`, `state` and `outcome` are never touched, so a block is never lost to the size of its text.
 
 - **`decided`:** a record evidences the request leg, and the sidecar reported the body whole or there was none. With no
   request leg at all (a derivation that never writes one), the latest record.
@@ -37,10 +42,15 @@ GitHub clones only, and `run-all.sh` runs the whole experiment and checks each s
 **The tier.** Leg-ready asks the policy per tier of evidence on one snapshot (classification; with
 `RISK_INHERITED_LABELS=on` the labels known inside the conversation; with `LABEL_CROSS_CONVERSATION=on` too the
 crossed labels), keeps the strictest decision on the catalog's enforcement order (among equals the highest tier's; an
-enforcement type the order does not rank, or none, ranks with `allow`, so a lower tier's `allow` never replaces the
-full evidence's answer, and a lower tier's `block` or `redact` does), and records the tier that decided it: the first
+enforcement type the order does not rank, or none, is restrictive (sentry's fail-closed rank, after `escalate`), so
+no lower tier's permissive answer (`allow`, `warn`, ...) replaces the full evidence's answer, and a lower tier's
+`block`, `redact` or `escalate` does; a version going from `allow` to such a type is `late`), and records the tier that decided it: the first
 tier that blocks, else the highest asked (`interaction_risk_tiers`, one row per record version, `0` with inherited
-labels off). A version's tier is the tier it was decided at when it was written: a later computation that reaches the
+labels off). A refusal is a block at the gate, so it has the same rule wherever dg returns one (tier selection, a
+lower tier that cannot be asked, a held call): when a written rule's outcome decides (`mask`, ..., which the service
+answers as `block`), or any decision the gate refuses, its tier is the first tier whose answer the gate refuses. A
+tier-0 written mask is recorded at tier 0 whether a higher tier answered an operator's `allow`, `quarantine` or
+`block`. A version's tier is the tier it was decided at when it was written: a later computation that reaches the
 same record at another tier writes nothing, so the stored and served tier stays. When a lower tier cannot be asked, a
 block already answered stands, at the first tier that blocked; if only the full evidence's answer blocks, the record
 says the first tier past the failure that has the full evidence (the highest, unless nothing crossed into the leg),

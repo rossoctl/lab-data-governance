@@ -31,10 +31,12 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
+import re
 import socket
 import threading
 import time
 from collections.abc import Iterator
+from typing import Any
 
 import httpx
 import psycopg
@@ -42,7 +44,7 @@ import pytest
 import uvicorn
 
 from data_governance import db
-from data_governance.processors.classification.projection import project
+from sentry.classification.projection import project
 from data_governance.processors.interactions.procedure import _interaction_id
 from data_governance.risk.api import verdict_app, verdict_routes
 from data_governance.risk.api.verdict_app import build_verdict_app
@@ -142,17 +144,33 @@ def _seed(dsn: str, iid: str = _IID, trace: str = _TRACE, *, payload_hash: str |
         conn.commit()
 
 
+_COMPOSED = object()
+
+
+def _composed_origins(rules: str) -> dict[str, str]:
+    """The origins OPA states for *rules* (a text[] literal) of a policy composed with the shipped catalogue:
+    the keys sentry gives written rules are written, the catalogue's (DG-...) an operator's."""
+    keys = [k for k in rules.strip("{}").split(",") if k]
+    return {k: "written" if k.startswith(("org/", "agent/")) else "operator" for k in keys}
+
+
 def _write_record(dsn: str, iid: str = _IID, trace: str = _TRACE, *, enforcement: str | None = "block",
-                  legs: str = "{request}", rules: str = "{DG-001}") -> None:
+                  legs: str = "{request}", rules: str = "{DG-001}", sentences: dict | None = None,
+                  origins: Any = _COMPOSED) -> None:
+    """One record. *origins*: each fired rule's origin as stored (migration 0036); by default as OPA states it
+    for a composed policy (:func:`_composed_origins`); ``None`` for a record from before 0036."""
+    if origins is _COMPOSED:
+        origins = _composed_origins(rules)
     with psycopg.connect(dsn) as conn:
         conn.execute(
             "INSERT INTO interaction_risk_records (interaction_id, trace_id, caller_entity_id, "
             "callee_entity_id, version, computed_at, risk_level, enforcement_type, "
-            "policy_event_count, triggered_rule_ids, legs_evidenced) "
+            "policy_event_count, triggered_rule_ids, legs_evidenced, rule_sentences, rule_origins) "
             "SELECT %s, %s, 'ent-caller', 'ent-callee', COALESCE(MAX(version), 0) + 1, now(), "
-            "'critical', %s, 1, %s::text[], %s::text[] "
+            "'critical', %s, 1, %s::text[], %s::text[], %s::jsonb, %s::jsonb "
             "FROM interaction_risk_records WHERE interaction_id = %s",
-            (iid, trace, enforcement, rules, legs, iid),
+            (iid, trace, enforcement, rules, legs, json.dumps(sentences or {}),
+             None if origins is None else json.dumps(origins), iid),
         )
         conn.commit()
 
@@ -285,24 +303,205 @@ def test_require_approval_is_decided(serve, configured_db) -> None:
     assert body["verdict"] == "require_approval"
 
 
-def test_a_written_policys_outcome_is_answered_with_its_sentences(serve, configured_db) -> None:
-    """Issue #394: the verdict is the policy's own outcome (mask), and the sentences of the written rules
-    that fired are quoted, each once, so the gate's refusal can name them; a shipped rule has none."""
-    _seed(configured_db)
+def _store_written_mask_rule(dsn: str) -> str:
+    """Store an organisation policy with one written rule R1 asking to mask; its sentence."""
     sentence = "Phone numbers must be masked before they are sent to an external destination."
-    rule = {"rule_id": "R1", "source_text": sentence, "rule_decision": {"enforcement_type": "mask"}}
-    with psycopg.connect(configured_db) as conn:
+    # A stored row is held to the write check when read (sentry 566a27e, dadfd77): a rule that
+    # names no condition is skipped, so this one is a whole rule, as the split writes it.
+    rule = {
+        "rule_id": "R1",
+        "rule_name": "phone_numbers_masked",
+        "rule_categories": ["pii_exposure"],
+        "rule_sources": [{"document_name": "Security policy", "version": "v1"}],
+        "source_text": sentence,
+        "event_type": "external_sharing",
+        "data_items": [{"regulatory_tags": ["PII"]}],
+        "data_destinations": [{"data_destination_categories": ["external"]}],
+        "rule_decision": {
+            "risk_level": "medium",
+            "enforcement_type": "mask",
+            "allowed_actions": [],
+            "explanation": sentence,
+            "confidence": 1.0,
+        },
+    }
+    with psycopg.connect(dsn) as conn:
         conn.execute(
             "INSERT INTO written_rules (scope_kind, agent_name, policy_name, policy_version, writer, rules, unclear) "
             "VALUES ('organisation', '', 'Security policy', 'v1', 'sentry', %s::jsonb, '[]'::jsonb)",
             (json.dumps([rule]),),
         )
         conn.commit()
-    _write_record(configured_db, enforcement="mask", rules="{org/R1,DG-001}")
+    return sentence
+
+
+def test_a_written_rules_soft_outcome_is_a_block_that_keeps_its_outcome(serve, configured_db) -> None:
+    """Issues #394 and #418: a written rule's mask is answered as block, so a gate with the default
+    deny_on [block] refuses it; the outcome is kept in ``outcome``, and the sentences of the written
+    rules that fired are quoted, each once, so the gate's refusal can name them."""
+    _seed(configured_db)
+    sentence = _store_written_mask_rule(configured_db)
+    _write_record(configured_db, enforcement="mask", rules="{org/R1}", sentences={"org/R1": sentence})
     with serve() as (base, _app):
         body = _get(base, 0).json()
-    assert body["verdict"] == "mask" and body["rules"] == ["org/R1", "DG-001"]
-    assert body["sentences"] == [sentence]
+    assert body["verdict"] == "block" and body["outcome"] == "mask"
+    assert body["rules"] == ["org/R1"] and body["sentences"] == [sentence]
+
+
+def test_the_sentences_quoted_are_the_ones_that_decided_not_the_latest_policy(serve, configured_db) -> None:
+    """#419's review, P2b: the record keeps the sentences OPA stated when it decided. A later policy that reuses
+    org/R1 for another sentence does not change what the earlier refusal quotes, and a record written before
+    migration 0035 (no sentences stored) quotes none rather than the policy stored now."""
+    _seed(configured_db)
+    stored_now = _store_written_mask_rule(configured_db)
+    _write_record(configured_db, enforcement="block", rules="{org/R1,DG-001}",
+                  sentences={"org/R1": "The words that decided it.", "DG-001": "a shipped rule quotes nothing"})
+    with serve() as (base, _app):
+        body = _get(base, 0).json()
+    assert body["sentences"] == ["The words that decided it."]
+    assert stored_now not in json.dumps(body)
+
+    old = _interaction_id(_TRACE, "00000000000000aa")
+    _seed(configured_db, iid=old, exchange="00000000000000aa")
+    _write_record(configured_db, iid=old, enforcement="mask", rules="{org/R1}")  # no sentences stored (0035)
+    with serve() as (base, _app):
+        body = _get(base, 0, exchange="00000000000000aa").json()
+    assert body["verdict"] == "block" and "sentences" not in body
+
+
+def test_a_rule_is_told_written_by_its_origin_never_its_id(serve, configured_db) -> None:
+    """#420 review 3, 12: an operator's rule named org/legacy keeps its mask; a written rule whose key is
+    anything blocks. #420 review 4, 7: a record stating no origins (NULL: an older pod's during a rollout, after
+    the migrations) is read by its keys' prefix, as the code that wrote it decided, so it fails closed: a prefixed
+    rule blocks, its sentence is quoted, and an unprefixed rule answers its own outcome."""
+    _seed(configured_db)
+    cases = [("00000000000000b1", "{org/legacy}", {"org/legacy": "operator"}, "mask"),
+             ("00000000000000b2", "{DG-001}", {"DG-001": "written"}, "block"),
+             ("00000000000000b3", "{org/R1}", None, "block"),
+             ("00000000000000b4", "{DG-001}", None, "mask"),
+             ("00000000000000b5", "{org/legacy}", None, "block")]
+    for exchange, rules, origins, _ in cases:
+        iid = _interaction_id(_TRACE, exchange)
+        _seed(configured_db, iid=iid, exchange=exchange)
+        _write_record(configured_db, iid=iid, enforcement="mask", rules=rules, origins=origins)
+    with serve() as (base, _app):
+        for exchange, _rules, _origins, verdict in cases:
+            assert _get(base, 0, exchange=exchange).json()["verdict"] == verdict, exchange
+
+
+def test_a_written_mask_recorded_before_0036_is_served_as_written_after_the_upgrade(serve, configured_db,
+                                                                                  monkeypatch) -> None:
+    """#420 review 4, 7: a 0035 record holds a written mask and its sentence, and no origins. After the upgrade
+    (0036, then 0037's backfill) it is served as written: a block, its outcome and its sentence."""
+    from alembic import command
+
+    from data_governance.db.migrate import _alembic_config
+
+    monkeypatch.setenv("DATABASE_URL", configured_db)
+    cfg = _alembic_config()
+    command.downgrade(cfg, "0035_decision_sentences")
+    _seed(configured_db)
+    with psycopg.connect(configured_db) as conn:
+        conn.execute(
+            "INSERT INTO interaction_risk_records (interaction_id, trace_id, caller_entity_id, callee_entity_id, "
+            "version, computed_at, risk_level, enforcement_type, policy_event_count, triggered_rule_ids, "
+            "legs_evidenced, rule_sentences) VALUES (%s, %s, 'ent-caller', 'ent-callee', 1, now(), 'high', 'mask', "
+            "1, '{org/R1}', '{request}', %s::jsonb)",
+            (_IID, _TRACE, json.dumps({"org/R1": "Personal data is masked."})))
+        conn.commit()
+    command.upgrade(cfg, "head")
+    with psycopg.connect(configured_db) as conn:
+        (origins,) = conn.execute("SELECT rule_origins FROM interaction_risk_records").fetchone()
+    assert origins == {"org/R1": "written"}
+    with serve() as (base, _app):
+        body = _get(base, 0).json()
+    assert body["verdict"] == "block" and body["outcome"] == "mask"
+    assert body["sentences"] == ["Personal data is masked."]
+
+
+def test_a_null_origin_record_quotes_its_prefixed_rules_sentences_only(serve, configured_db) -> None:
+    """#420 review 4, 7: a record with no origins quotes the sentences of its prefixed rules, read as written,
+    and an operator rule's stored text never; one with origins quotes by them."""
+    _seed(configured_db)
+    _write_record(configured_db, enforcement="mask", rules="{org/R1,DG-001}", origins=None,
+                  sentences={"org/R1": "Personal data is masked.", "DG-001": "an operator's text"})
+    with serve() as (base, _app):
+        body = _get(base, 0).json()
+    assert body["verdict"] == "block" and body["outcome"] == "mask"
+    assert body["sentences"] == ["Personal data is masked."]
+
+
+def test_a_large_quotation_keeps_the_answer_under_the_gate_s_read_limit(serve, configured_db) -> None:
+    """#419's review, S5: the gate reads 64 KiB of an answer. Sentences and labels have byte budgets; a sentence
+    past its cap is cut with a marker, and those past the budget are dropped with a last entry saying how many,
+    so a block is never lost to the size of the policy's words. Every budget counts encoded bytes: the sentences
+    are 3-byte characters and the rules fill the rest, so the answer comes out near ANSWER_MAX_BYTES, and a count
+    of characters instead of bytes would send well past 64 KiB."""
+    from data_governance.risk.api.verdict_routes import ANSWER_MAX_BYTES
+
+    _seed(configured_db, payload_hash="h-pii", payload=_PAYLOAD)
+    _classify(configured_db, "h-pii", [_FINDING])
+    said = {f"org/R{n}": f"Sentence {n}: " + "漢" * 40_000 for n in range(12)}
+    rules = [*said, *(f"org/a-rule-with-a-long-identifier-{n:05d}-" + "x" * 24 for n in range(1500))]
+    _write_record(configured_db, enforcement="block", rules="{" + ",".join(rules) + "}", sentences=said)
+    with serve() as (base, _app):
+        r = _get(base, 100)
+    assert r.status_code == 200
+    assert ANSWER_MAX_BYTES - 1024 < len(r.content) < 64 * 1024
+    body = r.json()
+    assert body["verdict"] == "block" and body["state"] == "decided"
+    assert all(s.endswith("…[truncated]") for s in body["sentences"][:-1])
+    assert body["sentences"][0].startswith("Sentence 0: 漢")
+    kept = len(body["sentences"]) - 1
+    assert body["sentences"][-1] == f"…[{12 - kept} more sentences]"
+    assert re.fullmatch(r"…\[\d+ more rules\]", body["rules"][-1])
+    assert body["rules"][:12] == list(said)
+
+
+def test_a_shipped_rules_mask_is_answered_as_before(serve, configured_db) -> None:
+    """Issue #418 is scoped to written rules: a shipped catalogue rule's mask passes a default gate as it
+    always did, with no ``outcome`` and no sentences."""
+    _seed(configured_db)
+    _write_record(configured_db, enforcement="mask", rules="{DG-001}")
+    with serve() as (base, _app):
+        body = _get(base, 0).json()
+    assert body["verdict"] == "mask" and "outcome" not in body and "sentences" not in body
+
+
+@pytest.mark.parametrize("enforcement, rules, verdict, outcome", [
+    ("mask", "{org/R1,DG-001}", "block", "mask"),          # a written rule fired beside a shipped one
+    ("require_approval", "{DG-001,agent/bot/R2}", "block", "require_approval"),
+    ("block", "{org/R1,DG-001}", "block", None),            # already a block: no separate outcome
+    ("redact", "{DG-001,DG-002}", "redact", None),          # only shipped rules: as before
+    ("allow", "{DG-001}", "allow", None),                   # a shipped allow stays allow
+    # under first_fires an earlier shipped rule can decide the record although a written rule fired
+    ("allow", "{DG-001,agent/bot/R2}", "block", "allow"),
+    ("warn", "{org/R1,DG-003}", "block", "warn"),
+], ids=["written+shipped", "agent-scope", "already-block", "shipped-only", "shipped-allow",
+        "written-under-an-allow", "written-under-a-warn"])
+def test_a_mix_of_rules_blocks_when_any_written_rule_fired(serve, configured_db, enforcement, rules, verdict,
+                                                            outcome) -> None:
+    _seed(configured_db)
+    _store_written_mask_rule(configured_db)
+    _write_record(configured_db, enforcement=enforcement, rules=rules)
+    with serve() as (base, _app):
+        body = _get(base, 0).json()
+    assert body["verdict"] == verdict
+    assert body.get("outcome") == outcome
+
+
+def test_a_written_rules_block_carries_the_redacted_payload(serve, configured_db) -> None:
+    """A written mask answered as block takes the block's path: the redacted payload says what was caught."""
+    _seed(configured_db, payload_hash="h-pii", payload=_PAYLOAD)
+    _classify(configured_db, "h-pii", [_FINDING])
+    _store_written_mask_rule(configured_db)
+    _write_record(configured_db, enforcement="mask", rules="{org/R1}")
+    with serve() as (base, _app):
+        r = _get(base, 100)
+    body = r.json()
+    assert body["verdict"] == "block" and body["outcome"] == "mask"
+    assert body["redacted_payload"] == _TEXT.replace(_SSN, "[person.govID]")
+    assert _SSN not in r.text
 
 
 def test_a_decided_record_with_no_verdict_is_returned_as_is(serve, configured_db) -> None:
@@ -850,7 +1049,7 @@ def test_a_model_that_does_not_load_ends_the_process(serve, monkeypatch) -> None
 
 def test_the_priority_classifier_classifies_with_the_model_and_generation_it_was_given(configured_db, monkeypatch) -> None:
     from data_governance.processors.classification import driver as classification_driver
-    from data_governance.processors.classification import verdict as classification_verdict
+    from sentry.classification import verdict as classification_verdict
 
     _seed(configured_db, payload_hash="h-model", payload={"drug": "x"})
     detector = object()
@@ -1001,7 +1200,7 @@ def test_a_classifier_block_answers_before_label_lineage_and_an_allow_does_not(
     service answers it, ``decided``, tier 0; anything else is not written, so the service has nothing to answer."""
     from data_governance.processors.leg_ready import driver, priority_decision
     from data_governance.risk.engine.observer import make_early_block_observer, make_risk_observer
-    from data_governance.risk.engine.opa import OpaDecision
+    from sentry.data_rules.opa import OpaDecision
 
     class _Opa:
         def evaluate(self, **_kwargs) -> OpaDecision:

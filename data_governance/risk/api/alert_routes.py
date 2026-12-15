@@ -27,7 +27,7 @@ from starlette.routing import BaseRoute, Route
 from data_governance import retrieval
 from data_governance.risk import config
 from data_governance.risk.api import http
-from data_governance.risk.rules.catalog import ENFORCEMENT_ORDER, RISK_LEVEL_ORDER
+from sentry.severity import ENFORCEMENT_ORDER, RISK_LEVEL_ORDER
 
 # PRD §6.4's alert status vocabulary. #104 writes `new`; the status endpoint
 # moves an alert through the rest.

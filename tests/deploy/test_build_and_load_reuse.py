@@ -84,6 +84,7 @@ def test_reuse_classification_builds_shared_image_but_only_loads_cached_model(
     builds = [call for call in calls if call.startswith("podman build ")]
     assert len(builds) == 1
     assert "Containerfile.classification" not in builds[0]
+    assert "--build-context" not in builds[0]
     assert not any(" lfs " in call for call in calls if call.startswith("git "))
     assert any("podman image inspect" in call and "classification:latest" in call for call in calls)
     assert any(

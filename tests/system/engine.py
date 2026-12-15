@@ -472,7 +472,7 @@ def _read(case: Case, rendered: list[Rendered], dsn: str, mode: str) -> Observat
                    "FROM payload_classifications").fetchall()}
         payload_text = {}
         for h, content in conn.execute("SELECT content_hash, content FROM interaction_payloads").fetchall():
-            from data_governance.processors.classification import projection
+            from sentry.classification import projection
             payload_text[h] = projection.project(content)
         edges = conn.execute(
             "SELECT e.from_interaction_id, e.from_leg_type::text, e.to_interaction_id, e.to_leg_type::text, "

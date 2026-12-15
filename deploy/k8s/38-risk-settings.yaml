@@ -1,0 +1,37 @@
+# The risk settings the API (40-ui.yaml), the risk engine (85-leg-ready.yaml) and the
+# alerts processor (92-risk-alerts.yaml) must share (#419's review, P2d and P2e). Each
+# reads these keys from here, so the three can never disagree: the API's
+# /risk/destinations/resolve answers what the engine decides, and the engine and the
+# alerts follow the same switch as the API that writes. A change takes a restart of
+# the three (`kubectl rollout restart deploy/data-governance-ui
+# deploy/data-governance-leg-ready deploy/data-governance-risk-alerts`).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: dg-risk-settings
+  namespace: data-governance
+  labels:
+    app.kubernetes.io/part-of: data-governance
+data:
+  # Written policies (issue #394, docs/policy-text-rules.md section 6). "on": the API
+  # mounts the policy and destination write routes (each write needs a writer's
+  # token, Secret dg-writer-tokens) and publishes OPA's policy, the engine reads the
+  # destination entries writers wrote, and /risk/rules, the metrics and the alerts
+  # serve the composed policy. "off" (the default): none of that; the destination
+  # catalogue is the operator's file and the whitelist below, and entries written
+  # while it was on decide nothing.
+  RISK_WRITTEN_POLICIES: "off"
+  # Which destinations count as internal (#178's wildcard hostname whitelist), as
+  # operator entries of the destination catalogue. Its code default is EMPTY on
+  # purpose — absent configuration, every destination is external — so this list
+  # is load-bearing, not decorative: without it every ordinary in-cluster call with
+  # a dotted hostname classifies external and trips the external-sharing rules.
+  # Covers in-cluster service DNS, the kind cluster's localtest.me ingress hosts,
+  # the podman/docker host gateways the local LLM runs behind, loopback, and the
+  # kind cluster's Service and pod ranges (a call to a raw ClusterIP is
+  # in-cluster). Globs match DNS names only; address and CIDR entries match
+  # IP-literal hosts only, so a name like `10.96.evil.com` never rides a range.
+  # These values describe the kind development cluster — review them for any
+  # other cluster. (Cluster-DNS short names — a single label such as `opa` or
+  # `ollama` — need no pattern: the engine treats them as structurally internal.)
+  RISK_INTERNAL_URL_WHITELIST_PATTERNS: "*.svc,*.svc.cluster.local,*.localtest.me,localhost,*.localhost,127.0.0.0/8,::1,10.96.0.0/16,10.244.0.0/16,host.containers.internal,host.docker.internal"

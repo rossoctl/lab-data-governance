@@ -96,12 +96,13 @@ def test_downgrade_drops_the_table_and_leaves_the_records_and_upgrade_restores_i
 
     monkeypatch.setenv("DATABASE_URL", pg_dsn)
     cfg = _alembic_config()
-    command.upgrade(cfg, "head")
+    # At 0033 itself: a later revision (0035) adds a column of the records' own.
+    command.upgrade(cfg, "0033_interaction_risk_tiers")
     records = _columns(pg_dsn, "interaction_risk_records")
     command.downgrade(cfg, "0032_label_corrections")
     assert _columns(pg_dsn, "interaction_risk_tiers") == []
     assert _columns(pg_dsn, "interaction_risk_records") == records
-    command.upgrade(cfg, "head")
+    command.upgrade(cfg, "0033_interaction_risk_tiers")
     assert len(_columns(pg_dsn, "interaction_risk_tiers")) == 4
     assert _columns(pg_dsn, "interaction_risk_records") == records
 

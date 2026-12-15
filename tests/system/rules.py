@@ -13,12 +13,14 @@ swaps the ``rules`` list.
 from __future__ import annotations
 
 import json
+from importlib import resources
 from pathlib import Path
 from typing import Any
 
-from data_governance.risk.rules import catalog
+from sentry import vocabulary
 
-SHIPPED = Path(catalog.__file__).parent / "_policy_data" / "rules_source.json"
+# sentry's shipped catalogue (package data), the file dg serves when RISK_RULES_SOURCE is unset.
+SHIPPED = Path(str(resources.files("sentry.data") / vocabulary.SHIPPED_RULES))
 
 T_SENS: dict[str, Any] = {
     "rule_id": "T-SENS",

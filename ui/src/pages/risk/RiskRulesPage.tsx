@@ -14,6 +14,7 @@ import { EnforcementChip } from '../../risk-components/EnforcementChip';
 import { CursorPagination } from '../../risk-components/CursorPagination';
 import { useRulesInfinite, useRuleCategories } from '../../risk-api/hooks';
 import { joinOrNone } from '../../lib/joinOrNone';
+import { ruleDetailPath } from '../../lib/ruleLinks';
 
 /**
  * Rules catalog table (issue #171, parent #168) — replaces the #165 stub.
@@ -128,7 +129,7 @@ export function RiskRulesPage() {
             <Tr
               key={rule.rule_id}
               isClickable
-              onRowClick={() => navigate(`/risk/rules/${encodeURIComponent(rule.rule_id)}`)}
+              onRowClick={() => navigate(ruleDetailPath(rule.rule_id))}
             >
               <Td dataLabel="Rule">
                 {rule.rule_name ?? rule.rule_id}

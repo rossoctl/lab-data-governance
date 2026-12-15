@@ -70,7 +70,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from data_governance import db
-from data_governance.risk.rules.catalog import RISK_LEVEL_ORDER
+from sentry.severity import RISK_LEVEL_ORDER
 
 __all__ = [
     "SORT_COMPUTED_AT_DESC",
@@ -131,6 +131,16 @@ class InteractionRiskView:
     #: read by :func:`get_request_risk` only; ``None`` elsewhere and for a version
     #: written before migration 0033.
     tier: int | None = None
+    #: The sentences that decided this version: each fired rule written from a policy's
+    #: text, by id, to its sentence as OPA stated it when it decided (migration 0035):
+    #: read by :func:`get_request_risk` only; ``{}`` elsewhere, when no written rule
+    #: fired, and for a version written before migration 0035.
+    rule_sentences: dict[str, str] = dataclasses.field(default_factory=dict)
+    #: Each fired rule's origin (``operator`` or ``written``) as OPA stated it when it decided
+    #: (migration 0036): read by :func:`get_request_risk` only; ``None`` for a version that states
+    #: none (an older pod's; 0037 filled those before it), read by its keys' prefix
+    #: (:func:`data_governance.risk.refusal.recorded_origins`), ``{}`` elsewhere.
+    rule_origins: dict[str, str] | None = dataclasses.field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -547,12 +557,14 @@ def get_request_risk(interaction_ids: Sequence[str]) -> dict[str, InteractionRis
     Unlike "latest, then filter" (AC-DAS-016) this picks among the versions that saw
     the request: a held request is answered by a record that judged it. Each view
     carries the tier of evidence that decided it (``None`` when the version has no
-    ``interaction_risk_tiers`` row)."""
+    ``interaction_risk_tiers`` row) and the sentences that decided it
+    (``rule_sentences``, migration 0035) and where each fired rule came from (``rule_origins``,
+    migration 0036)."""
     if not interaction_ids:
         return {}
     with db.transaction() as tx:
         rows = tx.fetch_all(
-            f"SELECT DISTINCT ON (rr.interaction_id) {_RR_SELECT_COLS}, t.tier "
+            f"SELECT DISTINCT ON (rr.interaction_id) {_RR_SELECT_COLS}, rr.rule_sentences, rr.rule_origins, t.tier "
             "FROM interaction_risk_records rr "
             "LEFT JOIN interaction_risk_tiers t ON t.interaction_id = rr.interaction_id AND t.version = rr.version "
             "WHERE rr.interaction_id = ANY(%s) "
@@ -562,7 +574,9 @@ def get_request_risk(interaction_ids: Sequence[str]) -> dict[str, InteractionRis
             "ORDER BY rr.interaction_id, rr.version DESC",
             (list(interaction_ids),),
         )
-    views = [dataclasses.replace(_row_to_view(row[:-1]), tier=row[-1]) for row in rows]
+    views = [dataclasses.replace(_row_to_view(row[:-3]), rule_sentences=dict(row[-3] or {}),
+                                 rule_origins=None if row[-2] is None else dict(row[-2]), tier=row[-1])
+             for row in rows]
     return {view.interaction_id: view for view in views}
 
 

@@ -7,11 +7,9 @@ rules are published again at start.
 
 from __future__ import annotations
 
-import copy
 import time
 from collections.abc import Iterator
 
-import httpx
 import pytest
 from starlette.testclient import TestClient
 
@@ -19,9 +17,8 @@ from data_governance import db
 from data_governance.api import build_app
 from data_governance.risk import config as risk_config
 from data_governance.risk.config import OPA_DECISION_PATH
-from data_governance.risk.engine.opa import OpaClient
-from data_governance.risk.rules import catalog, written
-from data_governance.risk.rules.rego import FALLBACK_RULE_ID
+from sentry.data_rules.opa import OpaClient
+from data_governance.risk.rules import written
 
 pytestmark = pytest.mark.opa
 
@@ -43,10 +40,10 @@ def configured_db(migrated_dsn: str) -> Iterator[str]:
 
 
 @pytest.fixture()
-def client(configured_db, opa_client, opa_base_url, monkeypatch) -> TestClient:
+def client(configured_db, opa_client, opa_base_url, monkeypatch, writer_tokens) -> TestClient:
     monkeypatch.setattr(risk_config, "WRITTEN_POLICIES", True)
     monkeypatch.setattr(risk_config, "OPA_BASE_URL", opa_base_url)
-    return TestClient(build_app(publish_written_rules=False))
+    return TestClient(build_app(publish_written_rules=False), headers=writer_tokens("sentry"))
 
 
 def _rule(rule_id="R1", text="Email addresses must never be posted to GitHub.", **fields):
@@ -106,76 +103,6 @@ def test_a_write_is_compiled_published_and_stored(client, opa_client):
     assert stored["rules"][0]["rule_id"] == "R1" and stored["unclear"][0]["text"] == "Be careful."
 
 
-def test_once_written_the_organisations_rules_replace_the_shipped_catalogue(client, opa_client):
-    """DG-001 would block an email to Slack (untrusted external)."""
-    assert client.put(ORG, json=_write(_rule())).status_code == 200
-    assert _decide(opa_client, _flow(types=("slack",))).triggered_rules == [FALLBACK_RULE_ID]
-
-
-def test_until_then_the_shipped_catalogue_applies_with_the_agents_rules(client, opa_client):
-    response = client.put(_agent_path("qa-signoff"), json=_write(_rule(), scope=_agent_scope("qa-signoff")))
-    assert response.status_code == 200, response.text
-    assert response.json()["rules"] == ["agent/qa-signoff/R1"]
-    assert _decide(opa_client, _flow(types=("slack",))).triggered_rules == ["DG-001"]
-    assert set(_decide(opa_client, _flow(agent="qa-signoff")).triggered_rules) == {"DG-001", "agent/qa-signoff/R1"}
-    assert _decide(opa_client, _flow(agent="issue-workbench")).triggered_rules == ["DG-001"]
-
-
-def test_a_write_replaces_its_scopes_rules(client, opa_client):
-    assert client.put(ORG, json=_write(_rule("R1"), _rule("R2", data_items=[{"list_of_entities": ["SSN"]}]))).status_code == 200
-    assert client.put(ORG, json=_write(_rule("R3", data_items=[{"list_of_entities": ["SSN"]}]), version="v2")).status_code == 200
-    assert _decide(opa_client, _flow()).triggered_rules == [FALLBACK_RULE_ID]
-    assert _decide(opa_client, _flow(entity="SSN")).triggered_rules == ["org/R3"]
-    assert client.get(ORG).json()["policy"]["version"] == "v2"
-    assert client.put(ORG, json=_write(version="v3")).status_code == 200
-    assert _decide(opa_client, _flow(entity="SSN")).triggered_rules == [FALLBACK_RULE_ID]
-
-
-def test_the_organisation_and_each_agent_are_kept_apart(client, opa_client):
-    assert client.put(_agent_path("qa-signoff"), json=_write(_rule(), scope=_agent_scope("qa-signoff"))).status_code == 200
-    assert client.put(_agent_path("support-bot"), json=_write(
-        _rule(data_items=[{"list_of_entities": ["SSN"]}]), scope=_agent_scope("support-bot"))).status_code == 200
-    assert client.put(ORG, json=_write()).status_code == 200
-    assert _decide(opa_client, _flow(agent="qa-signoff")).triggered_rules == ["agent/qa-signoff/R1"]
-    assert _decide(opa_client, _flow(entity="SSN", agent="support-bot")).triggered_rules == ["agent/support-bot/R1"]
-    assert _decide(opa_client, _flow(entity="SSN", agent="qa-signoff")).triggered_rules == [FALLBACK_RULE_ID]
-    assert client.get(_agent_path("qa-signoff")).json()["scope"] == _agent_scope("qa-signoff")
-    assert client.get(_agent_path("nobody")).status_code == 404
-
-
-@pytest.mark.parametrize("bad,reason", [
-    ({"data_items": [{"list_of_entities": ["NOT_AN_ENTITY"]}]}, "NOT_AN_ENTITY"),
-    ({"rule_decision": {"enforcement_type": "warn", "explanation": "x", "confidence": 1}}, "enforcement_type"),
-    ({"source_text": ""}, "source_text"),
-    ({"scope": [{"action_type": "send", "count": 1, "time_span": 1}]}, "does not use scope"),
-    ({"processing_agents": [{"agent_name": "qa-signoff"}]}, "processing_agents"),
-    ({"data_destinations": [{"data_destination_types": ["github"]}, {"data_destination_types": ["slack"]}]},
-     "at most one"),
-])
-def test_a_bad_rule_refuses_the_whole_write(client, opa_client, bad, reason):
-    assert client.put(ORG, json=_write(_rule())).status_code == 200
-    response = client.put(ORG, json=_write(_rule("R9", data_items=[{"list_of_entities": ["SSN"]}]),
-                                           _rule("R10", **bad), version="v2"))
-    assert response.status_code == 422, response.text
-    assert reason in response.json()["detail"] and response.json()["errors"]
-    assert client.get(ORG).json()["policy"]["version"] == "v1"
-    assert _decide(opa_client, _flow()).triggered_rules == ["org/R1"]
-    assert _decide(opa_client, _flow(entity="SSN")).triggered_rules == [FALLBACK_RULE_ID]
-
-
-@pytest.mark.parametrize("body", [
-    _write(_rule(), scope={"kind": "agent", "processing_agents": ["qa-signoff"]}),
-    {**_write(_rule()), "policy": {"name": "p"}},
-    {**_write(_rule()), "unclear": [{"text": "x"}]},
-    {**_write(_rule()), "extra": 1},
-    _write(_rule("R1"), _rule("R1")),
-])
-def test_a_malformed_write_is_refused(client, body):
-    response = client.put(ORG, json=body)
-    assert response.status_code == 422, response.text
-    assert client.get(ORG).status_code == 404
-
-
 def test_a_body_that_is_not_json_is_a_bad_request(client):
     assert client.put(ORG, content=b"{").status_code == 400
 
@@ -198,11 +125,105 @@ def test_the_stored_rules_are_published_again_at_start(client, opa_client, opa_b
     assert _decide(opa_client, _flow()).triggered_rules == ["org/R1"]
 
 
-def test_the_sentences_of_fired_rules(client):
-    assert client.put(ORG, json=_write(_rule(), _rule("R2", text="SSNs stay inside."))).status_code == 200
-    assert written.sentences(["org/R2", "DG-001", "org/R1", "org/R2"]) == [
+def test_a_policy_opa_lost_is_published_again(client, opa_client):
+    # Issue #421: OPA restarted on its own keeps no REST-pushed policy: the policy answers 404 and
+    # the decision path no result. The check publishes the stored rules again, recomposed.
+    assert client.put(ORG, json=_write(_rule())).status_code == 200
+    opa_client.delete("/v1/policies/data_governance")  # OPA restarted with no policy
+    assert opa_client.get("/v1/policies/data_governance").status_code == 404
+    assert "result" not in opa_client.post(OPA_DECISION_PATH, json={"input": {}}).json()
+    assert written.republish_if_missing() is True
+    assert _decide(opa_client, _flow()).triggered_rules == ["org/R1"]
+
+
+def test_a_policy_opa_has_is_left_alone(client, opa_client, monkeypatch):
+    assert client.put(ORG, json=_write(_rule())).status_code == 200
+    puts: list[str] = []
+    import sys
+
+    publish = sys.modules["sentry.store.publish"]
+    real = publish.publish_stored
+    monkeypatch.setattr(publish, "publish_stored", lambda *a, **kw: (puts.append("published"), real(*a, **kw))[1])
+    assert written.republish_if_stale() is False and puts == []
+
+
+def test_a_policy_opa_serves_that_is_not_stored_is_replaced(client, opa_client):
+    """#419's re-review: a write reported as failed whose put back failed too leaves OPA answering 200 with a
+    policy that is not stored. The check compares OPA's policy with the stored one and publishes again."""
+    assert client.put(ORG, json=_write(_rule())).status_code == 200
+    stored = opa_client.get("/v1/policies/data_governance").json()["result"]["raw"]
+    other = stored.replace('"org/R1"', '"org/R-not-stored"')
+    assert other != stored
+    assert opa_client.put("/v1/policies/data_governance", content=other.encode(),
+                          headers={"Content-Type": "text/plain"}).status_code == 200
+    assert _decide(opa_client, _flow()).triggered_rules == ["org/R-not-stored"]
+    assert written.republish_if_stale() is True
+    assert _decide(opa_client, _flow()).triggered_rules == ["org/R1"]
+    assert written.republish_if_stale() is False
+
+
+def test_the_watch_publishes_once_opa_lost_its_policy_and_stops_cleanly(client, opa_client):
+    import threading
+
+    assert client.put(ORG, json=_write(_rule())).status_code == 200
+    stop = threading.Event()
+    watch = written.watch_published_policy(stop, period=0.05)
+    try:
+        opa_client.delete("/v1/policies/data_governance")
+        for _ in range(100):
+            if opa_client.get("/v1/policies/data_governance").status_code == 200:
+                break
+            time.sleep(0.05)
+        assert _decide(opa_client, _flow()).triggered_rules == ["org/R1"]
+    finally:
+        stop.set()
+        watch.join(timeout=5)
+    assert not watch.is_alive()
+
+
+def test_an_unreachable_opa_is_logged_and_checked_again(configured_db, monkeypatch, caplog):
+    import logging
+    import threading
+
+    monkeypatch.setattr(risk_config, "OPA_BASE_URL", "http://127.0.0.1:9")
+    stop = threading.Event()
+    with caplog.at_level(logging.WARNING, logger=written.log.name):
+        watch = written.watch_published_policy(stop, period=0.05)
+        for _ in range(100):
+            if caplog.text.count("checking OPA's policy failed") >= 2:
+                break
+            time.sleep(0.05)
+        stop.set()
+        watch.join(timeout=5)
+    assert caplog.text.count("checking OPA's policy failed") >= 2, "checked again after a failure"
+    assert not watch.is_alive()
+
+
+def test_a_period_of_zero_starts_no_watch():
+    import threading
+
+    assert written.watch_published_policy(threading.Event(), period=0) is None
+
+
+def test_the_sentences_quoted_are_the_decision_s_own():
+    """The verdict quotes the sentences stored with the decision (#419's review, P2b), each once, in the order the
+    rules fired; a shipped rule quotes none, whatever is stored beside it."""
+    said = {"org/R1": "Email addresses must never be posted to GitHub.", "org/R2": "SSNs stay inside.",
+            "DG-001": "not a written rule", "org/legacy": "an operator's rule"}
+    origins = {"org/R1": "written", "org/R2": "written", "DG-001": "operator", "org/legacy": "operator"}
+    assert written.quoted(["org/R2", "DG-001", "org/R1", "org/R2", "org/legacy"], said, origins) == [
         "SSNs stay inside.", "Email addresses must never be posted to GitHub."]
-    assert written.sentences(["DG-001"]) == []
+    assert written.quoted(["DG-001"], said, origins) == []
+    assert written.quoted(["org/R1"], {}, origins) == []
+    # By its origin, never its id (#420 review 3, 12); with no origins (None) each sentence is quoted: the verdict
+    # service passes a record's origins read by refusal.recorded_origins, never None (#420 review 4, 7).
+    assert written.quoted(["X1"], {"X1": "Said."}, {"X1": "written"}) == ["Said."]
+    assert written.quoted(["org/R1"], said, None) == [said["org/R1"]]
+
+
+def test_the_store_is_built_once_per_catalogue():
+    """#419's review, S4: not a new store (and its cache of checked rows) on every call."""
+    assert written.store() is written.store()
 
 
 def test_without_the_switch_the_endpoints_are_not_mounted(configured_db, monkeypatch):
@@ -210,33 +231,178 @@ def test_without_the_switch_the_endpoints_are_not_mounted(configured_db, monkeyp
     assert TestClient(build_app()).put(ORG, json=_write(_rule())).status_code in (404, 405)
 
 
-def test_compose_keys_rules_and_sets_the_sentence_as_explanation():
-    org = written.check_write(_write(_rule(rule_decision={"enforcement_type": "mask", "explanation": "other",
-                                                          "confidence": 1})), scope_kind="organisation")
-    agent = written.check_write(_write(_rule(), scope=_agent_scope("bot")), scope_kind="agent", agent_name="bot")
-    policy = written.compose(org, [agent])
-    assert [r["rule_id"] for r in policy["rules"]] == ["org/R1", "agent/bot/R1"]
-    assert policy["rules"][0]["rule_decision"]["explanation"] == "Email addresses must never be posted to GitHub."
-    assert policy["rules"][1]["processing_agents"] == [{"agent_name": "bot"}]
-    shipped = written.compose(None, [])
-    assert shipped["rules"] == copy.deepcopy(catalog.load_rules_source())["rules"]
 
 
 def test_the_start_up_publish_waits_for_a_writer_holding_the_lock(configured_db, monkeypatch):
-    # A write holds the advisory lock from its read to its publish; publish_stored takes the same
-    # lock, so it never publishes an older policy over a write that commits meanwhile.
+    # A write holds sentry's advisory lock (LOCK_KEY) from its read to its publish; sentry's
+    # publish_stored, which dg's calls, composes and publishes under the same lock (the store's
+    # publish_composed), so it never publishes an older policy over a write that commits meanwhile.
+    import importlib
     import threading
 
     import psycopg
+    from sentry.store.postgres import LOCK_KEY
+
+    # The module, not sentry.store's function of the same name.
+    sentry_publish = importlib.import_module("sentry.store.publish")
 
     published: list[str] = []
-    monkeypatch.setattr(written, "_publish", lambda rego, base_url=None: published.append(rego))
+    monkeypatch.setattr(sentry_publish, "publish", lambda rego, opa, policy_id: published.append(policy_id))
     with psycopg.connect(configured_db, autocommit=True) as writer:
-        writer.execute("SELECT pg_advisory_lock(%s)", (written._LOCK_KEY,))
+        writer.execute("SELECT pg_advisory_lock(%s)", (LOCK_KEY,))
         thread = threading.Thread(target=written.publish_stored)
         thread.start()
         thread.join(1.0)
         assert thread.is_alive() and not published, "published while a writer held the lock"
-        writer.execute("SELECT pg_advisory_unlock(%s)", (written._LOCK_KEY,))
+        writer.execute("SELECT pg_advisory_unlock(%s)", (LOCK_KEY,))
         thread.join(10.0)
-    assert not thread.is_alive() and len(published) == 1
+    assert not thread.is_alive() and published == [risk_config.OPA_POLICY_ID]
+
+
+# --- the installer's check with written policies on (#420's re-review, 13) ------------------------------
+
+
+def test_the_installer_s_check_compares_opa_with_the_stored_policy(client, opa_client):
+    """deploy/component.py check_policy with written policies on: OPA's policy is the API's stored one."""
+    from data_governance.risk.rules import written as w
+    from sentry.store import PublishFailed
+
+    assert client.put(ORG, json=_write(_rule())).status_code == 200
+    assert w.verify_published(wait_seconds=0) == w._sha256(w.store().composed().rego)
+    opa_client.delete("/v1/policies/data_governance")
+    with pytest.raises(PublishFailed, match="differs from the API's stored policy"):
+        w.verify_published(wait_seconds=0)
+    w.publish_stored()
+    assert opa_client.put("/v1/policies/from_disk", content=b"package data_governance\nx := 1\n",
+                          headers={"Content-Type": "text/plain"}).status_code == 200
+    try:
+        with pytest.raises(PublishFailed, match="also loads module"):
+            w.verify_published(wait_seconds=0)
+    finally:
+        opa_client.delete("/v1/policies/from_disk")
+
+
+def test_the_installer_s_check_runs_as_the_api_pod_runs_it(client, opa_client, configured_db, opa_base_url):
+    """WRITTEN_POLICY_CHECK, as `kubectl exec deployment/data-governance-ui -- python -c` runs it: exit 0 when OPA
+    serves the stored policy, non-zero when it does not."""
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "deploy"))
+    try:
+        import component
+    finally:
+        sys.path.pop(0)
+    assert client.put(ORG, json=_write(_rule())).status_code == 200
+    env = {**os.environ, "DATABASE_URL": configured_db, "RISK_OPA_BASE_URL": opa_base_url}
+    code = component.WRITTEN_POLICY_CHECK.replace("written.verify_published()", "written.verify_published(wait_seconds=0)")
+    done = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stderr
+    assert "stored policy" in done.stdout
+    opa_client.delete("/v1/policies/data_governance")
+    done = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=60)
+    assert done.returncode != 0 and "differs from the API's stored policy" in done.stderr
+
+
+# --- every reason across the validation stages (#420's re-review, 12) ------------------------------------
+
+
+def test_an_invalid_agent_name_never_hides_another_rule_s_schema_error(client):
+    bare = _rule()
+    bare["unless"] = {"processing_agents": ["qa-bot"]}  # not namespace/name
+    schema = _rule()
+    schema["rule_id"] = "R2"
+    schema["rule_decision"] = {**schema["rule_decision"], "confidence": 7}
+    response = client.put(ORG, json=_write(bare, schema))
+    assert response.status_code == 422, response.text
+    errors = response.json()["errors"]
+    assert any("namespace/name" in e for e in errors), errors
+    assert any(e.startswith("rules/1/rule_decision/confidence") for e in errors), errors
+
+
+def test_a_shape_error_never_hides_another_rule_s_schema_error(client):
+    shape = _rule()
+    shape["unknown_field"] = 1
+    schema = _rule()
+    schema["rule_id"] = "R2"
+    schema["rule_decision"] = {**schema["rule_decision"], "confidence": 7}
+    response = client.put(ORG, json=_write(shape, schema))
+    assert response.status_code == 422, response.text
+    errors = response.json()["errors"]
+    assert any(e.startswith("rules[0]") for e in errors), errors
+    assert any(e.startswith("rules/1/rule_decision/confidence") for e in errors), errors
+
+
+# --- every reason, the path's agent and one rule's (#420 review 3, 10) ------------------------------------
+
+
+def test_an_invalid_agent_in_the_path_never_hides_the_body_s_errors(client):
+    """The path's agent is refused, and the body is still checked: one 422 with every reason."""
+    rule = _rule()
+    rule["rule_decision"] = {**rule["rule_decision"], "confidence": 7}
+    response = client.put(_agent_path("Not_A_Namespace/qa-bot"), json=_write(rule, scope=_agent_scope("team1/qa-bot")))
+    assert response.status_code == 422, response.text
+    errors = response.json()["errors"]
+    assert any("is not namespace/name" in e for e in errors), errors
+    assert any(e.startswith("rules/0/rule_decision/confidence") for e in errors), errors
+    assert not any(e.startswith("scope must be") for e in errors), errors
+    # A body with no agent in its scope is still checked for its rules.
+    response = client.put(_agent_path("Not_A_Namespace/qa-bot"), json=_write(rule, scope={"kind": "agent"}))
+    assert response.status_code == 422, response.text
+    errors = response.json()["errors"]
+    assert any("is not namespace/name" in e for e in errors) and any("confidence" in e for e in errors), errors
+
+
+
+
+def test_an_invalid_agent_in_the_path_never_hides_the_submitted_scope_s_own_error(client):
+    """#420 review 4, 11: an invalid URL agent and an agent scope missing its required agent: both errors. The
+    submitted scope is validated on its own, apart from whether it agrees with the path, and a rule's error still
+    comes back beside them."""
+    rule = _rule()
+    rule["rule_decision"] = {**rule["rule_decision"], "confidence": 7}
+    for scope in ({"kind": "agent"}, {"kind": "agent", "processing_agents": []}, {"kind": "organisation"}):
+        response = client.put(_agent_path("Not_A_Namespace/qa-bot"), json=_write(rule, scope=scope))
+        assert response.status_code == 422, response.text
+        errors = response.json()["errors"]
+        assert any("is not namespace/name" in e for e in errors), (scope, errors)
+        assert any(e.startswith("scope") for e in errors), (scope, errors)
+        assert any(e.startswith("rules/0/rule_decision/confidence") for e in errors), (scope, errors)
+    # A valid agent scope is not refused on its own: only the path's error and the rule's.
+    response = client.put(_agent_path("Not_A_Namespace/qa-bot"), json=_write(rule, scope=_agent_scope("team1/qa-bot")))
+    errors = response.json()["errors"]
+    assert not any(e.startswith("scope") for e in errors), errors
+
+
+def test_an_unknown_member_and_an_invalid_tag_in_one_data_item_are_both_returned(client):
+    """#420 review 4, 10 (sentry's written.check_write): the item's recognized fields are still held to the rule
+    schema, so the 422 names the unknown member and the invalid regulatory tag."""
+    rule = _rule(data_items=[{"regulatory_tags": ["NOT-A-TAG"], "colour": "red"}])
+    response = client.put(ORG, json=_write(rule))
+    assert response.status_code == 422, response.text
+    errors = response.json()["errors"]
+    assert any("does not use colour" in e for e in errors), errors
+    assert any("NOT-A-TAG" in e for e in errors), errors
+
+
+def test_the_revision_opa_reports_is_the_published_module_s(client, opa_client):
+    """#420 review 4, 5: sentry's policy_revision of the module dg publishes is the revision OPA's answers state,
+    so the documented identifier verifies an unchanged module."""
+    from sentry.data_rules.rego import policy_revision
+
+    assert client.put(ORG, json=_write(_rule())).status_code == 200
+    rego = written.publish_stored()
+    assert _decide(opa_client, _flow()).policy_revision == policy_revision(rego)
+
+
+def test_independent_errors_in_one_rule_are_all_returned(client):
+    """A missing source_text and an unknown regulatory tag in one rule: both named."""
+    rule = _rule(data_items=[{"regulatory_tags": ["NOT-A-TAG"]}])
+    del rule["source_text"]
+    response = client.put(ORG, json=_write(rule))
+    assert response.status_code == 422, response.text
+    errors = response.json()["errors"]
+    assert any("source_text" in e for e in errors), errors
+    assert any("NOT-A-TAG" in e for e in errors), errors

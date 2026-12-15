@@ -65,7 +65,7 @@ from typing import Literal
 from data_governance import db
 from data_governance.risk import config
 from data_governance.risk.rules import catalog
-from data_governance.risk.rules.catalog import RISK_LEVEL_ORDER
+from sentry.severity import RISK_LEVEL_ORDER
 
 __all__ = [
     "ALERTABLE_LEVELS",
@@ -227,10 +227,13 @@ def _involved_entities(tx: db.Transaction, trace_id: str) -> list[dict[str, str]
     ]
 
 
-def _ranked_rules(rule_ids: list[str]) -> list[dict]:
+def _ranked_rules(tx: db.Transaction, rule_ids: list[str]) -> list[dict]:
     """Catalog entries for *rule_ids* (an id-only stub for unknown ids),
-    most severe catalog risk level first, ties by rule id."""
-    rules = [catalog.get_rule(rule_id) or {"rule_id": rule_id} for rule_id in rule_ids]
+    most severe catalog risk level first, ties by rule id. The rules enforced (the composed
+    policy with written policies on) are read in *tx*, the alert's transaction: never through
+    a second connection while it is open (#419's re-review)."""
+    served = catalog.rules_by_id(tx=tx)
+    rules = [served.get(rule_id) or {"rule_id": rule_id} for rule_id in rule_ids]
     return sorted(rules, key=lambda r: (_severity_rank(r.get("risk_level")), r["rule_id"]))
 
 
@@ -259,7 +262,7 @@ def _description(record: _TraceRisk, rules: list[dict]) -> str:
 
 
 def _create_alert(tx: db.Transaction, record: _TraceRisk) -> str:
-    rules = _ranked_rules(record.triggered_rule_ids)
+    rules = _ranked_rules(tx, record.triggered_rule_ids)
     entities = _involved_entities(tx, record.trace_id)
     row = tx.fetch_one(
         _INSERT_ALERT_SQL,

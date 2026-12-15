@@ -24,14 +24,15 @@ import pytest
 
 from data_governance import db
 from data_governance import retrieval
-from data_governance.processors.classification.verdict import Verdict
-from data_governance.risk.engine import compute, labels, utils
+from sentry.classification.verdict import Verdict
+from sentry.data_rules import labels, opa_input as oi
+from data_governance.risk.engine import compute
 from data_governance.risk.engine.evidence import Evidence
 from data_governance.risk.engine.compute import (
     compute_interaction_risk,
     prepare_interaction_risk,
 )
-from data_governance.risk.engine.opa import OpaDecision
+from sentry.data_rules.opa import OpaDecision
 from tests.risk.engine.interleave import read_between_write_and_commit
 
 _TID = "trace-cx-1"
@@ -208,7 +209,7 @@ def test_cached_fingerprints_hide_text_and_refresh_on_detected_and_inherited_cha
                                 matched_text=inherited)
     evidence = Evidence(
         interaction_id=_IX_ID, trace_id=_TID, caller_entity_id=_ENT_A, callee_entity_id=_ENT_B,
-        legs=[utils.LegEvidence("request", "same-payload")], span_ids=[],
+        legs=[oi.LegEvidence("request", "same-payload")], span_ids=[],
         classifications={"request": verdict},
         inherited=labels.Inherited(mode="on", by_leg={"request": [edge]}),
     )
@@ -510,7 +511,7 @@ def _rule_columns(dsn: str, interaction_id: str = _IX_ID) -> tuple[list[str], li
 
 
 def test_fallback_rule_id_is_not_stored_as_a_fired_rule(seeded: str):
-    from data_governance.risk.rules.rego import FALLBACK_RULE_ID
+    from sentry.data_rules.rego import FALLBACK_RULE_ID
 
     opa = _FakeOpaClient(
         [_decision(risk_level="none", enforcement_type="allow",
@@ -535,3 +536,73 @@ def test_real_rule_ids_are_stored_verbatim(seeded: str):
     assert sorted(record_rules) == ["DG-001", "DG-002"]
     *_, policy_event_count = _latest_risk_row(seeded)
     assert policy_event_count == 1, "one evaluation, not one per fired rule"
+
+
+# --- the sentences that decided (#419's review, P2b) ----------------------------
+
+
+def _sentences(dsn: str, table: str, interaction_id: str = _IX_ID) -> list[dict]:
+    with psycopg.connect(dsn) as conn:
+        return [r[0] for r in conn.execute(
+            f"SELECT rule_sentences FROM {table} WHERE interaction_id = %s ORDER BY version", (interaction_id,)
+        ).fetchall()]
+
+
+def test_the_sentences_opa_stated_are_stored_with_the_decision_and_the_record(seeded: str):
+    """OPA's rule_explanations for the fired rules are kept with the decision and the record; a cached decision
+    reused for unchanged evidence keeps its own, so a verdict quotes the words that decided."""
+    said = {"org/R1": "Email addresses must never be posted to GitHub.", "org/R9": "a rule that did not fire"}
+    opa = _FakeOpaClient([_decision(risk_level="high", enforcement_type="block",
+                                    triggered_rules=["org/R1", "DG-001"], rule_explanations=said)])
+    compute_interaction_risk(_IX_ID, opa_client=opa)
+    kept = {"org/R1": said["org/R1"]}
+    assert _sentences(seeded, "interaction_policy_decisions") == [kept]
+    assert _sentences(seeded, "interaction_risk_records") == [kept]
+
+    write = prepare_interaction_risk(_IX_ID, opa_client=_FakeOpaClient([_decision()]))  # the cache answers
+    with db.transaction() as tx:
+        write(tx)
+    assert _sentences(seeded, "interaction_risk_records") == [kept]
+    (view,) = retrieval.get_request_risk([_IX_ID]).values()
+    assert view.rule_sentences == kept
+
+
+# --- each fired rule's origin (#420 review 3, 12) -----------------------------------
+
+
+def _origins(dsn: str, table: str, interaction_id: str = _IX_ID) -> list:
+    with psycopg.connect(dsn) as conn:
+        return [r[0] for r in conn.execute(
+            f"SELECT rule_origins FROM {table} WHERE interaction_id = %s ORDER BY version", (interaction_id,)
+        ).fetchall()]
+
+
+def test_the_origins_opa_stated_are_stored_with_the_decision_and_the_record(seeded: str):
+    origins = {"org/legacy": "operator", "R1": "written", "org/R9": "written"}
+    opa = _FakeOpaClient([_decision(risk_level="high", enforcement_type="mask",
+                                    triggered_rules=["org/legacy", "R1"], rule_origins=origins)])
+    compute_interaction_risk(_IX_ID, opa_client=opa)
+    kept = {"org/legacy": "operator", "R1": "written"}
+    assert _origins(seeded, "interaction_policy_decisions") == [kept]
+    assert _origins(seeded, "interaction_risk_records") == [kept]
+    (view,) = retrieval.get_request_risk([_IX_ID]).values()
+    assert view.rule_origins == kept
+
+
+def test_a_decision_cached_before_the_origins_were_recorded_is_asked_again(seeded: str):
+    """A cached decision from before migration 0036 (rule_origins NULL) would count a written rule's mask as an
+    operator's: it is not reused, OPA is asked again once, and the new decision records the origins."""
+    compute_interaction_risk(_IX_ID, opa_client=_FakeOpaClient([_decision(enforcement_type="mask",
+                                                                          triggered_rules=["org/R1"])]))
+    with psycopg.connect(seeded) as conn:
+        conn.execute("UPDATE interaction_policy_decisions SET rule_origins = NULL WHERE interaction_id = %s",
+                     (_IX_ID,))
+        conn.commit()
+    opa = _FakeOpaClient([_decision(enforcement_type="mask", triggered_rules=["org/R1"],
+                                    rule_origins={"org/R1": "written"})])
+    compute_interaction_risk(_IX_ID, opa_client=opa)
+    assert len(opa.calls) == 1
+    assert _origins(seeded, "interaction_policy_decisions")[-1] == {"org/R1": "written"}
+    again = _FakeOpaClient([_decision()])
+    compute_interaction_risk(_IX_ID, opa_client=again)
+    assert again.calls == []  # a decision with its origins recorded is reused

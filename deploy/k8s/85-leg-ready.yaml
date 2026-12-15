@@ -112,24 +112,21 @@ spec:
             # lineage consumer with no risk engine (and no OPA dependency).
             - name: RISK_OPA_BASE_URL
               value: "http://opa:8181"
-            # Which destinations count as internal (#178's wildcard hostname
-            # whitelist). Its code default is EMPTY on purpose — absent
-            # configuration, every destination is external — so this list is
-            # load-bearing, not decorative: without it every ordinary
-            # in-cluster call with a dotted hostname classifies external and
-            # trips the external-sharing rules. Covers in-cluster service
-            # DNS, the kind cluster's localtest.me ingress hosts, the
-            # podman/docker host gateways the local LLM runs behind, loopback,
-            # and the kind cluster's Service and pod ranges (a call to a raw
-            # ClusterIP is in-cluster). Globs match DNS names only; address
-            # and CIDR entries match IP-literal hosts only, so a name like
-            # `10.96.evil.com` never rides a range. These values describe the
-            # kind development cluster — review them for any other cluster.
-            # (Cluster-DNS short names — a single label such as `opa` or
-            # `ollama` — need no pattern: the engine treats them as
-            # structurally internal.)
+            # Which destinations count as internal, and whether written
+            # policies are on: both from dg-risk-settings (38-risk-settings.yaml),
+            # which the API reads too, so its /risk/destinations/resolve answers
+            # what this engine decides. With written policies off the engine never
+            # reads the destination entries writers wrote.
             - name: RISK_INTERNAL_URL_WHITELIST_PATTERNS
-              value: "*.svc,*.svc.cluster.local,*.localtest.me,localhost,*.localhost,127.0.0.0/8,::1,10.96.0.0/16,10.244.0.0/16,host.containers.internal,host.docker.internal"
+              valueFrom:
+                configMapKeyRef:
+                  name: dg-risk-settings
+                  key: RISK_INTERNAL_URL_WHITELIST_PATTERNS
+            - name: RISK_WRITTEN_POLICIES
+              valueFrom:
+                configMapKeyRef:
+                  name: dg-risk-settings
+                  key: RISK_WRITTEN_POLICIES
             # Whether the engine reads label lineage (migration 0024,
             # 93-label-lineage.yaml) and hands each flow the labels that
             # REACHED its payload as one more data item. "off": the engine

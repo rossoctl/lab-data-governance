@@ -76,9 +76,10 @@ from collections.abc import Callable, Mapping
 
 from data_governance import db
 from data_governance.label_lineage import cross, find, fold
-from data_governance.label_lineage.units import Occurrence, Site, Unit
-from data_governance.label_lineage.value import Value
-from data_governance.processors.classification.projection import project
+from sentry.classification.projection import project
+from sentry.label_lineage.units import Occurrence, Site, Unit
+from sentry.label_lineage.value import Value
+
 from data_governance.processors import _driver
 from data_governance.processors import readiness_cursor as rc
 from data_governance.processors.data_lineage import memory

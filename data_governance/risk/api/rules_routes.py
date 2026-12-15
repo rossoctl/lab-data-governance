@@ -8,21 +8,15 @@ see the issue #113 plan for the full deviation rationale from PRD v8 §7.7.
 
 from __future__ import annotations
 
+from sentry import vocabulary
+from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 from starlette.responses import Response
 from starlette.routing import BaseRoute, Route
 
-import csv
-import functools
-import json
-from pathlib import Path
-
-from data_governance.processors.classification import config as classification_config
 from data_governance.risk import config
 from data_governance.risk.api import http
 from data_governance.risk.rules import catalog
-
-_POLICY_SCHEMA = Path(catalog.__file__).parent / "schema" / "policy.schema.json"
 
 # D5: HTTP `sort` values, deliberately narrower than catalog.SORT_KEYS — only
 # these are exposed. risk_level_desc/enforcement_desc -> descending=False
@@ -36,53 +30,28 @@ _SORT_MAP = {
 _DEFAULT_SORT = "rule_id_asc"
 
 
-@functools.lru_cache(maxsize=1)
-def _policy_schema() -> dict:
-    return json.loads(_POLICY_SCHEMA.read_text(encoding="utf-8"))
-
-
-@functools.lru_cache(maxsize=1)
-def _entity_types() -> list[dict]:
-    """The classifier's entity table, one object per TAG, with the columns a
-    policy split needs to name data (issue #394)."""
-    path = classification_config._ENTITY_METADATA_CSV  # noqa: SLF001 — the one baked-in table
-    out = []
-    with path.open(encoding="utf-8") as f:
-        for row in csv.DictReader(f):
-            tag = (row.get("TAG") or "").strip()
-            if not tag:
-                continue
-            try:
-                tags = json.loads((row.get("regulatory_tags") or "[]").strip() or "[]")
-            except json.JSONDecodeError:
-                tags = []
-            out.append({
-                "tag": tag,
-                "entity_type": (row.get("Entity Type") or "").strip(),
-                "category": (row.get("Category") or "").strip(),
-                "domain": (row.get("Domain") or "").strip(),
-                "data_type": (row.get("Data Type") or "").strip(),
-                "regulatory_tags": tags,
-                "description": (row.get("Entity type description") or "").strip(),
-                "detail": (row.get("Description") or "").strip(),
-            })
-    return out
-
-
 async def _schema_handler(_request: Request) -> Response:
-    """``policy.schema.json`` as dg enforces it, including the fields of a
-    rule written from text (``source_text``, ``unless``)."""
-    return http.json_ok(_policy_schema())
+    """sentry's rule schema (:func:`sentry.vocabulary.schema`), the one dg's compiler
+    enforces, including the fields of a rule written from text (``source_text``,
+    ``unless``)."""
+    return http.json_ok(vocabulary.schema())
 
 
 async def _entity_types_handler(_request: Request) -> Response:
-    """The entity table as JSON: ``{"entity_types": [{tag, entity_type,
+    """sentry's entity table, the one dg's classifier reads
+    (:func:`sentry.vocabulary.entity_types`): ``{"entity_types": [{tag, entity_type,
     category, domain, data_type, regulatory_tags, description, detail}]}``."""
-    return http.json_ok({"entity_types": _entity_types()})
+    return http.json_ok(vocabulary.entity_types())
+
+
+# The handlers below read the served rules: with written policies on, a synchronous
+# PostgreSQL read and, when the store changed, a composition and a compile. Each runs in
+# Starlette's thread pool (run_in_threadpool), never on the event loop, so a slow database
+# or an exhausted pool never stalls the API's other requests (#419's re-review).
 
 
 async def _categories_handler(_request: Request) -> Response:
-    counts = catalog.category_counts()
+    counts = await run_in_threadpool(catalog.category_counts)
     items = [
         {"category": name, "rule_count": count}
         for name, count in sorted(counts.items())
@@ -92,7 +61,7 @@ async def _categories_handler(_request: Request) -> Response:
 
 async def _rule_detail_handler(request: Request) -> Response:
     rule_id = request.path_params["rule_id"]
-    rule = catalog.get_rule(rule_id)
+    rule = await run_in_threadpool(catalog.get_rule, rule_id)
     if rule is None:
         return http.error_response(
             http.ApiError("not found", f"no rule with id {rule_id!r}", status_code=404)
@@ -120,12 +89,20 @@ async def _rules_list_handler(request: Request) -> Response:
             maximum=config.API_RISK_RULES_MAX_LIMIT,
         )
 
-        rows = catalog.list_rules(
-            category=category,
-            risk_level=risk_level,
-            sort_by=sort_by,
-            descending=descending,
-        )
+        # One composition for the whole answer: the rules listed and catalog_version are the
+        # same policy's.
+        def read() -> tuple[list, str]:
+            served = catalog.served_source()
+            rows = catalog.list_rules(
+                source=served,
+                category=category,
+                risk_level=risk_level,
+                sort_by=sort_by,
+                descending=descending,
+            )
+            return rows, catalog.bundle_version(source=served)
+
+        rows, version = await run_in_threadpool(read)
         page = http.paginate(rows, cursor=cursor, limit=limit, sort=sort)
     except http.ApiError as exc:
         return http.error_response(exc)
@@ -136,7 +113,7 @@ async def _rules_list_handler(request: Request) -> Response:
         {
             "items": page.items,
             "next_cursor": page.next_cursor,
-            "catalog_version": catalog.bundle_version(),
+            "catalog_version": version,
         }
     )
 
@@ -145,11 +122,16 @@ def routes() -> list[BaseRoute]:
     """`/risk/rules/categories`, `/schema` and `/entity-types` MUST be registered before `/risk/rules/{rule_id}` —
     otherwise a Starlette router matches "categories" as a `rule_id` (D6), the
     same catch-all-ordering hazard as the `/ui/assets` mount in
-    `data_governance/api/__init__.py`."""
+    `data_governance/api/__init__.py`.
+
+    ``rule_id`` is a ``path`` parameter: a written rule's id holds ``/`` (``org/R1``,
+    ``agent/team1:qa-bot/R1``), and the dashboard opens it as listed (#419's re-review). The
+    written-policy routes (``/risk/rules/written/...``) are registered ahead of these
+    (the app's route list), so the catch-all never shadows them."""
     return [
         Route("/risk/rules/categories", endpoint=_categories_handler, methods=["GET"]),
         Route("/risk/rules/schema", endpoint=_schema_handler, methods=["GET"]),
         Route("/risk/rules/entity-types", endpoint=_entity_types_handler, methods=["GET"]),
-        Route("/risk/rules/{rule_id:str}", endpoint=_rule_detail_handler, methods=["GET"]),
+        Route("/risk/rules/{rule_id:path}", endpoint=_rule_detail_handler, methods=["GET"]),
         Route("/risk/rules", endpoint=_rules_list_handler, methods=["GET"]),
     ]

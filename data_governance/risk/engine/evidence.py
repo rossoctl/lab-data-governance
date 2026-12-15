@@ -1,27 +1,29 @@
 """Evidence gathering — the DB-reading I/O shell for the interaction risk
 computation engine (issue #101).
 
-Reads everything :mod:`data_governance.risk.engine.utils`'s pure
+Reads everything :mod:`sentry.data_rules.opa_input`'s pure
 functions need for one interaction: its identity row, its legs (in ``seq``
 order — the same cursor order ``leg_ready/driver.py`` drains in), the span
 set evidencing it, and — per leg with a payload — the joined classification
 verdict from ``payload_classifications`` (keyed by ``content_hash``, mirroring
 the existing ``leg_ready/driver.py`` join on ``payload_hash``).
 
-Deliberately returns :class:`utils.LegEvidence` / reuses
-:class:`utils.PENDING` / :class:`utils.NO_PAYLOAD` rather than
+Deliberately returns :class:`~sentry.data_rules.opa_input.LegEvidence` / reuses
+:class:`~sentry.data_rules.opa_input.PENDING` / :class:`~sentry.data_rules.opa_input.NO_PAYLOAD` rather than
 inventing a parallel shape — this module's whole job is to produce exactly
-what ``utils.py`` already consumes.
+what ``opa_input`` already consumes.
 """
 
 from __future__ import annotations
 
 import dataclasses
 
+from sentry.classification.verdict import Verdict
+from sentry.data_rules import labels, opa_input as oi
+
 from data_governance import db
-from data_governance.processors.classification.verdict import Verdict
 from data_governance.risk import config
-from data_governance.risk.engine import labels, utils
+from data_governance.risk.rules import agents
 
 __all__ = ["Evidence", "InteractionNotFoundError", "gather_evidence"]
 
@@ -33,19 +35,19 @@ class InteractionNotFoundError(Exception):
 @dataclasses.dataclass(frozen=True)
 class Evidence:
     """Everything gathered for one interaction, ready to feed
-    :mod:`utils`'s pure functions."""
+    :mod:`~sentry.data_rules.opa_input`'s pure functions."""
 
     interaction_id: str
     trace_id: str
     caller_entity_id: str | None
     callee_entity_id: str | None
-    legs: list[utils.LegEvidence]
+    legs: list[oi.LegEvidence]
     span_ids: list[str]
     classifications: dict[str, Verdict | object]
     # Issue #163 additions, defaulted and last so pre-existing construction
     # sites (and tests) remain valid.
     parent_interaction_id: str | None = None
-    anchor: utils.AnchorFacts | None = None
+    anchor: oi.AnchorFacts | None = None
     # The label-lineage edges into each leg (RISK_INHERITED_LABELS=on); None
     # when off, so nothing downstream changes shape.
     inherited: labels.Inherited | None = None
@@ -53,6 +55,12 @@ class Evidence:
     # each agent entity's own name (its pod's lineage.self.id), which a rule's
     # processing_agents names. None: not read, and the entity ids stand in.
     processing_agent_names: tuple[str, ...] | None = None
+    # The same agents with an unverified callee named by the in-cluster Service it
+    # was sent to (agents.service_identity), for that agent's restrictive rules
+    # only: the engine asks the policy with these too and keeps the stricter
+    # answer (compute._decide), so the callee's block rules fire while its
+    # exemptions and permissive outcomes never apply. None: no such callee.
+    restrictive_agent_names: tuple[str, ...] | None = None
 
 
 _INTERACTION_SQL = (
@@ -68,17 +76,47 @@ _INTERACTION_SQL = (
 # validated principal. Ordered by seq for determinism should a non-sidecar
 # derivation ever write more than one anchor row.
 _ANCHOR_SQL = (
-    "SELECT s.attributes "
+    "SELECT s.span_id, s.attributes "
     "FROM interaction_spans isp "
     "JOIN spans s ON s.trace_id = isp.trace_id AND s.span_id = isp.span_id "
     "WHERE isp.interaction_id = %s AND isp.role = 'anchor' "
     "ORDER BY s.seq ASC LIMIT 1"
 )
 
-# The caller's and the callee's kind and name (display_name is the entity's
-# own identifier: a pod's lineage.self.id).
+# The inbound request an outbound call was made under: the nearest inbound
+# request span among the outbound request span's ancestors (walked through any
+# span between, app or bridge; depth-bounded against a malformed cycle), as dg's
+# sidecar records it (lineage.role request, lineage.direction inbound, its
+# exchange id its own span id), and only when that span belongs to the
+# interaction's parent interaction in the same trace (its anchor, or the callee
+# echo a nested call's parent holds). Parameters: trace id, anchor span id,
+# trace id, parent interaction id.
+_PARENT_INBOUND_SQL = (
+    "WITH RECURSIVE up (span_id, parent_id, attributes, depth) AS ("
+    "  SELECT s.span_id, s.parent_id, s.attributes, 0 FROM spans s "
+    "   WHERE s.trace_id = %s AND s.span_id = %s "
+    "  UNION ALL "
+    "  SELECT p.span_id, p.parent_id, p.attributes, up.depth + 1 "
+    "    FROM up JOIN spans p ON p.trace_id = %s AND p.span_id = up.parent_id "
+    "   WHERE up.depth < 256"
+    ") "
+    "SELECT up.attributes FROM up "
+    "WHERE up.depth > 0 "
+    "  AND up.attributes->>'lineage.role' = 'request' "
+    "  AND up.attributes->>'lineage.direction' = 'inbound' "
+    "  AND up.attributes->>'lineage.exchange.id' = up.span_id "
+    "ORDER BY up.depth ASC LIMIT 1"
+)
+
+_IN_INTERACTION_SQL = (
+    "SELECT 1 FROM interaction_spans WHERE interaction_id = %s AND trace_id = %s AND span_id = %s"
+)
+
+# The caller's and the callee's kind, name and namespace: a pod's entity is its
+# lineage.self.id (display_name) under its lineage.self.namespace; an entity
+# named otherwise (a callee by its peer.host) has no namespace.
 _ENTITY_NAMES_SQL = (
-    "SELECT id, kind, display_name FROM entities WHERE id = ANY(%s)"
+    "SELECT id, kind, display_name, namespace FROM entities WHERE id = ANY(%s)"
 )
 
 _LEGS_SQL = (
@@ -95,10 +133,10 @@ _CLASSIFICATION_SQL = (
 )
 
 
-def _fetch_legs(tx: db.Transaction, interaction_id: str) -> list[utils.LegEvidence]:
+def _fetch_legs(tx: db.Transaction, interaction_id: str) -> list[oi.LegEvidence]:
     rows = tx.fetch_all(_LEGS_SQL, (interaction_id,))
     return [
-        utils.LegEvidence(leg_type=r[0], payload_hash=r[1]) for r in rows
+        oi.LegEvidence(leg_type=r[0], payload_hash=r[1]) for r in rows
     ]
 
 
@@ -142,25 +180,77 @@ def _roles_or_none(value: object) -> tuple[str, ...] | None:
     return tuple(roles) or None
 
 
-def _fetch_anchor(tx: db.Transaction, interaction_id: str) -> utils.AnchorFacts | None:
+def _same_pod(a: dict, b: dict) -> bool:
+    """Whether two sidecar spans were recorded by the same pod's sidecar: the same
+    ``lineage.self.id`` under the same ``lineage.self.namespace`` (both absent on a
+    pre-v1.7 producer's spans)."""
+    self_id = _str_or_none(a.get("lineage.self.id"))
+    return (
+        self_id is not None
+        and self_id == _str_or_none(b.get("lineage.self.id"))
+        and a.get("lineage.self.namespace") == b.get("lineage.self.namespace")
+    )
+
+
+def _inbound_principal(
+    tx: db.Transaction, trace_id: str, anchor_span_id: str, anchor: dict, parent_interaction_id: str | None
+) -> dict:
+    """The attributes of the inbound request an outbound call acts for, or ``{}``.
+
+    The wire contract puts the validated principal (``lineage.principal.*``, the
+    token the sidecar validated) on the inbound request; an outbound request
+    carries none of its own that dg may trust. So an outbound call takes the
+    principal of the inbound request it was made under (:data:`_PARENT_INBOUND_SQL`):
+    in the same trace, recorded by the same pod's sidecar as the outbound call
+    (:func:`_same_pod`), and part of the interaction's parent interaction (along
+    ``parent_interaction_id``). Anything else is no principal: never a guess."""
+    if parent_interaction_id is None:
+        return {}
+    row = tx.fetch_one(_PARENT_INBOUND_SQL, (trace_id, anchor_span_id, trace_id))
+    if row is None:
+        return {}
+    inbound = row[0] or {}
+    if not _same_pod(inbound, anchor):
+        return {}
+    span_id = inbound.get("lineage.exchange.id")
+    if tx.fetch_one(_IN_INTERACTION_SQL, (parent_interaction_id, trace_id, span_id)) is None:
+        return {}
+    return inbound
+
+
+def _fetch_anchor(
+    tx: db.Transaction, interaction_id: str, trace_id: str | None = None, parent_interaction_id: str | None = None
+) -> oi.AnchorFacts | None:
     """The wire facts of the interaction's anchor (request) span, or ``None``
     when the interaction has no anchor span or the anchor carries none of the
     sidecar's ``lineage.*`` facts (a non-sidecar derivation) — honest
-    absence, mirroring the classification sentinels."""
+    absence, mirroring the classification sentinels.
+
+    The validated principal (``lineage.principal.sub``, ``.roles``) is the
+    anchor's own on an inbound request, where the wire contract puts it. On an
+    outbound request it is the principal of the inbound request the call was made
+    under (:func:`_inbound_principal`), never one the outbound span states itself."""
     row = tx.fetch_one(_ANCHOR_SQL, (interaction_id,))
     if row is None:
         return None
-    attributes = row[0] or {}
-    facts = utils.AnchorFacts(
-        direction=_str_or_none(attributes.get("lineage.direction")),
+    anchor_span_id, attributes = row[0], row[1] or {}
+    direction = _str_or_none(attributes.get("lineage.direction"))
+    if direction is not None and direction.lower() == "inbound":
+        principal = attributes
+    elif trace_id is not None:
+        principal = _inbound_principal(tx, trace_id, anchor_span_id, attributes, parent_interaction_id)
+    else:
+        principal = {}
+    facts = oi.AnchorFacts(
+        direction=direction,
         peer_host=_str_or_none(attributes.get("lineage.peer.host")),
         self_id=_str_or_none(attributes.get("lineage.self.id")),
         url_scheme=_str_or_none(attributes.get("url.scheme")),
         url_path=_str_or_none(attributes.get("url.path")),
-        principal_sub=_str_or_none(attributes.get("lineage.principal.sub")),
-        principal_roles=_roles_or_none(attributes.get("lineage.principal.roles")),
+        principal_sub=_str_or_none(principal.get("lineage.principal.sub")),
+        principal_roles=_roles_or_none(principal.get("lineage.principal.roles")),
     )
-    if facts == utils.AnchorFacts():
+    if facts == oi.AnchorFacts():
         return None
     return facts
 
@@ -183,7 +273,7 @@ _INHERITED_SQL = (
 
 
 def _fetch_inherited(
-    tx: db.Transaction, interaction_id: str, legs: list[utils.LegEvidence], mode: str, cross: bool = False
+    tx: db.Transaction, interaction_id: str, legs: list[oi.LegEvidence], mode: str, cross: bool = False
 ) -> labels.Inherited:
     """The label-lineage edges into the interaction's legs at their current
     payloads, each with how surely it was carried when it rests on a crossing — one
@@ -202,36 +292,65 @@ def _fetch_inherited(
 
 
 def _gather_classifications(
-    tx: db.Transaction, legs: list[utils.LegEvidence]
+    tx: db.Transaction, legs: list[oi.LegEvidence]
 ) -> dict[str, Verdict | object]:
     classifications: dict[str, Verdict | object] = {}
     for leg in legs:
         if leg.payload_hash is None:
-            classifications[leg.leg_type] = utils.NO_PAYLOAD
+            classifications[leg.leg_type] = oi.NO_PAYLOAD
             continue
         verdict = _fetch_classification(tx, leg.payload_hash)
         classifications[leg.leg_type] = (
-            verdict if verdict is not None else utils.PENDING
+            verdict if verdict is not None else oi.PENDING
         )
     return classifications
 
 
 def _fetch_agent_names(
     tx: db.Transaction, caller_entity_id: str | None, callee_entity_id: str | None
-) -> tuple[str, ...]:
+) -> tuple[tuple[str, ...], tuple[str, ...] | None]:
     """The names of the agents among the interaction's caller and callee,
-    caller first: an entity of kind ``agent``, named by its own identifier.
-    A tool host, a user or an LLM endpoint is no processing agent."""
+    caller first: an entity of kind ``agent``, named by its verified workload
+    identity, ``namespace:name`` (:func:`agents.identity`, #419's review S2), so
+    two same-named workloads in two namespaces are two agents. An agent with no
+    verified identity (a callee named by its ``peer.host``, no echo of it seen;
+    a pod whose producer reports no namespace) is :data:`agents.UNKNOWN_AGENT`:
+    no policy names it, so no agent-scoped rule or exemption applies to it,
+    while a rule about any agent does. A tool host, a user or an LLM endpoint
+    is no processing agent.
+
+    Second, the same names with an unverified callee replaced by the agent its
+    in-cluster destination host names (:func:`agents.service_identity`: every
+    Kubernetes DNS spelling of a Service, a short name in the caller's verified
+    namespace), or ``None`` when there is no such callee:
+    a held call to a callee no echo identifies still meets that agent's
+    restrictive rules (see :attr:`Evidence.restrictive_agent_names`)."""
     ids = [i for i in (caller_entity_id, callee_entity_id) if i is not None]
     if not ids:
-        return ()
-    found = {row[0]: (row[1], row[2]) for row in tx.fetch_all(_ENTITY_NAMES_SQL, (ids,))}
-    names = []
+        return (), None
+    found = {row[0]: (row[1], row[2], row[3]) for row in tx.fetch_all(_ENTITY_NAMES_SQL, (ids,))}
+    # The caller's verified namespace, against which a short Service name (``reviewer``) resolves.
+    _kind, caller_name, caller_namespace = found.get(caller_entity_id, (None, None, None))
+    if agents.identity(caller_namespace, caller_name) == agents.UNKNOWN_AGENT:
+        caller_namespace = None
+    names: list[str] = []
+    restrictive: list[str] = []
+    resolved = False
     for entity_id in ids:
-        kind, name = found.get(entity_id, (None, None))
-        if kind == "agent" and name and name not in names:
-            names.append(name)
-    return tuple(names)
+        kind, name, namespace = found.get(entity_id, (None, None, None))
+        if kind != "agent":
+            continue
+        agent = agents.identity(namespace, name)
+        if agent not in names:
+            names.append(agent)
+        stand_in = agent
+        if agent == agents.UNKNOWN_AGENT and entity_id == callee_entity_id and namespace is None:
+            by_host = agents.service_identity(name, caller_namespace)
+            if by_host is not None:
+                stand_in, resolved = by_host, True
+        if stand_in not in restrictive:
+            restrictive.append(stand_in)
+    return tuple(names), (tuple(restrictive) if resolved else None)
 
 
 def gather_evidence(interaction_id: str) -> Evidence:
@@ -249,6 +368,7 @@ def gather_evidence(interaction_id: str) -> Evidence:
                 f"no interaction found for id {interaction_id!r}"
             )
         legs = _fetch_legs(tx, interaction_id)
+        agent_names, restrictive_names = _fetch_agent_names(tx, row[2], row[3])
         return Evidence(
             interaction_id=row[0],
             trace_id=row[1],
@@ -258,10 +378,11 @@ def gather_evidence(interaction_id: str) -> Evidence:
             legs=legs,
             span_ids=_fetch_span_ids(tx, interaction_id),
             classifications=_gather_classifications(tx, legs),
-            anchor=_fetch_anchor(tx, interaction_id),
+            anchor=_fetch_anchor(tx, interaction_id, row[1], row[4]),
             inherited=(
                 _fetch_inherited(tx, interaction_id, legs, mode, config.cross_conversation())
                 if mode != "off" else None
             ),
-            processing_agent_names=_fetch_agent_names(tx, row[2], row[3]),
+            processing_agent_names=agent_names,
+            restrictive_agent_names=restrictive_names,
         )

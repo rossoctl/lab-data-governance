@@ -1,0 +1,132 @@
+"""The component installer's OPA ingress: leg-ready alone, and dg's API beside it only when the
+API it renders runs written policies (RISK_WRITTEN_POLICIES=on, issues #394 and #421)."""
+from __future__ import annotations
+
+import importlib
+import shutil
+import types
+from pathlib import Path
+
+import pytest
+import yaml
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+@pytest.fixture
+def resources(monkeypatch):
+    monkeypatch.syspath_prepend(str(ROOT / "deploy"))
+    return importlib.import_module("component_resources")
+
+
+def _args(for_rossoctl: bool) -> types.SimpleNamespace:
+    return types.SimpleNamespace(
+        namespace="data-governance", for_rossoctl=for_rossoctl, image_repo="localhost/dg", image_tag="t",
+        gateway_namespace="gw", gateway_name="gw", ui_hostname="dg.example", collector_namespace="rossoctl-system",
+        telemetry_namespace=["team1"], storage_size="1Gi", storage_class=None,
+    )
+
+
+def _k8s_dir(tmp_path: Path, written: bool) -> Path:
+    target = tmp_path / "k8s"
+    shutil.copytree(ROOT / "deploy/k8s", target, ignore=shutil.ignore_patterns("written-policies", "README.md"))
+    if written:
+        # The operator's switch: dg-risk-settings, which the API reads (#419's review, P2e).
+        path = target / "38-risk-settings.yaml"
+        settings = yaml.safe_load(path.read_text())
+        settings["data"]["RISK_WRITTEN_POLICIES"] = "on"
+        path.write_text(yaml.safe_dump(settings))
+    return target
+
+
+def _opa_sources(resources, tmp_path, monkeypatch, *, for_rossoctl: bool, written: bool) -> list[dict]:
+    monkeypatch.setenv("DG_K8S_DIR", str(_k8s_dir(tmp_path, written)))
+    docs, _ = resources.render(ROOT, _args(for_rossoctl), "inst", {}, registry_delivery=False)
+    (policy,) = [d for d in docs if d["kind"] == "NetworkPolicy" and d["metadata"]["name"] == "data-governance-opa-ingress"]
+    (rule,) = policy["spec"]["ingress"]
+    assert rule["ports"] == [{"port": 8181, "protocol": "TCP"}]
+    return rule["from"]
+
+
+def _pods(sources: list[dict]) -> list[str]:
+    return [s["podSelector"]["matchLabels"]["app.kubernetes.io/name"] for s in sources]
+
+
+@pytest.mark.parametrize("for_rossoctl", [True, False], ids=["rossoctl", "standalone"])
+def test_without_written_policies_only_leg_ready_reaches_opa(resources, tmp_path, monkeypatch, for_rossoctl):
+    sources = _opa_sources(resources, tmp_path, monkeypatch, for_rossoctl=for_rossoctl, written=False)
+    assert _pods(sources) == ["data-governance-leg-ready"]
+
+
+@pytest.mark.parametrize("for_rossoctl", [True, False], ids=["rossoctl", "standalone"])
+def test_with_written_policies_the_api_reaches_opa_too(resources, tmp_path, monkeypatch, for_rossoctl):
+    sources = _opa_sources(resources, tmp_path, monkeypatch, for_rossoctl=for_rossoctl, written=True)
+    assert _pods(sources) == ["data-governance-leg-ready", "data-governance-ui"]
+    assert all(set(s) <= {"podSelector", "namespaceSelector"} for s in sources), "no IP-block source"
+
+
+def test_the_rossoctl_policy_without_written_policies_is_the_manifests(resources, tmp_path, monkeypatch):
+    sources = _opa_sources(resources, tmp_path, monkeypatch, for_rossoctl=True, written=False)
+    manifest = next(d for d in yaml.safe_load_all((ROOT / "deploy/k8s/50-networkpolicy.yaml").read_text())
+                    if d and d["metadata"]["name"] == "data-governance-opa-ingress")
+    assert sources == manifest["spec"]["ingress"][0]["from"]
+
+
+# --- OPA's policy source with written policies on (#420's re-review, 13) ---------------------------------
+
+
+def _opa_deployment(resources, tmp_path, monkeypatch, *, written: bool) -> dict:
+    monkeypatch.setenv("DG_K8S_DIR", str(_k8s_dir(tmp_path, written)))
+    docs, _ = resources.render(ROOT, _args(True), "inst", {}, registry_delivery=False)
+    (opa,) = [d for d in docs if d["kind"] == "Deployment" and d["metadata"]["name"] == "opa"]
+    return opa
+
+
+def test_without_written_policies_opa_loads_the_shipped_policy_from_disk(resources, tmp_path, monkeypatch):
+    pod = _opa_deployment(resources, tmp_path, monkeypatch, written=False)["spec"]["template"]["spec"]
+    (container,) = pod["containers"]
+    assert container["args"][-1] == "/policies"
+    assert container["volumeMounts"] == [{"name": "policy", "mountPath": "/policies", "readOnly": True}]
+    assert pod["volumes"] == [{"name": "policy", "configMap": {"name": "opa-policy"}}]
+
+
+def test_with_written_policies_opa_starts_with_no_policy_on_disk(resources, tmp_path, monkeypatch):
+    """The API publishes the shipped and written rules together; a disk module beside them is refused by OPA
+    (multiple default rules)."""
+    pod = _opa_deployment(resources, tmp_path, monkeypatch, written=True)["spec"]["template"]["spec"]
+    (container,) = pod["containers"]
+    assert "/policies" not in container["args"]
+    assert container["args"][:2] == ["run", "--server"]
+    assert "volumeMounts" not in container and "volumes" not in pod
+    assert container["readinessProbe"]["httpGet"]["path"] == "/health"
+
+
+class _Kube:
+    def __init__(self) -> None:
+        self.calls: list[list[str]] = []
+
+    def call(self, argv, capture=True):
+        self.calls.append(argv)
+
+
+@pytest.fixture
+def component(monkeypatch):
+    monkeypatch.syspath_prepend(str(ROOT / "deploy"))
+    return importlib.import_module("component")
+
+
+def test_the_check_compares_opa_with_the_shipped_hash_without_written_policies(component):
+    kube = _Kube()
+    component.check_policy(kube, types.SimpleNamespace(namespace="dg"), "abc123")
+    (argv,) = kube.calls
+    assert argv[:4] == ["-n", "dg", "exec", "deployment/data-governance-leg-ready"]
+    assert argv[-1] == "abc123"
+
+
+def test_the_check_compares_opa_with_the_api_s_stored_policy_with_written_policies(component):
+    kube = _Kube()
+    component.check_policy(kube, types.SimpleNamespace(namespace="dg"), "abc123", written=True)
+    (argv,) = kube.calls
+    assert argv[:4] == ["-n", "dg", "exec", "deployment/data-governance-ui"]
+    assert argv[-1] == component.WRITTEN_POLICY_CHECK and "abc123" not in argv
+    assert "verify_published" in component.WRITTEN_POLICY_CHECK

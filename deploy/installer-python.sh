@@ -4,8 +4,8 @@
 set -euo pipefail
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 if [[ -n "${DG_INSTALLER_PYTHON:-}" ]]; then
-    "${DG_INSTALLER_PYTHON}" -c 'import sys, yaml, jsonschema; assert sys.version_info >= (3, 11)' \
-        || { echo 'error: DG_INSTALLER_PYTHON needs Python >=3.11, PyYAML and jsonschema' >&2; exit 1; }
+    "${DG_INSTALLER_PYTHON}" -c 'import sys, yaml, jsonschema, sentry.data_rules.compile; assert sys.version_info >= (3, 11)' \
+        || { echo 'error: DG_INSTALLER_PYTHON needs Python >=3.11 and deploy/requirements-installer.txt (PyYAML, jsonschema, sentry)' >&2; exit 1; }
     exec "${DG_INSTALLER_PYTHON}" "$@"
 fi
 command -v uv >/dev/null 2>&1 \

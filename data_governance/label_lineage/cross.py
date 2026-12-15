@@ -43,10 +43,9 @@ import os
 from collections import defaultdict
 from collections.abc import Iterable, Mapping
 
-from data_governance.processors.classification.config import load_entity_metadata
-
-from .units import LegKey, Occurrence, ProjectedPayload
-from .value import is_whole_value
+from sentry.classification.config import load_entity_metadata
+from sentry.label_lineage.units import LegKey, Occurrence, ProjectedPayload
+from sentry.label_lineage.value import is_whole_value
 
 VALUE_ONLY = "value_only"
 CORROBORATED = "corroborated"
@@ -77,7 +76,7 @@ EDGES_PER_VALUE_ENV_VAR = "LABEL_CROSS_EDGES_PER_VALUE"
 REMOVED_COMMON_LIMIT_ENV_VAR = "LABEL_CROSS_COMMON_LIMIT"   # the setting of the rule this replaced: refused, not ignored
 RETENTION_ENV_VAR = "LABEL_CROSS_RETENTION_SECONDS"
 ANCHORS_ENV_VAR = "LABEL_CROSS_ANCHORS"
-_TAG_TABLE = "data_governance/processors/classification/_config_data/EntityTypesForTokenClassification_with_tags.csv"
+_TAG_TABLE = "sentry's entity table (sentry/data/EntityTypesForTokenClassification_with_tags.csv)"
 HOLDINGS_LIMIT_ENV_VAR = "LABEL_CROSS_HOLDINGS_PER_ENTITY"
 PAYLOAD_BYTES_ENV_VAR = "LABEL_CROSS_PAYLOAD_BYTES"
 CANDIDATES_LIMIT_ENV_VAR = "LABEL_CROSS_CANDIDATES_PER_PAYLOAD"

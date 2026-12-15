@@ -51,8 +51,17 @@ block), so that answer comes before label lineage. No other answer is given earl
 ``triggered_rule_ids``, and ``labels``, the sorted distinct categories of the request
 payload's own findings (a finding's entity type when its category is empty). When rules
 written from a policy's text fired (issue #394), ``sentences`` quotes them: the
-sentences of those rules as stored now, each once, so the caller's refusal can name
-the policy's words; left out when none did. A
+sentences of those rules as OPA stated them when it decided (stored with the decision
+and the record, migration 0035; never the policy stored now), each once, so the
+caller's refusal can name the policy's words; left out when none did, and for a record
+written before migration 0035. The whole answer stays under the 64 KiB a gate reads
+(:func:`_fit`): the sentences and the labels have byte budgets, a sentence past
+:data:`SENTENCE_MAX_BYTES` is cut and ends ``…[truncated]``, and what is past a budget
+is dropped, with a last entry saying how many. When any written rule fired, its outcome
+(``mask``, ``redact``, ``require_approval``, ``escalate``) is answered as
+``verdict: block``, the outcome itself in ``outcome`` (issue #418), so a gate with the
+default ``deny_on: [block]`` refuses it; a shipped catalogue rule's outcome is answered
+as it is, with no ``outcome``. A
 ``block`` also carries ``redacted_payload``: the classifier's own projection of the
 payload (:func:`~data_governance.processors.classification.projection.project`, whose
 text the findings' offsets index), each finding replaced by ``[<label>]``; overlapping
@@ -124,8 +133,9 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import BaseRoute, Route
 
 from data_governance import db, retrieval
+from data_governance.risk import refusal
 from data_governance.risk.rules import written
-from data_governance.processors.classification.projection import project
+from sentry.classification.projection import project
 from data_governance.processors.interactions.procedure import _interaction_id
 
 __all__ = ["PriorityClassifier", "Settings", "VerdictService", "routes", "verdict_handler"]
@@ -167,6 +177,19 @@ _LOG_KEY_CHARS = 64
 #: payload fetched to make one. A gate reads 64 KiB of an answer; a block must never be
 #: lost to the size of its text.
 REDACTED_MAX_BYTES = 32 * 1024
+
+#: The most an answer's body may be, JSON-encoded: under the 64 KiB a gate reads, with
+#: room for ``waited_ms``. :func:`_fit` holds every answer to it.
+ANSWER_MAX_BYTES = 60 * 1024
+
+#: The byte budgets of the quoted sentences and of the labels, JSON-encoded, within
+#: :data:`ANSWER_MAX_BYTES` beside the redacted payload; and the most of one sentence
+#: quoted whole. A sentence past its cap is cut and ends :data:`TRUNCATED`; the
+#: sentences or labels past their budget are dropped, and one last entry says how many.
+SENTENCES_MAX_BYTES = 16 * 1024
+SENTENCE_MAX_BYTES = 2 * 1024
+LABELS_MAX_BYTES = 4 * 1024
+TRUNCATED = "…[truncated]"
 
 
 def _switch(env: Mapping[str, str], name: str, default: str) -> bool:
@@ -296,6 +319,86 @@ def _redacted_payload(interaction_id: str, content: Any, findings: Any) -> str |
     return None
 
 
+def _encoded_size(value: Any) -> int:
+    """*value*'s size as the answer encodes it (Starlette's ``JSONResponse``)."""
+    return len(json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode())
+
+
+def _cut(text: str, limit: int) -> str:
+    """*text* cut to at most *limit* bytes encoded, ending :data:`TRUNCATED` when cut."""
+    if _encoded_size(text) <= limit:
+        return text
+    low, high = 0, len(text)  # the longest prefix that fits with the marker
+    while low < high:
+        mid = (low + high + 1) // 2
+        if _encoded_size(text[:mid] + TRUNCATED) <= limit:
+            low = mid
+        else:
+            high = mid - 1
+    return text[:low] + TRUNCATED
+
+
+def _within(items: list[str], budget: int, noun: str) -> list[str]:
+    """*items* in order while they fit *budget* bytes encoded; when some do not, they are
+    dropped and a last entry says how many (``…[2 more sentences]``).
+
+    Linear in the items (#419's re-review): each item is encoded once, and a prefix's size is
+    the sum of its items' sizes, the separators and the brackets (a JSON list is exactly that),
+    so no growing prefix is encoded again. The result is checked against one final encode, and
+    shortened if it were ever over."""
+    sizes = [_encoded_size(item) for item in items]
+
+    def listed(total: int, count: int) -> int:  # a list of *count* entries whose sizes sum to *total*
+        return 2 + total + max(count - 1, 0)
+
+    if listed(sum(sizes), len(sizes)) <= budget:
+        return list(items)
+    kept, total = 0, 0
+    while kept < len(items):
+        marker = _encoded_size(f"…[{len(items) - kept - 1} more {noun}]")
+        if listed(total + sizes[kept] + marker, kept + 2) > budget:
+            break
+        total += sizes[kept]
+        kept += 1
+    out = [*items[:kept], f"…[{len(items) - kept} more {noun}]"]
+    while kept and _encoded_size(out) > budget:
+        kept -= 1
+        out = [*items[:kept], f"…[{len(items) - kept} more {noun}]"]
+    return out
+
+
+def _fit(record: dict[str, Any]) -> dict[str, Any]:
+    """*record* held under :data:`ANSWER_MAX_BYTES` (a gate reads 64 KiB of an answer, and
+    a block must never be lost to the size of its text): the sentences and the labels
+    within their budgets, then, should it still be too big, the redacted payload left
+    out, then the rules past what fits dropped with a last entry saying how many. The
+    verdict, its state and its outcome are never touched."""
+    if "sentences" in record:
+        record["sentences"] = _within([_cut(t, SENTENCE_MAX_BYTES) for t in record["sentences"]],
+                                      SENTENCES_MAX_BYTES, "sentences")
+    record["labels"] = _within(record.get("labels", []), LABELS_MAX_BYTES, "labels")
+    if _encoded_size(record) > ANSWER_MAX_BYTES and "redacted_payload" in record:
+        log.warning("verdict: redacted payload left out of a %d-byte answer", _encoded_size(record))
+        del record["redacted_payload"]
+    if _encoded_size(record) > ANSWER_MAX_BYTES:
+        rules = list(record.get("rules") or [])
+        others = _encoded_size({**record, "rules": []})
+        record["rules"] = _within(rules, max(ANSWER_MAX_BYTES - others, 0), "rules")
+    return record
+
+
+def _verdict(enforcement_type: str | None, triggered_rule_ids, rule_origins=None) -> str | None:
+    """The verdict the gate acts on for a record (issue #418): :func:`refusal.gate_verdict`, the
+    test the risk engine shares. When any written rule fired (by the origin the record states,
+    migration 0036, never by the rule's id: an operator's ``org/legacy`` answers its own outcome;
+    a record that states none, from before 0036 or an older pod, is read by its keys' prefix, as
+    the code that wrote it decided: :func:`refusal.recorded_origins`), the verdict is
+    ``block``, whatever the record's combined outcome, and the record keeps the outcome in
+    ``outcome``. Operator rules answer their own outcome, as before. No outcome (``None``) stays
+    ``None``: the gate reads it as unknown."""
+    return refusal.gate_verdict(enforcement_type, triggered_rule_ids, rule_origins)
+
+
 def _read_states(keys: list[_Key], notify_undecided: bool = False) -> dict[str, _State]:
     """The state of every waited exchange, read through retrieval for all of them at
     once; with *notify_undecided*, name each undecided one on the priority decision
@@ -314,11 +417,16 @@ def _read_states(keys: list[_Key], notify_undecided: bool = False) -> dict[str, 
         record = None
         if iid in risk:
             r = risk[iid]
-            record = {"state": "decided", "verdict": r.enforcement_type, "exchange_id": exchange_of[iid],
-                      "version": r.version, "rules": r.triggered_rule_ids, "labels": []}
+            record = {"state": "decided", "verdict": _verdict(r.enforcement_type, r.triggered_rule_ids,
+                                                              r.rule_origins),
+                      "exchange_id": exchange_of[iid], "version": r.version, "rules": r.triggered_rule_ids,
+                      "labels": []}
+            if record["verdict"] != r.enforcement_type:
+                record["outcome"] = r.enforcement_type
             if r.tier is not None:
                 record["tier"] = r.tier
-            said = written.sentences(list(r.triggered_rule_ids or []))
+            said = written.quoted(list(r.triggered_rule_ids or []), r.rule_sentences,
+                                  dict(refusal.recorded_origins(r.triggered_rule_ids, r.rule_origins)))
             if said:
                 record["sentences"] = said
             if request.unread_body is not None:
@@ -333,6 +441,8 @@ def _read_states(keys: list[_Key], notify_undecided: bool = False) -> dict[str, 
             redacted = _redacted_payload(iid, request.content, request.findings)
             if redacted is not None:
                 answered[iid]["redacted_payload"] = redacted
+    for record in answered.values():
+        _fit(record)
     undecided = [iid for iid, state in states.items() if state.record is None]
     if notify_undecided and undecided:
         _name_for_decision(undecided)
@@ -364,7 +474,7 @@ class PriorityClassifier:
         self._exec.shutdown(wait=False, cancel_futures=True)
 
     def _load_and_warm(self) -> tuple[int, int]:
-        from data_governance.processors.classification import verdict
+        from sentry.classification import verdict
 
         started = time.monotonic()
         self._detector = self._factory()
@@ -576,7 +686,7 @@ class VerdictService:
 
 def _answer(status: int, body: dict[str, Any], fields: dict[str, Any]) -> Response:
     log.info("verdict %s", json.dumps({**fields, "status": status, **{
-        k: body.get(k) for k in ("state", "verdict", "tier", "reason", "waited_ms", "error") if k in body
+        k: body.get(k) for k in ("state", "verdict", "outcome", "tier", "reason", "waited_ms", "error") if k in body
     }}, separators=(",", ":")))
     return JSONResponse(body, status_code=status)
 

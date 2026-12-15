@@ -11,7 +11,7 @@ evidence would plausibly return. Each case asserts the persisted
 ``triggered_rule_ids`` match what was fed in — proving the full pipeline
 (evidence -> decision -> aggregate -> write) carries policy severity through
 end to end, not just that each module works in isolation (that's
-``test_utils.py`` / ``test_evidence.py`` / ``test_compute.py``'s job).
+sentry's ``test_opa_input.py`` / ``test_evidence.py`` / ``test_compute.py``'s job).
 
 AC-DAS-001 (risk level reflects the evaluated policy severity) and
 AC-DAS-011 (an interaction with more than one policy-relevant signal
@@ -25,7 +25,7 @@ import psycopg
 import pytest
 
 from data_governance.risk.engine.compute import compute_interaction_risk
-from data_governance.risk.engine.opa import OpaDecision
+from sentry.data_rules.opa import OpaDecision
 
 _TID = "trace-sc-1"
 _ENT_A = "ent-sc-a"
@@ -201,8 +201,8 @@ def test_dual_severity_resolves_to_most_severe(configured_db: str):
 
     # The decision OPA would return for evidence carrying both a medium-severity
     # PII-tag rule and a high-severity identity-bundle rule: the engine trusts
-    # OPA's own severity_max resolution (mirrored in utils.severity_max,
-    # exercised directly in test_utils.py) and both rule ids surface.
+    # OPA's own severity_max resolution (mirrored in sentry.data_rules.opa_input.severity_max,
+    # tested in sentry) and both rule ids surface.
     opa = _FakeOpaClient(
         OpaDecision(
             risk_level="high",
@@ -223,16 +223,16 @@ def test_dual_severity_resolves_to_most_severe(configured_db: str):
 
 
 def test_dual_severity_utils_severity_max_matches_engine_persistence(configured_db: str):
-    """Cross-check against utils.severity_max directly: the more severe
+    """Cross-check against sentry.data_rules.opa_input.severity_max directly: the more severe
     of ("medium", "high") is "high" per RISK_LEVEL_ORDER, and that is exactly
     what the persisted record carries for the dual-severity scenario above —
     proving the engine's persisted outcome is consistent with the pure
     severity-ranking function it is built on, not just internally self
     consistent."""
-    from data_governance.risk.engine import utils
+    from sentry.data_rules import opa_input as oi
 
     assert (
-        utils.severity_max("medium", "high", order=utils.RISK_LEVEL_ORDER)
+        oi.severity_max("medium", "high", order=oi.RISK_LEVEL_ORDER)
         == "high"
     )
 

@@ -99,3 +99,20 @@ def migrated_dsn(pg_dsn: str) -> str:
         f"stderr:\n{result.stderr}"
     )
     return pg_dsn
+
+
+@pytest.fixture()
+def writer_tokens(tmp_path, monkeypatch):
+    """The API's writer tokens (#419's review, S1): ``add(name)`` gives a writer a token, as a key of Secret
+    ``dg-writer-tokens`` mounted at ``RISK_WRITER_TOKENS_DIR``, and returns its ``Authorization`` header."""
+    directory = tmp_path / "writer-tokens"
+    directory.mkdir()
+    monkeypatch.setenv("RISK_WRITER_TOKENS_DIR", str(directory))
+
+    def add(name: str, token: str | None = None) -> dict[str, str]:
+        token = token or f"token-of-{name}"
+        (directory / name).write_text(token + "\n")
+        return {"Authorization": f"Bearer {token}"}
+
+    add.directory = directory
+    return add

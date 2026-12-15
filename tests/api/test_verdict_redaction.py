@@ -8,7 +8,7 @@ import json
 
 import pytest
 
-from data_governance.processors.classification.projection import project
+from sentry.classification.projection import project
 from data_governance.risk.api import verdict_routes
 from data_governance.risk.api.verdict_routes import _labels, _redact, _redacted_payload, _Unrenderable
 
@@ -134,7 +134,11 @@ def test_the_message_envelope_is_redacted_in_its_projection() -> None:
     content = {"messages": [{"message.role": "user", "message.content": "ssn 123-45-6789"},
                             {"message.role": "assistant", "message.content": "noted"}]}
     text = project(content)
-    assert _redact(content, [_finding(text, "123-45-6789")]) == "ssn [person.govID]\nnoted"
+    # The projection is the bodies, then the rest of the envelope on a line of its own: a chat
+    # payload is classified whole (sentry 4053e8e), so the redacted text shows what was classified.
+    assert _redact(content, [_finding(text, "123-45-6789")]) == (
+        'ssn [person.govID]\nnoted\n{"messages": [{"message.role": "user"}, {"message.role": "assistant"}]}'
+    )
 
 
 def test_the_cap_counts_bytes_not_characters(monkeypatch) -> None:
@@ -171,3 +175,99 @@ def test_labels_are_sorted_distinct_and_total() -> None:
     ]
     assert _labels(findings) == ["ID", "NUM", "a", "b"]
     assert _labels(None) == [] and _labels({"a": 1}) == []
+
+
+# --- the answer's budgets (#419's re-review: linear, and within the gate's wait) -----------------
+
+
+def _old_within(items, budget, noun):
+    """The quadratic version #420 shipped, kept as the oracle of what is kept."""
+    from data_governance.risk.api.verdict_routes import _encoded_size
+
+    kept = []
+    for n, item in enumerate(items):
+        rest = len(items) - n
+        marker = f"…[{rest} more {noun}]"
+        if _encoded_size([*kept, item]) + (0 if rest == 1 else _encoded_size(marker) + 1) <= budget:
+            kept.append(item)
+            continue
+        while kept and _encoded_size([*kept, marker]) > budget:
+            kept.pop()
+            rest += 1
+            marker = f"…[{rest} more {noun}]"
+        return [*kept, marker]
+    return kept
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_within_keeps_the_longest_prefix_that_fits_and_says_how_many_more(seed) -> None:
+    import random
+
+    from data_governance.risk.api.verdict_routes import _encoded_size, _within
+
+    rnd = random.Random(seed)
+    items = ["".join(rnd.choice('ab"\\漢é') for _ in range(rnd.randint(0, 30))) for _ in range(rnd.randint(0, 40))]
+    budget = rnd.randint(0, 900)
+    got = _within(items, budget, "rules")
+    if _encoded_size(items) <= budget:
+        assert got == items
+        return
+    *kept, marker = got
+    assert kept == items[: len(kept)] and marker == f"…[{len(items) - len(kept)} more rules]"
+    assert not kept or _encoded_size(got) <= budget
+    if len(kept) < len(items) - 1:  # one more item, with its own marker, would not fit
+        bigger = [*items[: len(kept) + 1], f"…[{len(items) - len(kept) - 1} more rules]"]
+        assert _encoded_size(bigger) > budget
+    assert len(kept) >= len(_old_within(items, budget, "rules")) - 1
+
+
+def _count_encodes(monkeypatch):
+    """Spy on verdict_routes._encoded_size: how many list entries it is asked to encode (a
+    string or a dict counts one). Machine-independent work, unlike wall-clock time."""
+    from data_governance.risk.api import verdict_routes
+
+    real, work = verdict_routes._encoded_size, {"entries": 0, "bytes": 0}
+
+    def spy(value):
+        size = real(value)
+        work["entries"] += len(value) if isinstance(value, list) else 1
+        work["bytes"] += size
+        return size
+
+    monkeypatch.setattr(verdict_routes, "_encoded_size", spy)
+    return verdict_routes, real, work
+
+
+def _rules(count: int) -> list[str]:
+    return [f"org/a-rule-with-a-long-identifier-{n:05d}-" + "x" * 24 for n in range(count)]
+
+
+def test_within_encodes_each_item_a_bounded_number_of_times(monkeypatch) -> None:
+    """_within is linear (#419's re-review, #420 review 3, 8): each item is encoded about once,
+    and doubling the items doubles the work. The quadratic loop it replaced re-encoded every
+    growing prefix: N items cost ~N\u00b2/4 entry encodes, so it fails both checks."""
+    verdict_routes, real, work = _count_encodes(monkeypatch)
+    counts = {}
+    for n in (1000, 2000):
+        items = _rules(n)
+        budget = real(items) // 2  # about half the items fit
+        work["entries"] = 0
+        got = verdict_routes._within(items, budget, "rules")
+        assert real(got) <= budget and 0 < len(got) - 1 < n
+        counts[n] = work["entries"]
+        assert counts[n] <= 2 * n + 10, f"{counts[n]} entry encodes for {n} items"
+    assert counts[2000] <= 2.2 * counts[1000], counts
+
+
+def test_fitting_a_large_quotation_encodes_linearly_in_its_size(monkeypatch) -> None:
+    """The fixture of test_verdict_route's large-quotation case once took 160-194 ms to fit
+    against the gate's 100 ms wait (that endpoint deadline is test_verdict_route's). Here the
+    work is counted, not timed: _fit encodes a bounded multiple of the record's size."""
+    verdict_routes, real, work = _count_encodes(monkeypatch)
+    said = [f"Sentence {n}: " + "\u6f22" * 40_000 for n in range(12)]
+    record = {"state": "decided", "verdict": "block", "rules": [f"org/R{n}" for n in range(12)] + _rules(1500),
+              "sentences": said, "labels": []}
+    size = real(record)
+    fitted = verdict_routes._fit(record)
+    assert real(fitted) <= verdict_routes.ANSWER_MAX_BYTES
+    assert work["bytes"] <= 8 * size, f"{work['bytes']} bytes encoded for a {size}-byte record"

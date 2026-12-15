@@ -147,6 +147,16 @@ def _require_pool() -> psycopg_pool.ConnectionPool:
     return _pool
 
 
+class SharedPool:
+    """The singleton pool as a sentry store takes one (``connection()``), looked up at
+    each use, so :func:`configure` may replace the pool under a store that holds this
+    (tests do). sentry's ``PostgresRuleStore`` and ``PostgresDestinationStore`` run on
+    dg's database through it (s-and-p-team/sentry#13)."""
+
+    def connection(self, timeout: float | None = None):
+        return _require_pool().connection(timeout=timeout)
+
+
 # --- Transaction handle ------------------------------------------------------
 
 
@@ -167,6 +177,13 @@ class Transaction:
 
     def __init__(self, conn: psycopg.Connection[Any]) -> None:
         self._conn = conn
+
+    @property
+    def connection(self) -> psycopg.Connection[Any]:
+        """The checked-out connection, inside this transaction: for a library that reads on a
+        connection it is given (sentry's ``PostgresRuleStore.composed(conn)``), so a caller in a
+        transaction never takes a second connection from the pool for it."""
+        return self._conn
 
     def execute(self, sql: str, params: Sequence[Any] | None = None) -> None:
         """Run a parameterized statement; ignore any result set.

@@ -1,44 +1,69 @@
-"""Rules written from a policy's text: checked, stored, compiled, published (issue #394).
+"""Rules written from a policy's text: dg's store, its OPA and its start-up publish.
 
-The contract is docs/policy-text-rules.md. A write carries the rules of one
-policy version for one scope, the organisation or one agent; it replaces that
-scope's rules, all or none:
+The contract is docs/policy-text-rules.md. A write carries the rules of one policy
+version for one scope, the organisation or one agent; it replaces that scope's rules,
+all or none: it is checked, the whole policy composed with it and compiled, published
+to OPA and stored, in one transaction; if compiling or publishing fails, nothing is
+stored and OPA keeps what it had.
 
-1. every rule is checked against the subset of dg's rule format a rule from
-   text may use, then the whole policy against ``policy.schema.json``;
-2. the policy is composed: the organisation's rules (the shipped catalogue
-   while none has been written) and every agent's, each keyed
-   ``org/<rule_id>`` or ``agent/<agent>/<rule_id>``;
-3. it is compiled with dg's own compiler, published to OPA, and stored, in
-   one transaction: if compiling or publishing fails, nothing is stored and
-   OPA keeps what it had.
+The pure half (checking, composing, compiling: :class:`Write`, :func:`check_write`,
+:func:`compose`, :func:`compile_composed`) moved to :mod:`sentry.data_rules.written`
+and storing-then-publishing to :mod:`sentry.store` (s-and-p-team/sentry#13). What stays
+in dg:
 
-At start the stored rules are composed, compiled and published again
-(:func:`publish_stored`), under the writers' lock, so OPA serves them after a
-restart of the API. OPA keeps a policy pushed through its REST API in memory
-only: after a restart of OPA alone, the stored rules are published again by the
-next write or the API's next start, and until then OPA has no written policy
-and the risk engine's decisions are deferred (an error, never an allow).
+- the store: sentry's :class:`~sentry.store.postgres.PostgresRuleStore` on dg's own
+  pool and the ``written_rules`` table dg's migration 0034 made (sentry's schema v1 is
+  the same table; dg's alembic keeps owning it), composed with dg's catalogue
+  (``RISK_RULES_SOURCE``, :func:`catalog.rules_source`);
+- dg's OPA settings (``RISK_OPA_BASE_URL``, ``RISK_OPA_POLICY_ID``,
+  ``RISK_OPA_TIMEOUT_SECONDS``), read at each call;
+- :func:`quoted` for the verdict service: the sentences stored with the decision
+  (migration 0035), never the policy stored now;
+- :func:`publish_stored_in_background`: at start, the stored rules are published again,
+  under the writers' lock, so OPA serves them after a restart of the API;
+- :func:`watch_published_policy`: OPA keeps a policy pushed through its REST API in
+  memory only, so the API checks every ``RISK_WRITTEN_POLICY_CHECK_SECONDS`` (30) that
+  OPA still serves exactly the stored policy, and publishes the stored rules again when
+  OPA answers 404 (a restart of OPA alone, issue #421) or serves another policy (a write
+  reported as failed whose put back failed too, #419's re-review). Until then the risk engine's decisions are deferred
+  (an error, never an allow).
 """
 
 from __future__ import annotations
 
-import copy
-import dataclasses
-import json
+import contextlib
 import logging
-import re
 import threading
 import time
+from collections.abc import Iterator
 from typing import Any
 
 import httpx
-import jsonschema
+
+from sentry.data_rules import opa as _opa
+from sentry.data_rules import written as _written
+from sentry.data_rules.rego import ORIGIN_WRITTEN
+from sentry.data_rules.written import (  # noqa: F401
+    AGENT,
+    DEST_FIELDS,
+    ENFORCEMENT_TYPES,
+    ITEM_FIELDS,
+    ORGANISATION,
+    RULE_FIELDS,
+    ComposedPolicy,
+    Write,
+    WriteRefused,
+    check_write,
+    compile_composed,
+)
+from sentry.store import PublishFailed, write_and_publish
+from sentry.store import publish_stored as _publish_stored
+from sentry.store import republish_if_stale as _republish_if_stale
+from sentry.store.postgres import PostgresRuleStore
 
 from data_governance import db
 from data_governance.risk import config
-from data_governance.risk.rules import catalog
-from data_governance.risk.rules.rego import compile_policy
+from data_governance.risk.rules import agents, catalog
 
 __all__ = [
     "ORGANISATION",
@@ -49,310 +74,176 @@ __all__ = [
     "PublishFailed",
     "check_write",
     "compose",
+    "compile_composed",
+    "store",
     "write",
     "stored",
-    "sentences",
+    "effective_policy",
+    "quoted",
+    "is_written",
     "publish_stored",
+    "publish_stored_in_background",
+    "republish_if_missing",
+    "republish_if_stale",
+    "watch_published_policy",
+    "verify_published",
 ]
 
 log = logging.getLogger(__name__)
 
-ORGANISATION = "organisation"
-AGENT = "agent"
-
-# What a rule from text may ask for; the four after block are refused by the
-# caller in the first version, which names them (contract section 4).
-ENFORCEMENT_TYPES = ("block", "mask", "redact", "require_approval", "escalate")
-
-_RULE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
-_AGENT_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,252}")
-
-# The subset of dg's rule format a rule written from text may use.
-_RULE_FIELDS = {
-    "rule_id", "rule_name", "rule_categories", "rule_sources", "source_text",
-    "event_type", "data_items", "data_lineage", "data_destinations",
-    "processing_agents", "unless", "rule_decision",
-}
-_ITEM_FIELDS = {"regulatory_tags", "list_of_entities", "entities", "classification_level"}
-_DEST_FIELDS = {
-    "data_destination_types", "data_destination_categories",
-    "data_destination_trust_level", "data_destination_trust_level_category",
-}
-_LOCK_KEY = 394_0001
-
-
-class WriteRefused(ValueError):
-    """A write dg does not take, with every reason."""
-
-    def __init__(self, errors: list[str]) -> None:
-        super().__init__("; ".join(errors))
-        self.errors = errors
-
-
-class PublishFailed(RuntimeError):
-    """OPA did not take the compiled policy."""
-
-
-@dataclasses.dataclass(frozen=True)
-class Write:
-    scope_kind: str
-    agent_name: str  # "" for the organisation
-    policy: dict[str, str]
-    writer: str
-    rules: list[dict[str, Any]]  # as written
-    unclear: list[dict[str, str]]
-
-    @property
-    def scope(self) -> dict[str, Any]:
-        if self.scope_kind == ORGANISATION:
-            return {"kind": ORGANISATION}
-        return {"kind": AGENT, "processing_agents": [self.agent_name]}
-
-    @property
-    def prefix(self) -> str:
-        return "org/" if self.scope_kind == ORGANISATION else f"agent/{self.agent_name}/"
-
-    def keyed_rules(self) -> list[dict[str, Any]]:
-        """The rules as dg compiles them: keyed by scope, the explanation the
-        sentence, an agent's scope its ``processing_agents``."""
-        out = []
-        for rule in self.rules:
-            keyed = copy.deepcopy(rule)
-            keyed["rule_id"] = self.prefix + rule["rule_id"]
-            keyed.setdefault("rule_name", keyed["rule_id"])
-            keyed.setdefault("rule_categories", [])
-            keyed.setdefault("rule_sources", [{"document_name": self.policy["name"],
-                                               "version": self.policy["version"]}])
-            keyed["rule_decision"]["explanation"] = rule["source_text"]
-            keyed["rule_decision"].setdefault("confidence", 1.0)
-            keyed["rule_decision"].setdefault(
-                "risk_level", "high" if keyed["rule_decision"]["enforcement_type"] == "block" else "medium")
-            keyed["rule_decision"].setdefault("allowed_actions", [])
-            if self.scope_kind == AGENT:
-                keyed["processing_agents"] = [{"agent_name": self.agent_name}]
-            out.append(keyed)
-        return out
-
-    def answer(self) -> dict[str, Any]:
-        return {"policy": self.policy, "scope": self.scope, "writer": self.writer,
-                "rules": [self.prefix + r["rule_id"] for r in self.rules], "unclear": self.unclear}
-
-    def stored_form(self) -> dict[str, Any]:
-        return {**self.answer(), "rules": self.rules}
-
-
-def _nonempty_str(value: Any) -> bool:
-    return isinstance(value, str) and bool(value.strip())
-
-
-def _check_rule(rule: Any, i: int, write_scope: tuple[str, str]) -> list[str]:
-    where = f"rules[{i}]"
-    if not isinstance(rule, dict):
-        return [f"{where}: a rule is an object"]
-    errors = []
-    extra = set(rule) - _RULE_FIELDS
-    if extra:
-        errors.append(f"{where}: a rule written from text does not use {', '.join(sorted(extra))}")
-    if not isinstance(rule.get("rule_id"), str) or not _RULE_ID.fullmatch(rule["rule_id"]):
-        errors.append(f"{where}: rule_id is 1 to 64 letters, digits, '.', '_' or '-'")
-    if not _nonempty_str(rule.get("source_text")):
-        errors.append(f"{where}: source_text, the sentence verbatim, is required")
-    items = rule.get("data_items", [])
-    if not isinstance(items, list) or len(items) > 1:
-        errors.append(f"{where}: data_items has at most one entry")
-    else:
-        for item in items:
-            if not isinstance(item, dict):
-                continue
-            extra = set(item) - _ITEM_FIELDS
-            if extra:
-                errors.append(f"{where}.data_items[0]: does not use {', '.join(sorted(extra))}")
-            entities = item.get("entities")
-            if entities is not None and (
-                not isinstance(entities, list) or len(entities) != 1
-                or not isinstance(entities[0], dict) or set(entities[0]) != {"category"}
-            ):
-                errors.append(f"{where}.data_items[0].entities: one entry naming only a category")
-    dests = rule.get("data_destinations", [])
-    if not isinstance(dests, list) or len(dests) > 1:
-        errors.append(f"{where}: data_destinations has at most one entry")
-    else:
-        for dest in dests:
-            if isinstance(dest, dict) and set(dest) - _DEST_FIELDS:
-                errors.append(f"{where}.data_destinations[0]: does not use "
-                              f"{', '.join(sorted(set(dest) - _DEST_FIELDS))}")
-    lineage = rule.get("data_lineage")
-    if lineage is not None and (not isinstance(lineage, dict) or set(lineage) != {"transformations"}):
-        errors.append(f"{where}.data_lineage: names transformations only")
-    agents = rule.get("processing_agents")
-    if agents is not None:
-        kind, name = write_scope
-        if kind != AGENT or agents != [{"agent_name": name}]:
-            errors.append(f"{where}: processing_agents is set by an agent's scope, and names that agent only")
-    decision = rule.get("rule_decision")
-    if not isinstance(decision, dict) or decision.get("enforcement_type") not in ENFORCEMENT_TYPES:
-        errors.append(f"{where}: rule_decision.enforcement_type is one of {', '.join(ENFORCEMENT_TYPES)}")
-    return errors
-
-
-def check_write(body: Any, *, scope_kind: str, agent_name: str = "") -> Write:
-    """*body* as a :class:`Write` for the scope its path names, or
-    :class:`WriteRefused` with every reason. Does not compile."""
-    if scope_kind == AGENT and not _AGENT_NAME.fullmatch(agent_name or ""):
-        raise WriteRefused([f"agent name {agent_name!r} is not a name"])
-    if not isinstance(body, dict):
-        raise WriteRefused(["a write is an object"])
-    errors = []
-    extra = set(body) - {"policy", "scope", "writer", "rules", "unclear"}
-    if extra:
-        errors.append(f"unknown field(s): {', '.join(sorted(extra))}")
-    policy = body.get("policy")
-    if not (isinstance(policy, dict) and set(policy) == {"name", "version"}
-            and all(_nonempty_str(v) for v in policy.values())):
-        errors.append("policy is {\"name\": …, \"version\": …}")
-    expected = ({"kind": ORGANISATION} if scope_kind == ORGANISATION
-                else {"kind": AGENT, "processing_agents": [agent_name]})
-    if body.get("scope") != expected:
-        errors.append(f"scope must be {json.dumps(expected)}, as the path says")
-    if not _nonempty_str(body.get("writer")):
-        errors.append("writer names the system that writes")
-    rules = body.get("rules")
-    if not isinstance(rules, list):
-        errors.append("rules is a list")
-        rules = []
-    unclear = body.get("unclear", [])
-    if not isinstance(unclear, list) or not all(
-        isinstance(u, dict) and set(u) == {"text", "reason"} and all(_nonempty_str(v) for v in u.values())
-        for u in unclear
-    ):
-        errors.append("unclear is a list of {\"text\": …, \"reason\": …}")
-    for i, rule in enumerate(rules):
-        errors.extend(_check_rule(rule, i, (scope_kind, agent_name)))
-    ids = [r.get("rule_id") for r in rules if isinstance(r, dict)]
-    dupes = sorted({i for i in ids if isinstance(i, str) and ids.count(i) > 1})
-    if dupes:
-        errors.append(f"rule_id given twice: {', '.join(dupes)}")
-    if errors:
-        raise WriteRefused(errors)
-    return Write(scope_kind, agent_name, dict(policy), body["writer"], copy.deepcopy(rules), list(unclear))
+# sentry's store serialises writers on LOCK_KEY, dg's key (written._LOCK_KEY, 394_0001,
+# before the move), so a dg process and any other writer of this table serialise.
 
 
 def compose(org: Write | None, agents: list[Write]) -> dict[str, Any]:
-    """The whole policy dg enforces: the organisation's rules (the shipped
-    catalogue's until one is written) and every agent's."""
-    policy = copy.deepcopy(catalog.load_rules_source())
-    rules = org.keyed_rules() if org is not None else policy["rules"]
-    for agent in sorted(agents, key=lambda w: w.agent_name):
-        rules = [*rules, *agent.keyed_rules()]
-    policy["rules"] = rules
-    if org is not None:
-        policy["version"] = f"{org.policy['name']}@{org.policy['version']}"
+    """The whole policy dg enforces, from dg's catalogue (:func:`catalog.rules_source`)."""
+    return _written.compose(org, agents, source=catalog.rules_source())
+
+
+_STORES: dict[Any, PostgresRuleStore] = {}
+_STORES_LOCK = threading.Lock()
+
+
+def store() -> PostgresRuleStore:
+    """The written rules on dg's pool, composed with dg's catalogue: one store per
+    catalogue (``RISK_RULES_SOURCE`` is read at each call, so a changed setting gets its
+    own), not a new one on every call."""
+    source = catalog.rules_source()
+    key = str(source) if source is not None else None
+    with _STORES_LOCK:
+        found = _STORES.get(key)
+        if found is None:
+            found = _STORES[key] = PostgresRuleStore(db.SharedPool(), rules_source=source)  # type: ignore[arg-type]
+        return found
+
+
+@contextlib.contextmanager
+def _opa_client(base_url: str | None) -> Iterator[_opa.OpaClient]:
+    """A client for publishing, on dg's settings: no retry (the start-up publish
+    retries itself)."""
+    with httpx.Client(base_url=base_url or config.OPA_BASE_URL, timeout=config.OPA_TIMEOUT_SECONDS) as http:
+        yield _opa.OpaClient(http_client=http, decision_path=config.OPA_DECISION_PATH, max_retries=0)
+
+
+def write(body: Any, *, scope_kind: str, agent_name: str = "", base_url: str | None = None,
+          may_replace: Any = None) -> Write:
+    """Check, compose, compile, publish and store one write (module docstring).
+    Raises :class:`WriteRefused` or :class:`PublishFailed` (or what *may_replace* raised:
+    sentry's ``RuleStore.replace`` calls it with the scope's stored writer, under its write
+    lock, on its own connection), and then nothing has changed."""
+    with _opa_client(base_url) as opa:
+        composed = write_and_publish(
+            store(), body, scope_kind=scope_kind, agent_name=agent_name, opa=opa, policy_id=config.OPA_POLICY_ID,
+            may_replace=may_replace,
+        )
+    new = composed.stored(scope_kind, agent_name)
+    assert new is not None
+    return new
+
+
+# What every stored row is, in one digest: any write (sentry's upsert sets written_at, and
+# the rows' content is hashed too) changes it.
+_STORE_VERSION_SQL = (
+    "SELECT count(*), coalesce(md5(string_agg(md5(w::text), ',' ORDER BY w.scope_kind, w.agent_name)), '') "
+    "FROM written_rules w"
+)
+_COMPOSED_LOCK = threading.Lock()
+_COMPOSED: tuple[tuple[Any, ...], dict[str, Any]] | None = None
+
+
+def effective_policy(tx: db.Transaction | None = None) -> dict[str, Any]:
+    """The policy OPA decides with, composed from what is stored (sentry's ``composed()``):
+    the organisation's rules (the catalogue's until one is written) and every agent's, each
+    keyed by its scope. Composed (and compiled) only when the store or the catalogue changed
+    since the last call: the key is the stored rows' digest and the catalogue envelope sentry
+    holds (the same object while its file is unchanged). Read it, never change it. Raises
+    what reading the store raises.
+
+    *tx*, when given, is the caller's open transaction: the store is read on its connection,
+    so a caller inside a transaction (the alerts) never takes a second connection from the
+    pool (#419's re-review)."""
+    global _COMPOSED
+    source = catalog.rules_source()
+    envelope = catalog.load_rules_source()
+    if tx is None:
+        with db.transaction() as own:
+            version = tuple(own.fetch_one(_STORE_VERSION_SQL))
+    else:
+        version = tuple(tx.fetch_one(_STORE_VERSION_SQL))
+    key = (str(source), version)
+    with _COMPOSED_LOCK:
+        held = _COMPOSED
+    if held is not None and held[0] == key and held[1]["_envelope"] is envelope:
+        return held[1]["policy"]
+    policy = (store().composed() if tx is None else store().composed(tx.connection)).policy
+    with _COMPOSED_LOCK:
+        _COMPOSED = (key, {"_envelope": envelope, "policy": policy})
     return policy
 
 
-def compile_composed(policy: dict[str, Any]) -> str:
-    """Compile with dg's compiler; a failure is the write's refusal."""
-    try:
-        return compile_policy(policy, validate=True)
-    except jsonschema.ValidationError as exc:
-        path = "/".join(str(p) for p in exc.absolute_path)
-        raise WriteRefused([f"{path or 'policy'}: {exc.message}"]) from exc
-    except NotImplementedError as exc:
-        raise WriteRefused([str(exc)]) from exc
-
-
-# --- storage -------------------------------------------------------------------
-
-_SELECT_SQL = (
-    "SELECT scope_kind, agent_name, policy_name, policy_version, writer, rules, unclear "
-    "FROM written_rules ORDER BY scope_kind DESC, agent_name"
-)
-_UPSERT_SQL = (
-    "INSERT INTO written_rules (scope_kind, agent_name, policy_name, policy_version, writer, rules, unclear) "
-    "VALUES (%s, %s, %s, %s, %s, %s::jsonb, %s::jsonb) "
-    "ON CONFLICT (scope_kind, agent_name) DO UPDATE SET policy_name = EXCLUDED.policy_name, "
-    "policy_version = EXCLUDED.policy_version, writer = EXCLUDED.writer, rules = EXCLUDED.rules, "
-    "unclear = EXCLUDED.unclear, written_at = now()"
-)
-
-
-def _load(tx) -> tuple[Write | None, list[Write]]:
-    org, agents = None, []
-    for kind, agent, name, version, writer, rules, unclear in tx.fetch_all(_SELECT_SQL):
-        w = Write(kind, agent, {"name": name, "version": version}, writer, list(rules), list(unclear))
-        if kind == ORGANISATION:
-            org = w
-        else:
-            agents.append(w)
-    return org, agents
-
-
 def stored(scope_kind: str, agent_name: str = "") -> Write | None:
-    with db.transaction() as tx:
-        org, agents = _load(tx)
-    if scope_kind == ORGANISATION:
-        return org
-    return next((a for a in agents if a.agent_name == agent_name), None)
+    return store().stored(scope_kind, agent_name)
 
 
-def sentences(rule_keys: list[str]) -> list[str]:
-    """The sentences of the written rules among *rule_keys*, in their order,
-    each once; shipped rules have none."""
-    if not any(k.startswith(("org/", "agent/")) for k in rule_keys):
-        return []
-    with db.transaction() as tx:
-        org, agents = _load(tx)
-    text = {r["rule_id"]: r["source_text"]
-            for w in ([org] if org else []) + agents for r in w.keyed_rules()}
-    return list(dict.fromkeys(text[k] for k in rule_keys if k in text))
+def is_written(rule_key: str) -> bool:
+    """Whether a triggered rule id is keyed as the composed policy keys a written rule,
+    ``org/<id>`` or ``agent/<agent>/<id>`` (sentry's ``compose``). Its key only: an operator's
+    catalogue may name a rule so too, so no decision is made by it; whether a fired rule is
+    written is its origin, which OPA states (:mod:`data_governance.risk.refusal`, #420 review
+    3, 12)."""
+    return _scope_of(rule_key) is not None
 
 
-# --- publishing ------------------------------------------------------------------
+def _scope_of(rule_key: str) -> tuple[str, str] | None:
+    """The scope a composed rule's key names: ``org/<id>`` or ``agent/<agent>/<id>``."""
+    if rule_key.startswith("org/"):
+        return ORGANISATION, ""
+    if rule_key.startswith("agent/"):
+        parts = rule_key.split("/", 2)
+        if len(parts) == 3:
+            return AGENT, parts[1]
+    return None
 
 
-def _publish(rego: str, *, base_url: str | None = None) -> None:
-    url = f"{base_url or config.OPA_BASE_URL}/v1/policies/{config.OPA_POLICY_ID}"
-    try:
-        response = httpx.put(url, content=rego.encode(), headers={"Content-Type": "text/plain"},
-                             timeout=config.OPA_TIMEOUT_SECONDS)
-    except httpx.HTTPError as exc:
-        raise PublishFailed(f"OPA at {url} could not be reached: {exc}") from exc
-    if response.status_code != 200:
-        raise PublishFailed(f"OPA refused the policy ({response.status_code}): {response.text[:500]}")
-
-
-def write(body: Any, *, scope_kind: str, agent_name: str = "", base_url: str | None = None) -> Write:
-    """Check, compose, compile, publish and store one write (module
-    docstring). Raises :class:`WriteRefused` or :class:`PublishFailed`, and
-    then nothing has changed."""
-    new = check_write(body, scope_kind=scope_kind, agent_name=agent_name)
-    with db.transaction() as tx:
-        tx.execute("SELECT pg_advisory_xact_lock(%s)", (_LOCK_KEY,))
-        org, agents = _load(tx)
-        if scope_kind == ORGANISATION:
-            org = new
-        else:
-            agents = [a for a in agents if a.agent_name != agent_name] + [new]
-        rego = compile_composed(compose(org, agents))
-        tx.execute(_UPSERT_SQL, (scope_kind, agent_name, new.policy["name"], new.policy["version"],
-                                 new.writer, json.dumps(new.rules), json.dumps(new.unclear)))
-        _publish(rego, base_url=base_url)
-    return new
+def quoted(rule_keys: list[str], said: dict[str, str], origins: dict[str, str] | None = None) -> list[str]:
+    """The sentences of the written rules among *rule_keys*, in their order, each once,
+    from *said*: the sentences stored with the decision (OPA's ``rule_explanations`` when
+    it decided, migration 0035), never the policy stored now, so a later version that
+    reuses or removes a rule id leaves an earlier refusal's quotation as it was. A rule is
+    written by *origins* (OPA's ``rule_origins``, migration 0036), never by its id; with no
+    origins recorded (``None``: a decision from before 0036) every rule with a sentence is
+    quoted, as OPA states a sentence for a written rule only. Operator rules have none."""
+    return list(dict.fromkeys(
+        said[k] for k in rule_keys
+        if isinstance(said.get(k), str) and (origins is None or origins.get(k) == ORIGIN_WRITTEN)))
 
 
 def publish_stored(*, base_url: str | None = None) -> str:
     """Compose, compile and publish what is stored; the compiled Rego.
 
-    Under the writers' advisory lock, held until OPA took the policy: a write that
-    commits between this read and its publish would otherwise be overwritten in OPA
-    by the older policy read here (the start-up publish retries for up to a minute,
-    and two API replicas start together)."""
+    sentry's ``publish_stored`` does this under the writers' advisory lock (the store's
+    ``publish_composed``, sentry's ``LOCK_KEY``), so a write that commits meanwhile is never
+    overwritten in OPA by the older policy (the start-up publish retries for up to a minute,
+    and two API replicas start together). dg must not hold that lock itself around the call:
+    the store takes it on a connection of its own and would wait on dg's forever."""
+    with _opa_client(base_url) as opa:
+        return _publish_stored(store(), opa, policy_id=config.OPA_POLICY_ID).rego
+
+
+_BARE_SQL = "SELECT scope_kind, agent_name, rules FROM written_rules"
+
+
+def log_bare_agent_policies() -> list[str]:
+    """Log, once, the agent names stored before #419 under a bare name rather than a workload
+    identity (:mod:`.agents`): an agent's scope, or a rule's ``unless.processing_agents``. They
+    match no agent (fail closed) until written again as ``namespace/name``. The names found."""
     with db.transaction() as tx:
-        tx.execute("SELECT pg_advisory_xact_lock(%s)", (_LOCK_KEY,))
-        org, agents = _load(tx)
-        rego = compile_composed(compose(org, agents))
-        _publish(rego, base_url=base_url)
-    return rego
+        rows = tx.fetch_all(_BARE_SQL)
+    names = agents.bare_names(rows)
+    if names:
+        log.warning("written rules: %d agent name(s) are stored without a namespace (%s) and match no agent "
+                    "until written again as namespace/name", len(names), ", ".join(n[:64] for n in names[:20]))
+    return names
 
 
 def publish_stored_in_background(*, attempts: int = 30, delay: float = 2.0) -> threading.Thread:
@@ -364,6 +255,10 @@ def publish_stored_in_background(*, attempts: int = 30, delay: float = 2.0) -> t
             try:
                 publish_stored()
                 log.info("written rules: published the stored policy to OPA")
+                try:
+                    log_bare_agent_policies()
+                except Exception as exc:  # noqa: BLE001 — a log line only
+                    log.warning("written rules: could not look for bare agent names (%s)", type(exc).__name__)
                 return
             except Exception as exc:  # noqa: BLE001 — retried, then logged
                 log.warning("written rules: publish at start failed (%d/%d): %s", n + 1, attempts, exc)
@@ -373,3 +268,89 @@ def publish_stored_in_background(*, attempts: int = 30, delay: float = 2.0) -> t
     thread = threading.Thread(target=run, name="written-rules-publish", daemon=True)
     thread.start()
     return thread
+
+
+def republish_if_stale(*, base_url: str | None = None) -> bool:
+    """Ask OPA for the policy it serves (``GET /v1/policies/<RISK_OPA_POLICY_ID>``) and publish
+    the stored rules again unless it is exactly the policy composed from the store (sentry's
+    ``republish_if_stale``: a 404 after OPA restarted, and any other policy, such as a write the
+    API reported as failed whose put back failed too, #419's re-review). The publish is
+    :func:`publish_stored`'s, recomposed under sentry's writers' lock; never a cached copy, and
+    never this module's own lock, which sentry's would wait on. Whether it published. Raises
+    what the check or the publish raised: the caller logs it and asks again."""
+    with _opa_client(base_url) as opa:
+        return _republish_if_stale(store(), opa, policy_id=config.OPA_POLICY_ID)
+
+
+#: The name it had, when only a missing policy was published again.
+republish_if_missing = republish_if_stale
+
+
+def watch_published_policy(
+    stop: threading.Event, *, period: float | None = None, base_url: str | None = None
+) -> threading.Thread | None:
+    """Check every *period* seconds (``RISK_WRITTEN_POLICY_CHECK_SECONDS``) that OPA serves the
+    stored policy, and publish the stored rules again when it has none or another one
+    (:func:`republish_if_stale`), until *stop* is set. A failed check or publish (OPA or
+    Postgres unreachable) is logged and tried again at the next period; it never ends the
+    loop. ``None`` (no thread) when the period is 0 or less."""
+    period = config.WRITTEN_POLICY_CHECK_SECONDS if period is None else period
+    if period <= 0:
+        return None
+
+    def run() -> None:
+        while not stop.wait(period):
+            try:
+                if republish_if_stale(base_url=base_url):
+                    log.warning("written rules: OPA did not serve the stored policy %s; published the stored "
+                                "rules again", config.OPA_POLICY_ID)
+            except Exception as exc:  # noqa: BLE001 — logged, checked again next period
+                # sentry's and dg's messages name a status or an error type, never an answer's body.
+                log.warning("written rules: checking OPA's policy failed (%s: %s); checking again in %gs",
+                            type(exc).__name__, exc, period)
+
+    thread = threading.Thread(target=run, name="written-rules-watch", daemon=True)
+    thread.start()
+    return thread
+
+
+def _sha256(text: str) -> str:
+    import hashlib  # noqa: PLC0415
+
+    return hashlib.sha256(text.strip().encode()).hexdigest()
+
+
+def verify_published(*, wait_seconds: float = 90.0, interval: float = 3.0, base_url: str | None = None) -> str:
+    """Whether OPA serves the policy the API stores, for the installer's check with written
+    policies on (deploy/component.py ``check_policy``): the SHA-256 of the policy composed from
+    the store now (its text, stripped), once OPA's policy ``RISK_OPA_POLICY_ID`` has that text,
+    OPA loads no other module of dg's package (a policy from disk beside the API's would
+    conflict), and the decision endpoint answers a decision. Asked again every *interval*
+    seconds for up to *wait_seconds* (the API publishes at start in the background); then
+    :class:`PublishFailed` saying what differs. Never quotes the policy's text."""
+    base = (base_url or config.OPA_BASE_URL).rstrip("/")
+    deadline = time.monotonic() + wait_seconds
+    while True:
+        problem = None
+        try:
+            expected = _sha256(store().composed().rego)
+            modules = httpx.get(f"{base}/v1/policies", timeout=config.OPA_TIMEOUT_SECONDS).json().get("result") or []
+            served = {m.get("id"): _sha256(m.get("raw") or "") for m in modules if isinstance(m, dict)}
+            others = sorted(str(i) for i in served if i != config.OPA_POLICY_ID)
+            if served.get(config.OPA_POLICY_ID) != expected:
+                problem = "OPA's policy differs from the API's stored policy"
+            elif others:
+                problem = f"OPA also loads module(s) {', '.join(o[:80] for o in others[:5])} beside the API's policy"
+            else:
+                decision = httpx.post(f"{base}{config.OPA_DECISION_PATH}", json={"input": {}},
+                                      timeout=config.OPA_TIMEOUT_SECONDS).json().get("result")
+                if not (isinstance(decision, dict) and decision.get("risk_level")
+                        and isinstance(decision.get("triggered_rules"), list)):
+                    problem = "OPA's decision endpoint has no valid policy result"
+                else:
+                    return expected
+        except Exception as exc:  # noqa: BLE001 — asked again until the deadline
+            problem = f"OPA or the store could not be read ({type(exc).__name__})"
+        if time.monotonic() >= deadline:
+            raise PublishFailed(problem)
+        time.sleep(interval)

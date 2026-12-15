@@ -1,8 +1,10 @@
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
 import { MemoryRouter, Routes, Route } from 'react-router-dom';
 import { AlertsCard } from './AlertsCard';
 import type { TraceRiskRecord } from '../../../risk-api/types';
+import { SCOPED_RULE_IDS, stubRuleDetailFetch, expectRuleDetail } from '../../../test/ruleDetailRoute';
+import { renderWithRuleDetailRoute } from '../../../test/renderWithRuleDetailRoute';
 
 function record(overrides: Partial<TraceRiskRecord> = {}): TraceRiskRecord {
   return {
@@ -204,5 +206,20 @@ describe('AlertsCard', () => {
     });
 
     expect(screen.getByRole('button', { name: /load more/i })).toBeInTheDocument();
+  });
+});
+
+// #420 review: a scoped id (`org/R1`) must reach the one-param detail route.
+describe('AlertsCard scoped rule links', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it.each(SCOPED_RULE_IDS)('opens the detail page for $id', async ({ id, api }) => {
+    const fetchFn = stubRuleDetailFetch();
+    renderWithRuleDetailRoute(
+      <AlertsCard items={[record({ triggered_rule_ids: [id] })]} hasNextPage={false} isFetchingNextPage={false} onNextPage={vi.fn()} />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: /trace-1/i }));
+    fireEvent.click(screen.getByRole('link', { name: id }));
+    await expectRuleDetail(fetchFn, id, api);
   });
 });
