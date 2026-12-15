@@ -71,10 +71,36 @@ def test_the_names_translate_at_the_boundary() -> None:
     assert agents.presented("qa-bot") == "qa-bot"                       # bare, stored before #419
     assert agents.presented("team.bot") == "team.bot"                   # dotted, stored before #419: still bare
     assert agents.identity("team1", "qa.bot") == "team1:qa.bot" and agents.presented("team1:qa.bot") == "team1/qa.bot"
-    for refused in ("qa-bot", "team1:qa-bot", "a/b/c", "Team1/qa-bot", "/qa-bot", agents.UNKNOWN_AGENT, 7):
+    # #420 review 4, 8: the stored form, sentry's, is taken too.
+    assert agents.stored("team1:qa-bot") == "team1:qa-bot"
+    for refused in ("qa-bot", "a/b/c", "a:b:c", "team1:qa/bot", "team1/qa:bot", "Team1/qa-bot", "Team1:qa-bot",
+                    "/qa-bot", ":qa-bot", agents.UNKNOWN_AGENT, 7):
         with pytest.raises(agents.AgentNameRefused):
             agents.stored(refused)
     assert agents.identity(None, "qa-bot") == agents.identity("team1", None) == agents.UNKNOWN_AGENT
+
+
+def test_an_agent_policy_is_written_with_the_stored_form_in_the_path_and_the_body(client, configured_db) -> None:
+    """#420 review 4, 8: sentry names an agent namespace:name, as dg stores it; the endpoint takes that form in the
+    path (one segment) and in the body (the scope and each rule's agents), and answers in the displayed form."""
+    scope = {"kind": "agent", "processing_agents": ["team1:qa-bot"]}
+    response = client.put("/risk/rules/written/agents/team1:qa-bot", json=_body(scope))
+    assert response.status_code == 200, response.text
+    assert response.json()["scope"] == {"kind": "agent", "processing_agents": ["team1/qa-bot"]}
+    assert response.json()["rules"] == ["agent/team1:qa-bot/R1"]
+    with psycopg.connect(configured_db) as conn:
+        assert conn.execute("SELECT agent_name FROM written_rules WHERE scope_kind = 'agent'").fetchone() == (
+            "team1:qa-bot",)
+    assert client.get("/risk/rules/written/agents/team1:qa-bot").json() == client.get(
+        "/risk/rules/written/agents/team1/qa-bot").json()
+    # The two forms mixed (the path's / and the body's :) name one agent.
+    response = client.put("/risk/rules/written/agents/team1/qa-bot", json=_body(scope))
+    assert response.status_code == 200, response.text
+    for path, named in (("team1:qa:bot", "team1:qa-bot"), ("team1:qa-bot", "team1:qa:bot"),
+                        ("Team1:qa-bot", "team1:qa-bot")):
+        response = client.put(f"/risk/rules/written/agents/{path}",
+                              json=_body({"kind": "agent", "processing_agents": [named]}))
+        assert response.status_code == 422, (path, named, response.text)
 
 
 def test_an_agent_policy_is_written_and_read_as_namespace_slash_name(client, configured_db) -> None:

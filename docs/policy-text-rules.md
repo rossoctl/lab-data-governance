@@ -135,9 +135,10 @@ Both parts are optional, and at least one is given. The rule applies to everyone
 - **Agents.** A flow's processing agents are the agents among the call's caller and callee, each named by its pod's
   verified workload identity, `namespace/name` (the sidecar's `lineage.self.namespace` and `lineage.self.id`), so two
   same-named workloads in two namespaces are two agents; a tool host, a user or an LLM endpoint is not one. An agent's
-  scope and `unless.processing_agents` name agents the same way: the API takes and answers `namespace/name`, refuses
-  any other form (422), and stores and matches `namespace:name` (the form sentry's agent names take beside a bare
-  name, and the one rule keys carry, `agent/team1:qa-bot/R1`). An agent with no verified identity (a callee named by its
+  scope and `unless.processing_agents` name agents the same way: the API takes both `namespace/name` (the form the
+  UI, the API's answers and these docs show) and `namespace:name` (the form sentry's split writes, as stored), in the
+  path and in the body alike, refuses any other form (422), and stores and matches `namespace:name` (the form
+  sentry's agent names take beside a bare name, and the one rule keys carry, `agent/team1:qa-bot/R1`). An agent with no verified identity (a callee named by its
   host because no echo of it was seen, or a pod whose producer reports no namespace) is an unknown agent: no
   exemption applies to it, so a call to one never meets an agent exemption, while a rule about any agent still
   applies. A call held at the gate to an in-cluster Service (`<service>.<namespace>.svc`, `.svc.cluster.local`,
@@ -186,11 +187,12 @@ The rules of one policy version, for the organisation or for one agent:
 ```
 
 An agent's policy has `"scope": {"kind": "agent", "processing_agents": ["team1/qa-signoff"]}`, one agent per write,
-the agent named `namespace/name` (section 1, "Agents").
+the agent named `namespace/name`, the displayed form, or `namespace:name`, sentry's and the stored one
+(`["team1:qa-signoff"]`, as the split writes it; section 1, "Agents"). Answers show `namespace/name`.
 
-- **Endpoints:** `PUT /risk/rules/written/organisation` and `PUT /risk/rules/written/agents/{namespace}/{name}`, beside the
-  existing `GET /risk/rules`; `GET` on the same paths returns what is stored. The body's scope must agree with the
-  path. A refusal is 422 with every reason (`errors`); OPA not taking the policy is 502. Either way nothing changes.
+- **Endpoints:** `PUT /risk/rules/written/organisation` and `PUT /risk/rules/written/agents/{namespace}/{name}` (or
+  `/agents/{namespace}:{name}`, the stored form in one segment), beside the existing `GET /risk/rules`; `GET` on the
+  same paths returns what is stored. The body's scope must agree with the path (either form names the same agent). A refusal is 422 with every reason (`errors`); OPA not taking the policy is 502. Either way nothing changes.
 - **Who writes.** A write carries its writer's bearer token (`Authorization: Bearer <token>`; Secret
   `dg-writer-tokens`, one key per writer, [cli.md](cli.md)). The writer is the token's, never the body's: `writer` may
   be left out, and a body whose `writer` names another writer is refused (403). A scope belongs to the writer that

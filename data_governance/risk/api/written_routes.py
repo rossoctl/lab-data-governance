@@ -3,8 +3,9 @@
 Mounted only with ``RISK_WRITTEN_POLICIES=on``:
 
 - ``PUT /risk/rules/written/organisation``, ``PUT /risk/rules/written/agents/{namespace}/{name}``
-  (an agent is its workload identity, ``namespace/name``, :mod:`..rules.agents`; stored
-  ``namespace:name``, and every agent a body names is translated so, or the write refused):
+  or ``/agents/{namespace}:{name}`` (an agent is its workload identity, :mod:`..rules.agents`:
+  ``namespace/name``, as shown, or ``namespace:name``, as stored and as sentry names it; every
+  agent a body names is taken in either form and stored ``namespace:name``, or the write refused):
   a policy version's rules for that scope, checked, compiled, published to
   OPA and stored, all or none (422 with every reason when refused, 502 when
   OPA does not take it); ``GET`` of the same path: what is stored.
@@ -215,8 +216,10 @@ async def _agent_handler(request: Request) -> Response:
         writer = _writer(request)  # a write without a writer's token is refused before anything is read
         if isinstance(writer, Response):
             return writer
+    params = request.path_params
+    named = params["agent"] if "agent" in params else f"{params['namespace']}/{params['name']}"
     try:
-        agent = agents.stored(f"{request.path_params['namespace']}/{request.path_params['name']}")
+        agent = agents.stored(named)
     except agents.AgentNameRefused as exc:
         if request.method == "PUT":
             # The body is still checked: one 422 with every reason (#420 review 3, 10).
@@ -278,6 +281,8 @@ def routes() -> list[BaseRoute]:
         Route("/risk/rules/written/organisation", endpoint=_organisation_handler, methods=["GET", "PUT"]),
         Route("/risk/rules/written/agents/{namespace:str}/{name:str}", endpoint=_agent_handler,
               methods=["GET", "PUT"]),
+        # The stored form in one segment, namespace:name (#420 review 4, 8).
+        Route("/risk/rules/written/agents/{agent:str}", endpoint=_agent_handler, methods=["GET", "PUT"]),
         Route("/risk/destinations", endpoint=_destinations_handler, methods=["GET"]),
         Route("/risk/destinations/resolve", endpoint=_resolve_handler, methods=["GET"]),
         Route("/risk/destinations/{source:str}", endpoint=_source_handler, methods=["PUT", "DELETE"]),

@@ -4,7 +4,8 @@ An agent's policy scope and a rule's ``unless.processing_agents`` name agents; t
 processing agents. Both must name one workload the same way, and two same-named workloads in two namespaces never
 alike: an agent is its pod's verified identity, the sidecar's ``lineage.self.namespace`` and ``lineage.self.id``.
 
-- **Presented** (the write API, its answers, the docs): ``namespace/name``.
+- **Presented** (the write API's answers, the UI, the docs): ``namespace/name``. The write API takes it, and
+  the stored form, ``namespace:name`` (sentry's, which a split's output names), alike (#420 review 4, 8).
 - **Stored and matched** (``written_rules.agent_name``, the composed rules, the engine's ``processing_agents``):
   ``namespace:name`` (:data:`SEPARATOR`). sentry's agent names take a bare name or ``<namespace>:<name>``
   (s-and-p-team/sentry#24), and no bare name ever held a ``:``, so a name stored before #419 (``qa-bot``, or a
@@ -38,7 +39,7 @@ _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 
 
 class AgentNameRefused(ValueError):
-    """An agent named otherwise than ``namespace/name``."""
+    """An agent named otherwise than ``namespace/name`` or ``namespace:name``."""
 
 
 def identity(namespace: Any, name: Any) -> str:
@@ -89,14 +90,19 @@ def service_identity(host: Any, caller_namespace: Any = None) -> str | None:
 
 
 def stored(agent: Any) -> str:
-    """``namespace/name`` as it is stored, ``namespace:name``; :class:`AgentNameRefused` for anything else."""
-    if isinstance(agent, str) and agent.count("/") == 1:
-        namespace, name = agent.split("/")
-        found = identity(namespace, name)
-        if found != UNKNOWN_AGENT:
-            return found
+    """An agent named over HTTP as it is stored, ``namespace:name``: ``namespace/name`` (the form the API
+    shows) or ``namespace:name`` itself (sentry's form, as stored; #420 review 4, 8). :class:`AgentNameRefused`
+    for anything else."""
+    if isinstance(agent, str):
+        for separator, other in (("/", SEPARATOR), (SEPARATOR, "/")):
+            if agent.count(separator) == 1 and other not in agent:
+                namespace, name = agent.split(separator)
+                found = identity(namespace, name)
+                if found != UNKNOWN_AGENT:
+                    return found
     raise AgentNameRefused(
-        f"agent {str(agent)[:200]!r} is not namespace/name (a Kubernetes namespace, '/', the workload's name)")
+        f"agent {str(agent)[:200]!r} is not namespace/name or namespace:name (a Kubernetes namespace, '/' or ':', "
+        "the workload's name)")
 
 
 def presented(agent: str) -> str:
