@@ -61,8 +61,12 @@ sentry as parameters.
 - **Where it comes from.** `pyproject.toml` takes `sentry[postgres]` (and, in the
   `classification` extra, `sentry[classifier]`) from the public repo
   `https://github.com/s-and-p-team/sentry`, pinned to a commit (`rev` in
-  `[tool.uv.sources]`); `uv sync` clones it, no token needed. To move dg onto a newer
-  sentry, change `rev` and `uv sync` (uv.lock is not committed). To work on both at
+  `[tool.uv.sources]`); `uv sync` clones it, no token needed. The component installer
+  compiles the OPA catalogue with the sentry `deploy/requirements-installer.txt` pins
+  (`sentry @ https://github.com/s-and-p-team/sentry/archive/<sha>.tar.gz`), which must be
+  the same commit (`tests/deploy/test_image_build.py` checks). To move dg onto a newer
+  sentry, change both: `rev` in `pyproject.toml` and the `<sha>` in
+  `deploy/requirements-installer.txt`, then `uv sync` (uv.lock is not committed). To work on both at
   once, swap the source locally for `{ path = "../sentry-core", editable = true }`;
   don't commit that.
 - **torch** resolves to the CPU build on Linux (PyTorch's CPU index), as sentry's own

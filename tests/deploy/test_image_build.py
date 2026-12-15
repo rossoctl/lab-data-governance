@@ -634,3 +634,11 @@ def test_deploy_readme_documents_build_and_load() -> None:
         "deploy README must reference `kubectl apply` so the prerequisite "
         "ordering is visible"
     )
+
+
+def test_the_sentry_upgrade_procedure_names_both_pins() -> None:
+    """#420 review 4, 6: following the documented upgrade must move both pins, or the
+    installer keeps the old compiler and the pin test above fails."""
+    text = (REPO_ROOT / "docs" / "DEVELOPMENT.md").read_text()
+    procedure = text[text.index("To move dg onto a newer") :].split("\n- ", 1)[0]
+    assert "pyproject.toml" in procedure and "deploy/requirements-installer.txt" in procedure, procedure
