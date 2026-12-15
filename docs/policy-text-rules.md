@@ -216,7 +216,10 @@ the agent named `namespace/name` (section 1, "Agents").
   stores it with the decision and the record (migration 0036). Whether a written rule fired is read from that, never
   from the id: an operator's catalogue may name a rule `org/legacy`, with written policies off or on, and its outcome is
   answered as it is. A record from before migration 0036 states no origin, and its rules count as an operator's; a
-  decision cached before it is not reused (the engine asks OPA again). **One id, two rules:** a written rule whose key
+  decision cached before it is not reused (the engine asks OPA again). Right after an upgrade, OPA can still serve
+  the policy the previous sentry compiled, which states no origins and no `policy_revision`, until the API
+  republishes: with written policies on, its literal `block` is the decision (not cached: whatever its rules' origins,
+  a block is the verdict), and any other answer is deferred (the gate's fallback) until then. **One id, two rules:** a written rule whose key
   is also an operator rule's id (an operator's `agent/team1:bot/R1` while that agent writes `R1`) is refused with a
   422 naming the id (fail closed: one id cannot name two rules of two origins); rename the operator's rule or write
   the rule under another id. Should a catalogue changed later collide with a stored write, the policy is not composed:

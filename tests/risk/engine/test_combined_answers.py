@@ -71,3 +71,37 @@ def test_with_written_policies_on_an_answer_from_a_policy_compiled_before_origin
     assert compute._ask(_Opa("abc"), "ix", {}).policy_revision == "abc"
     monkeypatch.setattr(config, "WRITTEN_POLICIES", False)
     assert compute._ask(_Opa(None), "ix", {}).enforcement_type == "mask"
+
+
+def test_with_written_policies_on_a_literal_block_from_a_policy_compiled_before_origins_stands_uncached(
+        monkeypatch) -> None:
+    """#420 review 4, 1: during the upgrade window, OPA's previous policy states no revision. A literal block
+    already determines the verdict, whatever its rules' origins: it is the decision, never discarded for the
+    gate's fallback, and not cached, so the next computation asks the republished policy. Any other answer
+    without a revision is still deferred."""
+    import pytest
+    from sentry.data_rules.opa import OpaDecision, OpaResponseError
+
+    from data_governance.risk import config
+
+    class _Opa:
+        def __init__(self, enforcement, revision=None):
+            self.enforcement, self.revision = enforcement, revision
+
+        def evaluate(self, *, interaction_id, opa_input):
+            return OpaDecision(risk_level="high", enforcement_type=self.enforcement, allowed_actions=[],
+                               explanation=None, triggered_rules=["org/R1"], confidence=1.0, policy_version="v1",
+                               policy_revision=self.revision)
+
+    monkeypatch.setattr(config, "WRITTEN_POLICIES", True)
+    block = compute._ask(_Opa("block"), "ix", {})
+    assert block.enforcement_type == "block" and not block.cacheable
+    for other in ("mask", "allow", "quarantine"):
+        with pytest.raises(OpaResponseError, match="compiled before rule_origins"):
+            compute._ask(_Opa(other), "ix", {})
+    assert compute._ask(_Opa("block", "abc"), "ix", {}).cacheable
+    # Combined with a current answer (a held call), the legacy block keeps the combination uncached.
+    current = compute._ask(_Opa("allow", "abc"), "ix", {})
+    assert not compute._combined(current, block).cacheable
+    monkeypatch.setattr(config, "WRITTEN_POLICIES", False)
+    assert compute._ask(_Opa("block"), "ix", {}).cacheable
