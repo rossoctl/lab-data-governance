@@ -134,3 +134,24 @@ def test_two_answers_stating_one_version_and_no_revision_are_never_cached(monkey
     stated = _Opa("abc")
     assert compute._ask_inputs(stated, "ix", ({"verified": 1}, {"by_host": 1})).cacheable and stated.calls == 2
     assert not compute._combined(_answer("allow", {}), _answer("allow", {})).cacheable
+
+
+def test_a_legacy_block_reads_its_rules_origins_by_their_prefix(monkeypatch) -> None:
+    """Self-review of #420 review 4, 1: the previous compiler states no origins; its block's rules are read by their
+    keys' prefix, as a record stating none is (review 4, 7), so the record keeps a written rule's sentence quotable."""
+    from sentry.data_rules.opa import OpaDecision
+
+    from data_governance.risk import config
+    from data_governance.risk.rules import written
+
+    class _Opa:
+        def evaluate(self, *, interaction_id, opa_input):
+            return OpaDecision(risk_level="high", enforcement_type="block", allowed_actions=[], explanation=None,
+                               triggered_rules=["org/R1", "DG-001"], confidence=1.0, policy_version="v1",
+                               rule_explanations={"org/R1": "Personal data stays inside."})
+
+    monkeypatch.setattr(config, "WRITTEN_POLICIES", True)
+    block = compute._ask(_Opa(), "ix", {})
+    assert block.rule_origins == {"org/R1": "written", "DG-001": "operator"}
+    assert written.quoted(block.triggered_rules, block.rule_sentences, block.rule_origins) == [
+        "Personal data stays inside."]

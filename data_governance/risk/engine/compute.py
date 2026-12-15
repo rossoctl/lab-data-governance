@@ -463,6 +463,11 @@ def _ask(opa_client: OpaClient, interaction_id: str, opa_input: dict) -> Decisio
                                "a written rule could not be told; asked again once the API republishes")
     said = getattr(opa_decision, "rule_explanations", None) or {}
     origins = getattr(opa_decision, "rule_origins", None) or {}
+    if legacy:
+        # The previous compiler states no origins, and told a written rule by its key's prefix,
+        # which an operator's rule could not take: the block's rules are read so, as a record
+        # stating none is (refusal.recorded_origins), so its written sentences are quoted.
+        origins = refusal.recorded_origins(opa_decision.triggered_rules, None)
     return Decision(
         risk_level=opa_decision.risk_level,
         enforcement_type=opa_decision.enforcement_type,
