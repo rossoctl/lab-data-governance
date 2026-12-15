@@ -371,12 +371,15 @@ def test_the_sentences_quoted_are_the_ones_that_decided_not_the_latest_policy(se
 
 def test_a_rule_is_told_written_by_its_origin_never_its_id(serve, configured_db) -> None:
     """#420 review 3, 12: an operator's rule named org/legacy keeps its mask; a written rule whose key is
-    anything blocks; a record from before migration 0036 (no origin recorded) counts its rules as an
-    operator's, so its outcome is answered as it is."""
+    anything blocks. #420 review 4, 7: a record stating no origins (NULL: an older pod's during a rollout, after
+    the migrations) is read by its keys' prefix, as the code that wrote it decided, so it fails closed: a prefixed
+    rule blocks, its sentence is quoted, and an unprefixed rule answers its own outcome."""
     _seed(configured_db)
     cases = [("00000000000000b1", "{org/legacy}", {"org/legacy": "operator"}, "mask"),
              ("00000000000000b2", "{DG-001}", {"DG-001": "written"}, "block"),
-             ("00000000000000b3", "{org/R1}", None, "mask")]
+             ("00000000000000b3", "{org/R1}", None, "block"),
+             ("00000000000000b4", "{DG-001}", None, "mask"),
+             ("00000000000000b5", "{org/legacy}", None, "block")]
     for exchange, rules, origins, _ in cases:
         iid = _interaction_id(_TRACE, exchange)
         _seed(configured_db, iid=iid, exchange=exchange)
@@ -384,6 +387,48 @@ def test_a_rule_is_told_written_by_its_origin_never_its_id(serve, configured_db)
     with serve() as (base, _app):
         for exchange, _rules, _origins, verdict in cases:
             assert _get(base, 0, exchange=exchange).json()["verdict"] == verdict, exchange
+
+
+def test_a_written_mask_recorded_before_0036_is_served_as_written_after_the_upgrade(serve, configured_db,
+                                                                                  monkeypatch) -> None:
+    """#420 review 4, 7: a 0035 record holds a written mask and its sentence, and no origins. After the upgrade
+    (0036, then 0037's backfill) it is served as written: a block, its outcome and its sentence."""
+    from alembic import command
+
+    from data_governance.db.migrate import _alembic_config
+
+    monkeypatch.setenv("DATABASE_URL", configured_db)
+    cfg = _alembic_config()
+    command.downgrade(cfg, "0035_decision_sentences")
+    _seed(configured_db)
+    with psycopg.connect(configured_db) as conn:
+        conn.execute(
+            "INSERT INTO interaction_risk_records (interaction_id, trace_id, caller_entity_id, callee_entity_id, "
+            "version, computed_at, risk_level, enforcement_type, policy_event_count, triggered_rule_ids, "
+            "legs_evidenced, rule_sentences) VALUES (%s, %s, 'ent-caller', 'ent-callee', 1, now(), 'high', 'mask', "
+            "1, '{org/R1}', '{request}', %s::jsonb)",
+            (_IID, _TRACE, json.dumps({"org/R1": "Personal data is masked."})))
+        conn.commit()
+    command.upgrade(cfg, "head")
+    with psycopg.connect(configured_db) as conn:
+        (origins,) = conn.execute("SELECT rule_origins FROM interaction_risk_records").fetchone()
+    assert origins == {"org/R1": "written"}
+    with serve() as (base, _app):
+        body = _get(base, 0).json()
+    assert body["verdict"] == "block" and body["outcome"] == "mask"
+    assert body["sentences"] == ["Personal data is masked."]
+
+
+def test_a_null_origin_record_quotes_its_prefixed_rules_sentences_only(serve, configured_db) -> None:
+    """#420 review 4, 7: a record with no origins quotes the sentences of its prefixed rules, read as written,
+    and an operator rule's stored text never; one with origins quotes by them."""
+    _seed(configured_db)
+    _write_record(configured_db, enforcement="mask", rules="{org/R1,DG-001}", origins=None,
+                  sentences={"org/R1": "Personal data is masked.", "DG-001": "an operator's text"})
+    with serve() as (base, _app):
+        body = _get(base, 0).json()
+    assert body["verdict"] == "block" and body["outcome"] == "mask"
+    assert body["sentences"] == ["Personal data is masked."]
 
 
 def test_a_large_quotation_keeps_the_answer_under_the_gate_s_read_limit(serve, configured_db) -> None:

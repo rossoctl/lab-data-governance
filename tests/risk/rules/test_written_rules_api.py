@@ -215,7 +215,8 @@ def test_the_sentences_quoted_are_the_decision_s_own():
         "SSNs stay inside.", "Email addresses must never be posted to GitHub."]
     assert written.quoted(["DG-001"], said, origins) == []
     assert written.quoted(["org/R1"], {}, origins) == []
-    # By its origin, never its id (#420 review 3, 12); a decision from before 0036 (no origins) quotes each sentence.
+    # By its origin, never its id (#420 review 3, 12); with no origins (None) each sentence is quoted: the verdict
+    # service passes a record's origins read by refusal.recorded_origins, never None (#420 review 4, 7).
     assert written.quoted(["X1"], {"X1": "Said."}, {"X1": "written"}) == ["Said."]
     assert written.quoted(["org/R1"], said, None) == [said["org/R1"]]
 

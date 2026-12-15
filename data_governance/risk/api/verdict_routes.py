@@ -391,7 +391,8 @@ def _verdict(enforcement_type: str | None, triggered_rule_ids, rule_origins=None
     """The verdict the gate acts on for a record (issue #418): :func:`refusal.gate_verdict`, the
     test the risk engine shares. When any written rule fired (by the origin the record states,
     migration 0036, never by the rule's id: an operator's ``org/legacy`` answers its own outcome;
-    a record from before 0036 states none, and its rules count as an operator's), the verdict is
+    a record that states none, from before 0036 or an older pod, is read by its keys' prefix, as
+    the code that wrote it decided: :func:`refusal.recorded_origins`), the verdict is
     ``block``, whatever the record's combined outcome, and the record keeps the outcome in
     ``outcome``. Operator rules answer their own outcome, as before. No outcome (``None``) stays
     ``None``: the gate reads it as unknown."""
@@ -424,7 +425,8 @@ def _read_states(keys: list[_Key], notify_undecided: bool = False) -> dict[str, 
                 record["outcome"] = r.enforcement_type
             if r.tier is not None:
                 record["tier"] = r.tier
-            said = written.quoted(list(r.triggered_rule_ids or []), r.rule_sentences, r.rule_origins)
+            said = written.quoted(list(r.triggered_rule_ids or []), r.rule_sentences,
+                                  dict(refusal.recorded_origins(r.triggered_rule_ids, r.rule_origins)))
             if said:
                 record["sentences"] = said
             if request.unread_body is not None:

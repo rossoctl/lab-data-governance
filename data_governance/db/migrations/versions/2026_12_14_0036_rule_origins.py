@@ -12,8 +12,9 @@ it is stored with the decision, as the sentences are (migration 0035):
   service reads.
 
 Both a JSON object of rule id to origin, or NULL: a row written before this
-migration has no origin recorded, and each of its rules counts as an operator's
-(so its outcome is answered as it is). A cached decision with none is not reused
+migration has no origin recorded. A record with none is read by its keys' prefix, as
+the code that wrote it decided, and 0037 fills the records so (#420 review 4, 7).
+A cached decision with none is not reused
 (the engine asks OPA again), so a decision made after the upgrade always states
 its rules' origins.
 
