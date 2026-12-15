@@ -355,6 +355,26 @@ def test_an_invalid_agent_in_the_path_never_hides_the_body_s_errors(client):
 
 
 
+
+def test_an_invalid_agent_in_the_path_never_hides_the_submitted_scope_s_own_error(client):
+    """#420 review 4, 11: an invalid URL agent and an agent scope missing its required agent: both errors. The
+    submitted scope is validated on its own, apart from whether it agrees with the path, and a rule's error still
+    comes back beside them."""
+    rule = _rule()
+    rule["rule_decision"] = {**rule["rule_decision"], "confidence": 7}
+    for scope in ({"kind": "agent"}, {"kind": "agent", "processing_agents": []}, {"kind": "organisation"}):
+        response = client.put(_agent_path("Not_A_Namespace/qa-bot"), json=_write(rule, scope=scope))
+        assert response.status_code == 422, response.text
+        errors = response.json()["errors"]
+        assert any("is not namespace/name" in e for e in errors), (scope, errors)
+        assert any(e.startswith("scope") for e in errors), (scope, errors)
+        assert any(e.startswith("rules/0/rule_decision/confidence") for e in errors), (scope, errors)
+    # A valid agent scope is not refused on its own: only the path's error and the rule's.
+    response = client.put(_agent_path("Not_A_Namespace/qa-bot"), json=_write(rule, scope=_agent_scope("team1/qa-bot")))
+    errors = response.json()["errors"]
+    assert not any(e.startswith("scope") for e in errors), errors
+
+
 def test_independent_errors_in_one_rule_are_all_returned(client):
     """A missing source_text and an unknown regulatory tag in one rule: both named."""
     rule = _rule(data_items=[{"regulatory_tags": ["NOT-A-TAG"]}])

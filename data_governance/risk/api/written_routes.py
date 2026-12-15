@@ -111,10 +111,45 @@ def _refused(errors: list[str]) -> Response:
 
 
 def _scope_agent(body: Any) -> str:
-    """The agent a write's own scope names, stored (``namespace:name``), or ``""``."""
+    """The agent a write's own scope names, stored (``namespace:name``), or ``""`` when it names
+    none, or one that is no workload identity."""
     scope = body.get("scope") if isinstance(body, dict) else None
     named = scope.get("processing_agents") if isinstance(scope, dict) else None
-    return named[0] if isinstance(named, list) and len(named) == 1 and isinstance(named[0], str) else ""
+    if not (isinstance(named, list) and len(named) == 1 and isinstance(named[0], str)):
+        return ""
+    namespace, separator, name = named[0].partition(agents.SEPARATOR)  # as stored_body left it
+    found = agents.identity(namespace, name) if separator else agents.UNKNOWN_AGENT
+    return "" if found == agents.UNKNOWN_AGENT else found
+
+
+# The agent an agent's write is checked as when neither its path nor its scope names a valid one:
+# a check only, for the body's other errors; such a write is refused, so it is never stored.
+_NO_AGENT = "no-agent:checked"
+
+
+def _submitted_scope_errors(body: dict) -> list[str]:
+    """The submitted scope of an agent's write on its own, apart from whether it agrees with the
+    path (#420 review 4, 11): an agent's scope, naming its one agent. An agent it names that is
+    no workload identity is :func:`agents.stored_body`'s to report."""
+    scope = body.get("scope")
+    named = scope.get("processing_agents") if isinstance(scope, dict) else None
+    if not isinstance(scope, dict) or scope.get("kind") != written.AGENT:
+        return ['scope must be {"kind": "agent", "processing_agents": ["<namespace>/<name>"]}, as the path says']
+    if set(scope) != {"kind", "processing_agents"} or not (isinstance(named, list) and len(named) == 1):
+        return ['scope: an agent\'s write names its one agent, {"kind": "agent", "processing_agents": '
+                '["<namespace>/<name>"]}']
+    return []
+
+
+def _checked_without_agent(body: dict) -> dict:
+    """*body* as checked when no valid agent is known (:data:`_NO_AGENT`): its scope that
+    agent's, and no rule's ``processing_agents``, which the scope sets and nothing can check."""
+    rules = body.get("rules")
+    if isinstance(rules, list):
+        rules = [{k: v for k, v in r.items() if k != "processing_agents"} if isinstance(r, dict) else r
+                 for r in rules]
+    return {**body, "scope": {"kind": written.AGENT, "processing_agents": [_NO_AGENT]},
+            **({"rules": rules} if rules is not None else {})}
 
 
 async def _put_rules(request: Request, scope_kind: str, agent_name: str = "",
@@ -132,19 +167,23 @@ async def _put_rules(request: Request, scope_kind: str, agent_name: str = "",
         return _refused(["the body is a write: {policy, scope, rules, unclear}"])
     if "writer" in body and body["writer"] != writer:
         return _forbidden("the body's writer is not the token's: a writer writes as itself")
-    body, errors = agents.stored_body(body)  # namespace/name as stored, namespace:name
+    body, errors = agents.stored_body(body)  # each agent as stored, namespace:name
     errors = [*path_errors, *errors]
     if errors:
         # Every reason at once (#419's re-review, P3): an agent named otherwise than
-        # namespace/name never hides another rule's error, which the write check names. With
-        # the path's agent refused, the body is checked as a write for the agent its own scope
-        # names (its scope is then not reported as the path's mismatch).
-        checked_as = _scope_agent(body) if path_errors else agent_name
-        if path_errors and not checked_as:
-            return _refused(errors + await run_in_threadpool(
-                _write_errors, {**body, "scope": {"kind": written.ORGANISATION}}, writer, written.ORGANISATION, "",
-                errors))
-        return _refused(errors + await run_in_threadpool(_write_errors, body, writer, scope_kind, checked_as, errors))
+        # namespace/name never hides another rule's error, which the write check names.
+        if not path_errors:
+            return _refused(errors + await run_in_threadpool(_write_errors, body, writer, scope_kind, agent_name,
+                                                             errors))
+        # The path's agent refused: the submitted scope is checked on its own (#420 review 4,
+        # 11), and the rest of the body as a write for the agent that scope names (its scope is
+        # then not reported as the path's mismatch), or, when it names no valid one, for an
+        # agent no write can name, so an error of the scope never hides a rule's.
+        errors += [e for e in _submitted_scope_errors(body) if e not in errors]
+        checked_as = _scope_agent(body)
+        checked = body if checked_as else _checked_without_agent(body)
+        return _refused(errors + await run_in_threadpool(_write_errors, checked, writer, written.AGENT,
+                                                         checked_as or _NO_AGENT, errors))
     try:
         new = await run_in_threadpool(_write_owned, body, writer=writer, scope_kind=scope_kind,
                                       agent_name=agent_name)
