@@ -387,6 +387,16 @@ def test_an_unknown_member_and_an_invalid_tag_in_one_data_item_are_both_returned
     assert any("NOT-A-TAG" in e for e in errors), errors
 
 
+def test_the_revision_opa_reports_is_the_published_module_s(client, opa_client):
+    """#420 review 4, 5: sentry's policy_revision of the module dg publishes is the revision OPA's answers state,
+    so the documented identifier verifies an unchanged module."""
+    from sentry.data_rules.rego import policy_revision
+
+    assert client.put(ORG, json=_write(_rule())).status_code == 200
+    rego = written.publish_stored()
+    assert _decide(opa_client, _flow()).policy_revision == policy_revision(rego)
+
+
 def test_independent_errors_in_one_rule_are_all_returned(client):
     """A missing source_text and an unknown regulatory tag in one rule: both named."""
     rule = _rule(data_items=[{"regulatory_tags": ["NOT-A-TAG"]}])
