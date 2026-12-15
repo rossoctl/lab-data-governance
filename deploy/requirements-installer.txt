@@ -3,4 +3,4 @@
 # commit pyproject.toml pins: a sentry bump changes both.
 PyYAML==6.0.3
 jsonschema==4.26.0
-sentry @ https://github.com/s-and-p-team/sentry/archive/324f63150c05d90417854c094040a5192cd7ab45.tar.gz
+sentry @ https://github.com/s-and-p-team/sentry/archive/8c6323769c2753e0045566a58aaaacadac281e17.tar.gz
