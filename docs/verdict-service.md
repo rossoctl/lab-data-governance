@@ -46,7 +46,11 @@ enforcement type the order does not rank, or none, is restrictive (sentry's fail
 no lower tier's permissive answer (`allow`, `warn`, ...) replaces the full evidence's answer, and a lower tier's
 `block`, `redact` or `escalate` does; a version going from `allow` to such a type is `late`), and records the tier that decided it: the first
 tier that blocks, else the highest asked (`interaction_risk_tiers`, one row per record version, `0` with inherited
-labels off). A version's tier is the tier it was decided at when it was written: a later computation that reaches the
+labels off). A refusal is a block at the gate, so it has the same rule wherever dg returns one (tier selection, a
+lower tier that cannot be asked, a held call): when a written rule's outcome decides (`mask`, ..., which the service
+answers as `block`), or any decision the gate refuses, its tier is the first tier whose answer the gate refuses. A
+tier-0 written mask is recorded at tier 0 whether a higher tier answered an operator's `allow`, `quarantine` or
+`block`. A version's tier is the tier it was decided at when it was written: a later computation that reaches the
 same record at another tier writes nothing, so the stored and served tier stays. When a lower tier cannot be asked, a
 block already answered stands, at the first tier that blocked; if only the full evidence's answer blocks, the record
 says the first tier past the failure that has the full evidence (the highest, unless nothing crossed into the leg),

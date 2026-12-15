@@ -668,6 +668,22 @@ def test_a_refusing_tier_is_never_passed_over_for_a_stricter_one_the_gate_lets_t
     assert compute._strictest([written_mask, _d("block")])[0].enforcement_type == "block"
 
 
+def test_a_written_refusal_is_recorded_at_one_tier_whatever_answered_above_it() -> None:
+    """#420 review 4, 3: a tier-0 written mask followed by an operator allow, quarantine or block: the gate refuses in
+    each case, and the refusal's tier is the first tier whose answer the gate refuses (tier 0), as a block's is the
+    first tier that blocks."""
+    written_mask = compute.Decision("high", "mask", [], None, ["org/R1"], 0.5, "1", rule_origins={"org/R1": "written"})
+    for above in ("allow", "quarantine", "redact"):
+        decision, tier = compute._strictest([written_mask, _d(above, "DG-9")])
+        assert (decision is written_mask, tier) == (True, 0), above
+    decision, tier = compute._strictest([written_mask, _d("block", "DG-9")])
+    assert (decision.enforcement_type, tier) == ("block", 0)
+    decision, tier = compute._strictest([_d("allow"), written_mask, _d("allow")])
+    assert (decision is written_mask, tier) == (True, 1)
+    assert compute._strictest([_d("redact"), _d("allow")])[1] == 1   # no refusal: sentry's rule, the highest tier
+    assert compute._strictest([_d("allow"), _d("block"), _d("block")])[1] == 1
+
+
 def test_the_early_question_releases_a_written_rule_s_mask(interaction: str, monkeypatch) -> None:
     """The gate's early question: a written mask is released as a refusal, with its outcome; an allow is not."""
     monkeypatch.setattr(compute, "gather_evidence", lambda _iid: _evidence(classification=LABELLED))

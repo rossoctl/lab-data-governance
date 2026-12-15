@@ -524,15 +524,21 @@ def _strictest(decisions: list[oi.PolicyDecision]) -> tuple[oi.PolicyDecision, i
     """:func:`~sentry.data_rules.opa_input.strictest`, but a refusal is never passed over: when
     the strictest decision is not one the gate refuses (:func:`refusal.refuses`) and another
     tier's is (a written rule's mask beside an operator's quarantine, say), that tier decides,
-    the strictest of the refusing ones (#420 review 3, 2: a known refusal always stands)."""
+    the strictest of the refusing ones (#420 review 3, 2: a known refusal always stands).
+
+    **The tier of a refusal** (#420 review 4, 3): whenever the decision is one the gate
+    refuses, its tier is the first tier whose answer the gate refuses, as a block's is the
+    first tier that blocks: a refusal is the gate's block, decided where it was first known.
+    So a written mask at tier 0 is recorded at tier 0 whatever a higher tier answered (an
+    operator's allow, quarantine or block). Any other decision keeps sentry's rule (the
+    highest tier asked)."""
     decision, tier = oi.strictest(decisions)
-    if refusal.refuses(decision):
-        return decision, tier
     refusing = [k for k, d in enumerate(decisions) if refusal.refuses(d)]
     if not refusing:
         return decision, tier
-    best, _ = oi.strictest([decisions[k] for k in refusing])
-    return best, next(k for k in refusing if decisions[k] is best)
+    if not refusal.refuses(decision):
+        decision, _ = oi.strictest([decisions[k] for k in refusing])
+    return decision, refusing[0]
 
 
 def _get_or_refresh_decision(
