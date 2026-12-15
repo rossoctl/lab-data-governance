@@ -151,6 +151,20 @@ def test_every_expected_output_passes_sentry_s_checker():
     assert not failed, failed
 
 
+@pytest.mark.parametrize("sid, field", [(36, "rules"), (1, "unclear")])
+def test_a_null_field_fails_the_checker_as_the_endpoint_refuses_it(dg, sid, field):
+    """#420 review 4, 9: scenario 36 with ``rules: null`` and scenario 1 with ``unclear: null`` fail sentry's
+    checker, and dg's write endpoint refuses both: the checker validates the types it received."""
+    scenario = next(s for s in SCENARIOS if s["id"] == sid)
+    output = {"scope": scenario["scope"], "rules": scenario["expected_rules"], "unclear": scenario["expected_unclear"]}
+    assert policy_text.check_output(scenario, output).ok
+    assert not policy_text.check_output(scenario, {**output, field: None}).ok
+    body = {**_http_body(scenario), field: None}
+    path = "/risk/rules/written/organisation" if scenario["scope"]["kind"] == "organisation" else (
+        f"/risk/rules/written/agents/{scenario['scope']['processing_agents'][0]}")
+    assert dg.put(path, json=body).status_code == 422
+
+
 def test_every_agent_the_scenarios_name_is_a_workload_identity():
     """#419's re-review: scenarios 37, 39 and 40 named bare agents the endpoint refuses."""
     from data_governance.risk.rules import agents
