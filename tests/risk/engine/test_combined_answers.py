@@ -105,3 +105,32 @@ def test_with_written_policies_on_a_literal_block_from_a_policy_compiled_before_
     assert not compute._combined(current, block).cacheable
     monkeypatch.setattr(config, "WRITTEN_POLICIES", False)
     assert compute._ask(_Opa("block"), "ix", {}).cacheable
+
+
+def test_two_answers_stating_one_version_and_no_revision_are_never_cached(monkeypatch) -> None:
+    """#420 review 4, 2: with written policies off, a legacy operator policy states no revision. Two answers with one
+    version and no revision may still come from two catalogues (one replaced under the same version between the two
+    requests): their combination is the decision, but never cached. With one stated revision it is cached, and the
+    same version and revision are not asked again."""
+    from sentry.data_rules.opa import OpaDecision
+
+    from data_governance.risk import config
+
+    class _Opa:
+        def __init__(self, revision):
+            self.revision, self.calls = revision, 0
+
+        def evaluate(self, *, interaction_id, opa_input):
+            self.calls += 1
+            return OpaDecision(risk_level="low", enforcement_type="allow", allowed_actions=[], explanation=None,
+                               triggered_rules=["0000"], confidence=1.0, policy_version="v1",
+                               policy_revision=self.revision)
+
+    monkeypatch.setattr(config, "WRITTEN_POLICIES", False)
+    legacy = _Opa(None)
+    combined = compute._ask_inputs(legacy, "ix", ({"verified": 1}, {"by_host": 1}))
+    assert combined.enforcement_type == "allow" and not combined.cacheable
+    assert legacy.calls == 2, "asking again cannot reveal a revision no answer states"
+    stated = _Opa("abc")
+    assert compute._ask_inputs(stated, "ix", ({"verified": 1}, {"by_host": 1})).cacheable and stated.calls == 2
+    assert not compute._combined(_answer("allow", {}), _answer("allow", {})).cacheable

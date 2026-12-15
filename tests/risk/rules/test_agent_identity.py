@@ -310,7 +310,7 @@ class _Counting:
 
         self.calls += 1
         return OpaDecision(risk_level="low", enforcement_type="allow", allowed_actions=[], explanation=None,
-                           triggered_rules=["0000"], confidence=1.0, policy_version="1")
+                           triggered_rules=["0000"], confidence=1.0, policy_version="1", policy_revision="r1")
 
 
 def test_two_calls_differing_only_in_the_callee_s_stand_in_never_share_a_cached_decision(configured_db) -> None:
@@ -363,7 +363,8 @@ def _by_host(opa_input: dict) -> bool:
 
 class _Scripted:
     """An OPA client answering the verified flow and the callee's flow from two scripts, each a list of
-    ``(enforcement, policy_version)`` or an exception, one per request."""
+    ``(enforcement, policy_version[, policy_revision])`` or an exception, one per request; the revision is
+    ``rev-<version>`` when not given (a policy that states none is never cached: #420 review 4, 2)."""
 
     def __init__(self, verified: list, by_host: list) -> None:
         self.scripts = {False: list(verified), True: list(by_host)}
@@ -381,7 +382,7 @@ class _Scripted:
         rule = ("agent/team1:reviewer/R1" if which else "org/R1") if enforcement == "block" else "0000"
         return OpaDecision(risk_level="high" if enforcement == "block" else "low", enforcement_type=enforcement,
                            allowed_actions=[], explanation=None, triggered_rules=[rule], confidence=1.0,
-                           policy_version=version, policy_revision=revision[0] if revision else None)
+                           policy_version=version, policy_revision=revision[0] if revision else f"rev-{version}")
 
 
 def _held_evidence(dsn: str):

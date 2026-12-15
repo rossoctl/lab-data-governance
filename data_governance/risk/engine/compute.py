@@ -361,12 +361,21 @@ def _combined(verified: oi.PolicyDecision, by_host: oi.PolicyDecision,
     )
 
 
-def _one_revision(answers: list[oi.PolicyDecision]) -> bool:
-    """Whether every one of *answers* came from one compiled policy: the same ``policy_version``
-    and the same ``policy_revision`` (#420 review 3, 3: a writer can replace its rules and keep
-    its policy's name and version, so the version alone does not tell two policies apart; an
-    answer that states no revision differs from one that does)."""
+def _same_statement(answers: list[oi.PolicyDecision]) -> bool:
+    """Whether every one of *answers* states the same ``policy_version`` and ``policy_revision``
+    (an answer that states no revision differs from one that does): asking again could not
+    tell them apart any better."""
     return len({(a.policy_version, getattr(a, "policy_revision", None)) for a in answers}) <= 1
+
+
+def _one_revision(answers: list[oi.PolicyDecision]) -> bool:
+    """Whether every one of *answers* is known to come from one compiled policy: the same
+    ``policy_version`` and the same, stated, ``policy_revision`` (#420 review 3, 3: a writer can
+    replace its rules and keep its policy's name and version, so the version alone does not
+    tell two policies apart). Answers that state no revision (a legacy operator policy, with
+    written policies off) are never known to be one (#420 review 4, 2: a catalogue replaced
+    under the same version between the two requests), so their combination is not cached."""
+    return _same_statement(answers) and all(getattr(a, "policy_revision", None) for a in answers)
 
 
 def _try_ask(opa_client: OpaClient, interaction_id: str, opa_input: dict) -> Decision | None:
@@ -413,11 +422,11 @@ def _ask_inputs(opa_client: OpaClient, interaction_id: str, inputs: _Inputs) -> 
         if refusal.refuses(decision):
             return dataclasses.replace(decision, cacheable=False)
         raise
-    if _one_revision([decision, other]):
-        return _combined(decision, other)
+    if _same_statement([decision, other]):
+        return _combined(decision, other)  # cached only when the revision is known (_one_revision)
     again_verified = _try_ask(opa_client, interaction_id, verified)
     again_by_host = _try_ask(opa_client, interaction_id, by_host)
-    if again_verified is not None and again_by_host is not None and _one_revision([again_verified, again_by_host]):
+    if again_verified is not None and again_by_host is not None and _same_statement([again_verified, again_by_host]):
         return _combined(again_verified, again_by_host)
     retried = tuple(a for a in (again_by_host, again_verified) if a is not None)
     return dataclasses.replace(_combined(decision, other, retried), cacheable=False)
