@@ -1,6 +1,7 @@
 """component status picks its OPA probe from the INSTALLED written-policies mode (the live
 ``dg-risk-settings`` the API reads), never from the manifests rendered for the status run
-(#420 review 3, 7). Drives the real dg.sh against the process-boundary fake kubectl; binds
+(#420 review 3, 7), and from the mode the RUNNING API pod loaded: a ConfigMap edit not yet
+restarted into the pod is reported as a pending restart (#420 review 4, 4). Drives the real dg.sh against the process-boundary fake kubectl; binds
 127.0.0.1 on free ports, so it runs on macOS too."""
 from __future__ import annotations
 
@@ -66,6 +67,9 @@ def sandbox(tmp_path):
             return subprocess.run(["bash", str(SCRIPT), *args], env=env | overrides,
                                   text=True, capture_output=True, timeout=60)
 
+        def kubectl(self, *args):
+            subprocess.run([str(kubectl), *args], env=env, check=True, capture_output=True, timeout=60)
+
         def state(self):
             return json.loads(state_path.read_text())
 
@@ -74,7 +78,12 @@ def sandbox(tmp_path):
 
         def probes(self):
             calls = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
-            return [c["args"][1] for c in calls if c["args"][0] == "exec"]
+            # The OPA probes; the read of a running pod's mode (exec pod/...) is not one.
+            return [c["args"][1] for c in calls if c["args"][0] == "exec" and c["args"][1].startswith("deployment/")]
+
+        def mode_reads(self):
+            calls = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+            return [c["args"][1] for c in calls if c["args"][0] == "exec" and c["args"][1].startswith("pod/")]
 
     yield Fixture()
     for path in (tmp_path / "forwards").glob("*.json"):
@@ -130,3 +139,61 @@ def test_unreadable_installed_mode_fails_status_clearly(sandbox, damage):
     assert result.returncode != 0
     assert "cannot read the installed written-policies mode" in result.stdout
     assert sandbox.probes()[before:] == [], "no probe is guessed"
+
+
+def _edit_settings(sandbox, mode):
+    """``kubectl edit`` of dg-risk-settings: the ConfigMap changes, the running pods keep what they loaded."""
+    state = sandbox.state()
+    state[SETTINGS]["data"]["RISK_WRITTEN_POLICIES"] = mode
+    sandbox.write(state)
+
+
+@pytest.mark.parametrize("installed, edited, probe", [
+    ("off", "on", "deployment/data-governance-leg-ready"),
+    ("on", "off", "deployment/data-governance-ui"),
+])
+def test_a_configmap_edit_before_the_restart_is_reported_as_a_pending_restart(sandbox, tmp_path, installed, edited,
+                                                                               probe):
+    """#420 review 4, 4: Kubernetes snapshots a pod's environment when it creates it. After the ConfigMap edit and
+    before the restart, status probes OPA by the mode the running API loaded, and says the restart is pending."""
+    _install(sandbox, **({"DG_K8S_DIR": str(_overlay(tmp_path, "on"))} if installed == "on" else {}))
+    _edit_settings(sandbox, edited)
+    before = len(sandbox.probes())
+    result = sandbox.run("component", "status")
+    assert result.returncode != 0, result.stdout + result.stderr
+    assert "restart pending" in result.stdout, result.stdout
+    assert f"the running API loaded RISK_WRITTEN_POLICIES={installed}" in result.stdout
+    assert "verified" in result.stdout, "the probe follows the running API, so it passes"
+    assert sandbox.probes()[before:] == [probe]
+    assert sandbox.mode_reads() and all(p == "pod/data-governance-ui-pod" for p in sandbox.mode_reads())
+    # The restart: the pod loads the edited mode, and status probes and passes by it.
+    sandbox.kubectl("-n", "data-governance", "rollout", "restart", "deployment/data-governance-ui")
+    result = sandbox.run("component", "status")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "restart pending" not in result.stdout and f"written policies: {edited}" in result.stdout
+    assert sandbox.probes()[-1] == ("deployment/data-governance-ui" if edited == "on"
+                                    else "deployment/data-governance-leg-ready")
+
+
+def test_a_rollout_with_ready_pods_of_two_modes_fails_status_clearly(sandbox):
+    _install(sandbox)
+    state = sandbox.state()
+    pod = json.loads(json.dumps(state["Pod/data-governance/data-governance-ui-pod"]))
+    pod["metadata"]["name"] = "data-governance-ui-new"
+    pod["fakeEnv"]["RISK_WRITTEN_POLICIES"] = "on"
+    state["Pod/data-governance/data-governance-ui-new"] = pod
+    sandbox.write(state)
+    before = len(sandbox.probes())
+    result = sandbox.run("component", "status")
+    assert result.returncode != 0
+    assert "the ready API pods disagree" in result.stdout, result.stdout
+    assert sandbox.probes()[before:] == [], "no probe is guessed"
+
+
+def test_no_ready_api_pod_fails_status_clearly(sandbox):
+    _install(sandbox)
+    state = sandbox.state()
+    state["Pod/data-governance/data-governance-ui-pod"]["status"]["conditions"] = [{"type": "Ready", "status": "False"}]
+    sandbox.write(state)
+    result = sandbox.run("component", "status")
+    assert result.returncode != 0 and "no ready pod of deployment/data-governance-ui" in result.stdout, result.stdout

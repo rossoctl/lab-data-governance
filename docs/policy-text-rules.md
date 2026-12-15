@@ -488,7 +488,10 @@ policy of its own from `/policies` (the `opa-policy` ConfigMap), or the two modu
 `multiple default rules`): the component installer, when the API it renders has the switch on, starts OPA with no
 policy on disk (no `/policies` argument nor mount; the ConfigMap stays, for the catalogue the API reads), and its
 install and status checks compare the policy OPA serves with the one the API stores (composed from the shipped and
-written rules, checked from the API's pod), not with the shipped catalogue's hash; with a plain `kubectl apply`, drop
+written rules, checked from the API's pod), not with the shipped catalogue's hash. Status picks that check by the
+mode the running API pods loaded (Kubernetes resolves the switch into a pod's environment when it creates the pod):
+after an edit of `dg-risk-settings` and before the restart, status says `restart pending` and fails, and it fails
+too while the ready API pods hold two modes (a rollout under way); with a plain `kubectl apply`, drop
 OPA's `/policies` argument and its `policy` volume yourself. Until the API's first publish OPA has no policy and the
 engine's decisions are deferred (never an allow); the API must be allowed
 to reach OPA: OPA's ingress admits only leg-ready by default, so apply `deploy/k8s/written-policies/opa-ingress-api.yaml`
