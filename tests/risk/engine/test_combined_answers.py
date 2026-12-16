@@ -222,14 +222,14 @@ def test_with_written_policies_on_a_legacy_answer_with_a_written_rules_outcome_i
 
     monkeypatch.setattr(config, "WRITTEN_POLICIES", True)
     for outcome in ("mask", "redact", "require_approval", "escalate"):
-        for rules in (["org/R1"], ["DG-001", "agent/bot/R2"]):
+        for rules in (["org/R1"], ["DG-001", "agent/bot/R2"], ["agent/team1:qa-bot/R1"]):
             decision = compute._ask(_Opa(outcome, rules), "ix", {})
             assert decision.enforcement_type == outcome and not decision.cacheable
             assert refusal.refuses(decision), (outcome, rules)
         decision = compute._ask(_Opa(outcome, ["org/R1"]), "ix", {})
         assert decision.rule_origins == {"org/R1": "written"}
         assert decision.rule_sentences == {"org/R1": "Personal data is masked."}
-        for rules in (["DG-001"], ["org/platform/retention"], ["agent/team1:bot/R2"]):
+        for rules in (["DG-001"], ["org/platform/retention"], ["agent/Team1:bot/R2"]):
             with pytest.raises(OpaResponseError, match="compiled before rule_origins"):
                 compute._ask(_Opa(outcome, rules), "ix", {})
     for outcome in ("allow", "quarantine"):

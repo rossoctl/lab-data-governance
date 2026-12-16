@@ -65,9 +65,9 @@ def test_0037_fills_each_existing_record_by_its_keys_prefix(pg_dsn: str, monkeyp
     monkeypatch.setenv("DATABASE_URL", pg_dsn)
     cfg = _alembic_config()
     command.upgrade(cfg, "0035_decision_sentences")
-    _insert_record(pg_dsn, "ix-written", "{org/R1,DG-001,agent/bot/R2}")
+    _insert_record(pg_dsn, "ix-written", "{org/R1,DG-001,agent/bot/R2,agent/team1:qa-bot/R1}")
     # #420 review 5, 9: ids no written rule could have had are an operator's.
-    _insert_record(pg_dsn, "ix-operator", "{org/platform/retention,agent/team1:bot/R2,agent/a/b/c,org/}")
+    _insert_record(pg_dsn, "ix-operator", "{org/platform/retention,agent/Team1:bot/R2,agent/a/b/c,org/}")
     _insert_record(pg_dsn, "ix-none", "{}")
     command.upgrade(cfg, "0036_rule_origins")
     _insert_record(pg_dsn, "ix-stated", "{org/legacy}", '{"org/legacy": "operator"}')
@@ -76,8 +76,9 @@ def test_0037_fills_each_existing_record_by_its_keys_prefix(pg_dsn: str, monkeyp
     with psycopg.connect(pg_dsn) as conn:
         got = dict(conn.execute("SELECT interaction_id, rule_origins FROM interaction_risk_records").fetchall())
     assert got == {
-        "ix-written": {"org/R1": "written", "DG-001": "operator", "agent/bot/R2": "written"},
-        "ix-operator": {"org/platform/retention": "operator", "agent/team1:bot/R2": "operator",
+        "ix-written": {"org/R1": "written", "DG-001": "operator", "agent/bot/R2": "written",
+                       "agent/team1:qa-bot/R1": "written"},
+        "ix-operator": {"org/platform/retention": "operator", "agent/Team1:bot/R2": "operator",
                         "agent/a/b/c": "operator", "org/": "operator"},
         "ix-none": {},
         "ix-stated": {"org/legacy": "operator"},
@@ -101,7 +102,8 @@ def _migration_0037():
 
 
 def test_0037_reads_a_written_id_by_the_readers_own_format() -> None:
-    """#420 review 5, 9: the backfill and the live reader (refusal.legacy_written_id) hold one format."""
+    """#420 review 5, 9 and #433 review, 8: the backfill and the live reader (refusal.legacy_written_id) hold one
+    format."""
     from data_governance.risk.refusal import LEGACY_WRITTEN_ID_PATTERN
 
     assert _migration_0037()._WRITTEN_ID == LEGACY_WRITTEN_ID_PATTERN
@@ -110,7 +112,13 @@ def test_0037_reads_a_written_id_by_the_readers_own_format() -> None:
 @pytest.mark.parametrize("rule_id, written", [
     ("org/R1", True), ("org/a.b_c-9", True), ("agent/bot/R2", True), ("agent/my-agent.v2/R_3", True),
     ("org/" + "x" * 64, True), ("org/" + "x" * 65, False),
-    ("org/platform/retention", False), ("agent/team1:bot/R2", False), ("agent/team1/bot/R2", False),
+    # #433 review, 8: the namespace-qualified agent dg stored from 8b03cf3 on (schema 0035).
+    ("agent/team1:qa-bot/R1", True), ("agent/team1:qa.bot/R1", True), ("agent/a:b/R1", True),
+    ("agent/" + "n" * 63 + ":bot/R1", True), ("agent/" + "n" * 64 + ":bot/R1", False),
+    ("agent/Team1:bot/R2", False), ("agent/-team1:bot/R2", False), ("agent/team1-:bot/R2", False),
+    ("agent/team1::bot/R2", False), ("agent/a:b:c/R2", False), ("agent/:bot/R2", False), ("agent/team1:/R2", False),
+    ("org/team1:R1", False),
+    ("org/platform/retention", False), ("agent/team1/bot/R2", False),
     ("org/", False), ("org/-x", False), ("agent/bot/", False), ("agent//R1", False), ("org/R1\n", False),
     ("DG-001", False), ("Org/R1", False), ("organisation/R1", False),
 ])

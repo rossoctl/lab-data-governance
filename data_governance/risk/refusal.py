@@ -15,8 +15,8 @@ with the decision, migration 0036), never by its id: an operator's catalogue may
 or by an older pod during a rollout) came from code that told a written rule by its key's prefix,
 when an operator's rule could not take one, so it is read that way (#420 review 4, 7,
 :func:`recorded_origins`): a rule whose id has the complete format a written rule's id had then
-(:func:`legacy_written_id`: ``org/<rule>`` or ``agent/<agent>/<rule>``, #420 review 5, 9) is
-written. That fails closed: an operator's ``org/legacy`` in such a record gates as a block, as it
+(:func:`legacy_written_id`: ``org/<rule>`` or ``agent/<agent>/<rule>``, the agent bare or
+``<namespace>:<name>``, #420 review 5, 9 and #433 review, 8) is written. That fails closed: an operator's ``org/legacy`` in such a record gates as a block, as it
 did then; an operator's ``org/platform/retention``, which no written rule could have had, is the
 operator's. Migration 0037 stores the same reading in the records already there. A rule a stated
 map leaves out is an operator's.
@@ -47,15 +47,21 @@ __all__ = [
 ]
 
 #: The complete format of a written rule's id before rule origins were stated (migration 0036), as
-#: the write check of that code made it (``data_governance/risk/rules/written.py`` at a2b00cf): its
-#: scope's prefix and the writer's local id, ``[A-Za-z0-9][A-Za-z0-9._-]{0,63}`` (no ``/``), an
-#: agent's scope naming the agent as ``[A-Za-z0-9][A-Za-z0-9._-]{0,252}`` (no ``/`` nor ``:``). An id
-#: of any other form (``org/platform/retention``) could only be an operator's. A POSIX regular
-#: expression, the same in Python and PostgreSQL: migration 0037 holds its own copy (a migration never
-#: imports the application), and a test keeps the two equal.
+#: the write checks of that code made it: its scope's prefix and the writer's local id,
+#: ``[A-Za-z0-9][A-Za-z0-9._-]{0,63}`` (no ``/``), an agent's scope naming the agent in either of
+#: the two spellings dg stored (#433 review, 8): bare, ``[A-Za-z0-9][A-Za-z0-9._-]{0,252}``
+#: (``agent/qa-bot/R1``, ``data_governance/risk/rules/written.py`` at a2b00cf), or qualified by its
+#: Kubernetes namespace, ``<namespace>:<name>`` (``agent/team1:qa-bot/R1``, from 8b03cf3 on, at
+#: schema 0035: ``data_governance/risk/rules/agents.py``), neither part holding a ``/`` nor a
+#: second ``:``. The name's length bound is the bare name's (a little more than a qualified name
+#: could have: it fails closed). An id of any other form (``org/platform/retention``,
+#: ``agent/a/b/c``) could only be an operator's. A POSIX regular expression, the same in Python and
+#: PostgreSQL: migrations 0037 and 0038 hold their own copies (a migration never imports the
+#: application), and a test keeps them equal.
 LEGACY_WRITTEN_ID_PATTERN = (
     r"^(org/[A-Za-z0-9][A-Za-z0-9._-]{0,63}"
-    r"|agent/[A-Za-z0-9][A-Za-z0-9._-]{0,252}/[A-Za-z0-9][A-Za-z0-9._-]{0,63})$"
+    r"|agent/([a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?:)?[A-Za-z0-9][A-Za-z0-9._-]{0,252}"
+    r"/[A-Za-z0-9][A-Za-z0-9._-]{0,63})$"
 )
 _LEGACY_WRITTEN_ID = re.compile(LEGACY_WRITTEN_ID_PATTERN.replace("$", r"\Z"))
 

@@ -223,8 +223,10 @@ the agent named `namespace/name`, the displayed form, or `namespace:name`, sentr
   answered as it is. A record that states no origin (one from before migration 0036, or one an older pod writes
   during the rollout) was written by code that told a written rule by its id, whose complete format an operator's
   rule could not take then, so it is read that way (#420 review 5, 9): a rule whose id is `org/<rule>` or
-  `agent/<agent>/<rule>`, `<rule>` 1 to 64 letters, digits, `.`, `_` or `-` (no `/`) and `<agent>` a bare name of the
-  same characters (no `/` nor `:`), is written (its outcome a block, its sentence quoted), any other an operator's.
+  `agent/<agent>/<rule>`, `<rule>` 1 to 64 letters, digits, `.`, `_` or `-` (no `/`) and `<agent>` either spelling dg
+  stored: a bare name of the same characters (`agent/qa-bot/R1`) or one qualified by its Kubernetes namespace,
+  `<namespace>:<name>` (`agent/team1:qa-bot/R1`, written from schema 0035 on; #433 review, 8), with no `/` and no
+  second `:`, is written (its outcome a block, its sentence quoted), any other an operator's.
   That fails closed: an operator's `org/legacy` in such a record gates as a block, as it did then; an operator's
   `org/platform/retention`, which no written rule could have had, keeps its outcome. Migration 0037 stores that reading in the records already there; a decision cached before
   0036 is not reused (the engine asks OPA again). Right after an upgrade, OPA can still serve
