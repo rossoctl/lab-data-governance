@@ -55,15 +55,19 @@ kubectl_cmd=(kubectl)
 
 compiled="$(mktemp)"
 generated="$(mktemp)"
-trap 'rm -f "$compiled" "$generated"' EXIT
+snapshot="$(mktemp)"
+trap 'rm -f "$compiled" "$generated" "$snapshot"' EXIT
+# One read (#433 review 2, gap 1), as component.py's policy() does: the catalogue is copied once, and that copy is
+# both compiled and published, so an edit to the file between the two never splits the module from its JSON.
+cp -- "$rules" "$snapshot"
 (cd "$repo_root" && "${python_cmd[@]}" -c \
   "import sys; from sentry.data_rules import compile; print(compile.compile_bundle(sys.argv[1]))" \
-  "$rules" > "$compiled")
+  "$snapshot" > "$compiled")
 
 "${kubectl_cmd[@]}" create configmap opa-policy \
   --namespace "$namespace" \
   --from-file="data_governance.rego=$compiled" \
-  --from-file="rules_source.json=$rules" \
+  --from-file="rules_source.json=$snapshot" \
   --dry-run=client -o json > "$generated"
 
 existing="$("${kubectl_cmd[@]}" --namespace "$namespace" get configmap opa-policy --ignore-not-found -o name)"
