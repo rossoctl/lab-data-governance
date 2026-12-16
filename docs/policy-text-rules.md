@@ -415,8 +415,11 @@ Where it is tested:
   the engine and the alerts. If it was set on the API with `kubectl set env`, remove it before applying
   (`kubectl --context "$DG_KUBE_CONTEXT" -n data-governance set env deploy/data-governance-ui RISK_WRITTEN_POLICIES-`), then set it in the
   ConfigMap.
-- `dg.sh component install` (a reinstall too) applies the shipped `dg-risk-settings`, written policies off: set the
-  switch, and any whitelist change, again after it.
+- `dg.sh component install` (a reinstall too) applies the manifests' `dg-risk-settings` (deploy/k8s, or the overlay
+  the installation recorded: `--k8s-dir`/`DG_K8S_DIR`), so set any whitelist change there. The written-policies switch
+  is kept (#433 review 2, 8): a reinstall never changes the mode the installation runs unless it says so,
+  `--written-policies on|off` (recorded for later reinstalls; `manifests` follows the manifests again), and one that
+  would change it otherwise is refused before any change, naming both modes.
 - A destination source is its writer's own name: entries stored under another source name are changed or removed
   only by a writer whose key in `dg-writer-tokens` has that name.
 - Agent policies stored before name agents without a `:` and match no agent until written again (section 1,
@@ -468,7 +471,11 @@ the operator's actual file, never sentry's shipped JSON in its place:
 
 - **With the component installer (either mode).** `./deploy/dg.sh component reinstall --namespace <ns> --no-build
   --rules-source <catalog.json>` (or `DG_RULES_SOURCE=<catalog.json>`) compiles that file into `opa-policy` and
-  restarts the API, the engine, the alerts processor and OPA. The installer records the path: a later reinstall
+  restarts the API, the engine, the alerts processor and OPA. It keeps the installed written-policies mode
+  (#433 review 2, 8): the installer reuses the manifest overlay and the `--written-policies` it recorded, and refuses,
+  before any change, a reinstall whose manifests would change the mode the installation runs (written policies
+  switched on in the live `dg-risk-settings` and stock manifests, say): add `--written-policies on` (or `off`) to say
+  which. The installer records the path: a later reinstall
   without the option compiles the same file again (edit it, then reinstall), and fails if it is gone;
   `--rules-source shipped` restores sentry's catalogue. Without `--rules-source` ever given, the installer publishes
   sentry's shipped catalogue, replacing any edit made to the ConfigMap by hand.
@@ -619,15 +626,14 @@ written policies on, OPA must stop loading `/policies` and its NetworkPolicy (`d
 additive `data-governance-opa-ingress-written-policies`) must admit the API; turning them off, OPA must load
 `/policies` again and drop the written policy the API pushed, which it keeps in memory, and no NetworkPolicy may admit
 the API (`kubectl --context "$DG_KUBE_CONTEXT" -n <ns> delete networkpolicy data-governance-opa-ingress-written-policies` if you applied it). The installer renders both for the mode its manifests say, and a reinstall restarts the API, the
-engine, the alerts processor and OPA. A reinstall applies the manifests' `dg-risk-settings`, so set the value there,
-not only in the live ConfigMap:
+engine, the alerts processor and OPA. Name the mode on the reinstall: it is applied to `dg-risk-settings` and recorded,
+so later reinstalls keep it (#433 review 2, 8):
 
 ```sh
-# 1. RISK_WRITTEN_POLICIES: "on" (or "off") in 38-risk-settings.yaml of the manifests the installer renders
-#    (deploy/k8s, or a copy named by DG_K8S_DIR)
-# 2. re-run the installer for that mode, in the component's namespace
-./deploy/dg.sh component reinstall --namespace <ns> --no-build      # add --for-rossoctl for that mode
-./deploy/dg.sh component status --namespace <ns>
+# re-run the installer for that mode, in the component's context and namespace
+./deploy/dg.sh component reinstall --context "$DG_KUBE_CONTEXT" --namespace <ns> --no-build \
+    --written-policies on      # or off; add --for-rossoctl for that mode
+./deploy/dg.sh component status --context "$DG_KUBE_CONTEXT" --namespace <ns>
 ```
 
 When OPA is already rendered for the mode and only a consumer runs the old one, status prints its restart instead,

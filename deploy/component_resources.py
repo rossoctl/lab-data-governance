@@ -13,6 +13,7 @@ OWNER = "data-governance.io/installation"
 PART_OF = {"app.kubernetes.io/part-of": "data-governance"}
 POSTGRES = "data-governance-postgres"
 RECORD = "dg-installation"
+RISK_SETTINGS = "dg-risk-settings"
 
 
 def namespace_peer(namespace: str, pod: str | None = None) -> dict:
@@ -130,7 +131,8 @@ def load_config(path: str | None) -> dict:
 
 def render(root: Path, args, installation: str, config: dict, *, registry_delivery: bool) -> tuple[list[dict], dict]:
     namespace = args.namespace
-    source = Path(__import__("os").environ.get("DG_K8S_DIR", root / "deploy/k8s"))
+    # The overlay recorded or given (--k8s-dir, #433 review 2, 8), else DG_K8S_DIR, else the stock manifests.
+    source = Path(getattr(args, "k8s_dir", None) or __import__("os").environ.get("DG_K8S_DIR") or root / "deploy/k8s")
     docs = []
     for path in sorted(source.iterdir()):
         if path.suffix in {".yaml", ".yml", ".json"}:
@@ -138,6 +140,13 @@ def render(root: Path, args, installation: str, config: dict, *, registry_delive
     # Namespace and credential creation are lifecycle operations, never a
     # blanket apply that rotates a live DB's password to a placeholder.
     docs = [doc for doc in docs if doc["kind"] not in {"Namespace", "Secret"}]
+    mode = getattr(args, "written_policies", None)
+    if mode is not None:
+        # The mode given (--written-policies) or recorded, in place of the manifests' (#433 review 2, 8).
+        settings = [doc for doc in docs if doc["kind"] == "ConfigMap" and doc["metadata"]["name"] == RISK_SETTINGS]
+        if len(settings) != 1:
+            raise InstallError(f"--written-policies needs the manifests' ConfigMap {RISK_SETTINGS} (38-risk-settings.yaml)")
+        settings[0].setdefault("data", {})["RISK_WRITTEN_POLICIES"] = mode
     if not args.for_rossoctl:
         docs = [doc for doc in docs if doc["kind"] not in {"HTTPRoute", "ReferenceGrant", "NetworkPolicy"}]
         docs.extend(yaml.safe_load_all((root / "deploy/standalone/collector.yaml").read_text()))

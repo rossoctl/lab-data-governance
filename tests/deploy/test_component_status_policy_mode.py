@@ -183,9 +183,8 @@ def test_a_configmap_edit_is_pending_until_all_three_consumers_and_opa_follow(sa
     assert sandbox.probes()[before:] == [probe]
     assert {p.removeprefix("pod/") for p in sandbox.mode_reads()} == {f"{n}-pod" for n in CONSUMERS}
     steps = _printed_steps(result.stdout)
-    assert steps[-1] == ("2. ./deploy/dg.sh component reinstall --namespace data-governance --context test-registry "
-                         "--no-build"), steps
-    assert f'RISK_WRITTEN_POLICIES: "{edited}"' in steps[0]
+    assert steps == [f"./deploy/dg.sh component reinstall --namespace data-governance --context test-registry "
+                     f"--no-build --written-policies {edited}"], steps
     if edited == "on":
         assert "stop loading /policies" in result.stdout and "admit the API" in result.stdout
     else:
@@ -199,9 +198,9 @@ def test_a_configmap_edit_is_pending_until_all_three_consumers_and_opa_follow(sa
     assert f"data-governance-leg-ready loaded {installed}" in result.stdout
     assert f"data-governance-risk-alerts loaded {installed}" in result.stdout
 
-    # The printed steps: the manifests the installer renders say the edited mode, and the installer runs again.
-    overlay = {"DG_K8S_DIR": str(_overlay(tmp_path, "on"))} if edited == "on" else {}
-    assert sandbox.run("component", "reinstall", "--no-build", **overlay).returncode == 0
+    # The printed step: the installer runs again for the edited mode (#433 review 2, 8).
+    done = sandbox.run("component", "reinstall", "--no-build", "--written-policies", edited)
+    assert done.returncode == 0, done.stdout + done.stderr
     result = sandbox.run("component", "status")
     assert result.returncode == 0, result.stdout + result.stderr
     assert "restart pending" not in result.stdout and f"written policies: {edited}" in result.stdout
@@ -283,8 +282,8 @@ def test_the_mode_steps_are_printed_when_the_opa_probe_fails(sandbox, tmp_path):
     assert "OPA has no compiled policy or decision" in result.stdout + result.stderr, "the probe failed"
     assert "restart pending" in result.stdout and "OPA is rendered for off" in result.stdout, result.stdout
     steps = _printed_steps(result.stdout)
-    assert steps[-1] == ("2. ./deploy/dg.sh component reinstall --namespace data-governance --context test-registry "
-                         "--no-build"), steps
+    assert steps == ["./deploy/dg.sh component reinstall --namespace data-governance --context test-registry "
+                     "--no-build --written-policies on"], steps
 
 
 EXTRA = "NetworkPolicy/data-governance/data-governance-opa-ingress-written-policies"
@@ -352,3 +351,49 @@ def test_status_warns_of_records_e53f09a_may_have_misclassified(sandbox):
     assert "this database may hold misclassified written rules: 3 record(s)" in result.stdout
     assert ("kubectl --context test-registry -n data-governance exec deployment/data-governance-ui -- "
             "python -m data_governance.risk.origin_recovery reclassify --yes") in result.stdout
+
+
+# --- a reinstall keeps the installed mode (#433 review 2, 8) ---------------------------------------------
+
+
+def _opa_loads_disk(sandbox) -> bool:
+    opa = sandbox.state()["Deployment/data-governance/opa"]
+    return any((v.get("configMap") or {}).get("name") == "opa-policy"
+               for v in opa["spec"]["template"]["spec"].get("volumes", []))
+
+
+def test_the_documented_catalogue_only_reinstall_keeps_written_policies_on(sandbox, tmp_path):
+    """Written policies on through a manifest overlay (DG_K8S_DIR): the guide's catalogue-only command, which names
+    neither the overlay nor the mode, keeps them on: the installer reuses the overlay it recorded."""
+    _install(sandbox, DG_K8S_DIR=str(_overlay(tmp_path, "on")))
+    catalogue = tmp_path / "catalogue.json"
+    from importlib import resources
+    catalogue.write_text((resources.files("sentry.data") / "rules_source.json").read_text())
+    result = sandbox.run("component", "reinstall", "--namespace", "data-governance", "--no-build",
+                         "--rules-source", str(catalogue))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert sandbox.state()[SETTINGS]["data"]["RISK_WRITTEN_POLICIES"] == "on"
+    assert not _opa_loads_disk(sandbox)
+    status = sandbox.run("component", "status")
+    assert status.returncode == 0 and "written policies: on" in status.stdout, status.stdout + status.stderr
+
+
+def test_a_reinstall_that_would_change_the_mode_is_refused_without_the_flag(sandbox):
+    """Written policies switched on in the live dg-risk-settings, the manifests stock (off): a reinstall without
+    --written-policies is refused before any change, naming both modes and the flag; with the flag it switches,
+    and records it, so a later plain reinstall keeps it."""
+    _install(sandbox)
+    _edit_settings(sandbox, "on")
+    _restart(sandbox, *CONSUMERS)
+    before = sandbox.state()
+    result = sandbox.run("component", "reinstall", "--no-build")
+    assert result.returncode != 0
+    said = result.stdout + result.stderr
+    assert "this reinstall would turn written policies off: the installation runs them on" in said, said
+    assert "--written-policies on to keep the installed mode" in said, said
+    assert sandbox.state() == before, "refused before any change"
+    assert sandbox.run("component", "reinstall", "--no-build", "--written-policies", "on").returncode == 0
+    assert sandbox.state()[SETTINGS]["data"]["RISK_WRITTEN_POLICIES"] == "on" and not _opa_loads_disk(sandbox)
+    again = sandbox.run("component", "reinstall", "--no-build")
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert sandbox.state()[SETTINGS]["data"]["RISK_WRITTEN_POLICIES"] == "on" and not _opa_loads_disk(sandbox)

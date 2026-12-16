@@ -109,6 +109,10 @@ Component options (before or after the verb):
   --gateway-namespace <ns> --gateway-name <name> --timeout <seconds>
   --rules-source <file>  the operator's rule catalogue for opa-policy (default: sentry's
                          shipped one; recorded for reinstalls; 'shipped' restores it)
+  --written-policies on|off|manifests  the written-policies mode (recorded; a reinstall
+                         that would change the installed mode without it is refused)
+  --k8s-dir <dir>        the manifests to render (default deploy/k8s, or DG_K8S_DIR;
+                         recorded for reinstalls; 'stock' restores deploy/k8s)
   --adopt-existing       explicitly take ownership of a legacy DG install
   uninstall --keep-data  retain Postgres PVC and credentials
 
@@ -1774,7 +1778,7 @@ main() {
             --context)
                 [[ $# -ge 2 && -n "$2" ]] || usage_error "--context needs a Kubernetes context"
                 DG_KUBE_CONTEXT="$2"; export DG_KUBE_CONTEXT; shift 2 ;;
-            --bind-address|--otlp-grpc-port|--otlp-http-port|--ui-access|--telemetry-namespace|--storage-class|--storage-size|--image-repo|--image-tag|--config|--kind-cluster|--container-tool|--timeout|--collector-namespace|--collector-configmap|--collector-deployment|--gateway-namespace|--gateway-name|--ui-hostname|--rules-source)
+            --bind-address|--otlp-grpc-port|--otlp-http-port|--ui-access|--telemetry-namespace|--storage-class|--storage-size|--image-repo|--image-tag|--config|--kind-cluster|--container-tool|--timeout|--collector-namespace|--collector-configmap|--collector-deployment|--gateway-namespace|--gateway-name|--ui-hostname|--rules-source|--written-policies|--k8s-dir)
                 [[ $# -ge 2 ]] || usage_error "$1 needs a value"
                 DG_COMPONENT_OPTIONS+=("$1" "$2"); shift 2 ;;
             --push|--adopt-existing)

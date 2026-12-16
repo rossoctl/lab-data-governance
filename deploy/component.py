@@ -104,6 +104,14 @@ def parser() -> argparse.ArgumentParser:
     result.add_argument("--gateway-namespace", type=namespace_name)
     result.add_argument("--gateway-name")
     result.add_argument("--ui-hostname")
+    result.add_argument("--written-policies", choices=["on", "off", "manifests"],
+                        default=os.environ.get("DG_WRITTEN_POLICIES") or None,
+                        help="the written-policies mode to install (dg-risk-settings' RISK_WRITTEN_POLICIES); recorded, "
+                             "so a reinstall keeps it; 'manifests' follows the rendered manifests' value. Without it, a "
+                             "reinstall that would change the installed mode is refused")
+    result.add_argument("--k8s-dir", default=os.environ.get("DG_K8S_DIR") or None,
+                        help="the manifests to render (default deploy/k8s); recorded, so a reinstall keeps the overlay; "
+                             "'stock' restores deploy/k8s")
     result.add_argument("--rules-source", default=os.environ.get("DG_RULES_SOURCE"),
                         help="the operator's rule catalogue (JSON) to compile into opa-policy in place of sentry's "
                              "shipped one; recorded, so a reinstall keeps it; 'shipped' restores sentry's")
@@ -154,10 +162,16 @@ DEFAULTS = {
     "gateway_name": "http", "ui_hostname": None, "storage_class": None,
     # The operator's catalogue file (--rules-source), None for sentry's shipped one (#433 review, 10).
     "rules_source": None,
+    # The manifest overlay (--k8s-dir, DG_K8S_DIR), None for deploy/k8s, and the written-policies mode given
+    # explicitly (--written-policies), None to follow the manifests: a reinstall keeps both (#433 review 2, 8).
+    "k8s_dir": None,
+    "written_policies": None,
 }
 
 
 def settings(args, saved: dict) -> None:
+    # Whether this invocation states the mode itself, not only through the record (#433 review 2, 8).
+    args.explicit_written_policies = getattr(args, "written_policies", None) is not None
     previous = saved.get("settings", {})
     for key, default in DEFAULTS.items():
         if getattr(args, key) is None:
@@ -171,6 +185,18 @@ def settings(args, saved: dict) -> None:
         if changed:
             raise InstallError("changing recorded shared targets (" + ", ".join(changed) +
                                ") requires component uninstall --for-rossoctl --keep-data before reinstalling with the new target options")
+    if args.written_policies == "manifests":
+        args.written_policies = None
+    if args.k8s_dir == "stock":
+        args.k8s_dir = None
+    elif args.k8s_dir is not None:
+        args.k8s_dir = os.path.abspath(args.k8s_dir)
+        if not os.path.isdir(args.k8s_dir):
+            if args.action in {"install", "reinstall"}:
+                raise InstallError(f"the manifest overlay {args.k8s_dir} (--k8s-dir or DG_K8S_DIR, or the one the "
+                                   "installation recorded) is not a directory; pass the overlay, or --k8s-dir stock")
+            print(f"note: the recorded manifest overlay {args.k8s_dir} is gone; reading deploy/k8s", file=sys.stderr)
+            args.k8s_dir = None
     if args.rules_source == "shipped":
         args.rules_source = None
     elif args.rules_source is not None:
@@ -500,11 +526,11 @@ def mode_transition_steps(args, configured: bool, running: dict[str, bool], opa:
                     f"NetworkPolicy ({OPA_INGRESS}) admits leg-ready alone")
         flags = " --for-rossoctl" if getattr(args, "for_rossoctl", False) else ""
         return first + [
-            f"to finish turning written policies {target}: {what}. Re-run the installer for that mode, which renders "
-            "OPA and its ingress for it and restarts the API, the engine, the alerts processor and OPA:",
-            f'  1. set RISK_WRITTEN_POLICIES: "{target}" in 38-risk-settings.yaml of the manifests the installer '
-            "renders (deploy/k8s, or $DG_K8S_DIR): a reinstall applies that value to dg-risk-settings",
-            f"  2. ./deploy/dg.sh component reinstall --namespace {namespace}{flags}{context} --no-build",
+            f"to finish turning written policies {target}: {what}. Re-run the installer for that mode, which applies it "
+            "to dg-risk-settings, renders OPA and its ingress for it, records it for later reinstalls, and restarts "
+            "the API, the engine, the alerts processor and OPA:",
+            f"  ./deploy/dg.sh component reinstall --namespace {namespace}{flags}{context} --no-build "
+            f"--written-policies {target}",
         ]
     # One list names the deployments both in the prose and in the command (#433 review 2, 7): each consumer still
     # on the old mode, and OPA only when switching off.
@@ -702,8 +728,31 @@ class Installation:
             return
         raise InstallError(f"{doc['kind']}/{doc['metadata']['name']} is not owned by this installation; preserve it or explicitly --adopt-existing for legacy DG resources")
 
+    def check_mode(self) -> None:
+        """A reinstall never changes the installed written-policies mode unless this invocation says so
+        (``--written-policies``; #433 review 2, 8): a catalogue-only reinstall keeps the mode it found. The
+        installed mode is the live API's (:func:`installed_written_policies`); with no API Deployment (a fresh or
+        retained installation) there is none to keep."""
+        args = self.args
+        if args.explicit_written_policies or not self.kube.get("deployment", API, args.namespace):
+            return
+        try:
+            installed = installed_written_policies(self.kube, args.namespace)
+        except InstallError as exc:
+            raise InstallError(f"{exc}; pass --written-policies on|off to state the mode to install") from exc
+        rendered = written_policies_on(self.docs)
+        if installed != rendered:
+            word = {True: "on", False: "off"}
+            source = (f"the recorded --written-policies {args.written_policies}" if args.written_policies
+                      else f"the manifests it renders ({args.k8s_dir or 'deploy/k8s'})")
+            raise InstallError(
+                f"this reinstall would turn written policies {word[rendered]}: the installation runs them "
+                f"{word[installed]} (dg-risk-settings), and {source} say {word[rendered]}. Pass --written-policies "
+                f"{word[installed]} to keep the installed mode, or --written-policies {word[rendered]} to change it")
+
     def install(self) -> None:
         args, kube = self.args, self.kube
+        self.check_mode()
         existing = self.preflight()
         images = Images(kube, kind_cluster=args.kind_cluster, tool=args.container_tool,
                         no_build=args.no_build, push=args.push)

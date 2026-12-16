@@ -75,8 +75,10 @@ refused (403) and the API logs why; reads need no token.
 
 Upgrading: `RISK_WRITTEN_POLICIES` now lives in ConfigMap `dg-risk-settings`. If it was set with
 `kubectl set env`, remove it first (`kubectl -n data-governance set env deploy/data-governance-ui
-RISK_WRITTEN_POLICIES-`). A reinstall resets `dg-risk-settings` to its shipped values (written policies
-off), and destination entries stored under a source name need a writer key of that name in
+RISK_WRITTEN_POLICIES-`). A reinstall applies the manifests' `dg-risk-settings` but keeps the installed
+written-policies mode: it reuses the recorded manifest overlay (`--k8s-dir`, `DG_K8S_DIR`; `stock` restores
+deploy/k8s) and `--written-policies on|off`, and refuses a reinstall that would change the mode unless
+`--written-policies` says so. Destination entries stored under a source name need a writer key of that name in
 `dg-writer-tokens` to be changed ([policy-text-rules.md](policy-text-rules.md)).
 
 To change a recorded shared collector or Gateway target, first uninstall with
@@ -211,7 +213,7 @@ gets its own collector exporter/pipeline and route, preserving other users.
 `--rules-source <catalog.json>` (or `DG_RULES_SOURCE`) compiles the operator's rule
 catalogue into the `opa-policy` ConfigMap in place of sentry's shipped one. The
 installer records the path, so a later reinstall compiles that file again;
-`--rules-source shipped` restores sentry's. See docs/policy-text-rules.md,
+`--rules-source shipped` restores sentry's; it keeps the installed written-policies mode. See docs/policy-text-rules.md,
 "Publishing an edited operator catalogue".
 
 Standalone workloads send OTLP to
