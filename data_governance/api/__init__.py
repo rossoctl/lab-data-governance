@@ -58,6 +58,7 @@ import contextlib
 import dataclasses
 import datetime as dt
 import json
+import logging
 import threading
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -740,6 +741,13 @@ async def _lifespan(app: Starlette) -> AsyncIterator[None]:
     hub.start(asyncio.get_running_loop())
     stop_watch = threading.Event()
     watch = None
+    if app.state.publish_written_rules:
+        try:
+            # With written policies off or on: an operator catalogue's bare agent names match nothing.
+            catalog.log_bare_agent_names()
+        except Exception as exc:  # noqa: BLE001 — a log line only
+            logging.getLogger(__name__).warning("rule catalogue: could not look for bare agent names (%s)",
+                                                type(exc).__name__)
     if risk_config.WRITTEN_POLICIES and app.state.publish_written_rules:
         from data_governance.risk.rules import written  # noqa: PLC0415
 

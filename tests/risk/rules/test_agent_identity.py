@@ -606,3 +606,38 @@ def test_two_answers_from_one_revision_are_cached(configured_db) -> None:
     decision, _tier = _decide_with(opa, evidence)
     assert opa.asked == [False, True]
     assert decision.enforcement_type == "block" and _cached_rows(configured_db) == 1
+
+
+def test_bare_agent_names_in_the_operator_catalogue_are_logged_at_start(tmp_path, monkeypatch, caplog) -> None:
+    """#420 review 5, 12: an operator catalogue (RISK_RULES_SOURCE) naming agents bare compiles, but the engine names
+    an agent namespace:name with written policies off or on, so its processing_agents conditions match nothing.
+    The API's start logs them, with the namespace:name spelling and the recompile and publish; a catalogue that
+    names agents so logs nothing."""
+    from starlette.testclient import TestClient
+
+    from data_governance.api import build_app
+    from data_governance.risk.rules import catalog
+
+    source = catalog.load_rules_source()
+    rule = {**source["rules"][0], "rule_id": "OP-1", "processing_agents": [{"agent_name": "qa-bot"},
+                                                                          {"agent_name": "team1:ok"}],
+            "unless": {"processing_agents": ["support-bot", "team1:fine"]}}
+    path = tmp_path / "catalog.json"
+    path.write_text(json.dumps({**source, "rules": [*source["rules"], rule]}))
+    monkeypatch.setattr(catalog, "_RULES_SOURCE", path)
+    for mode in (False, True):
+        monkeypatch.setattr(config, "WRITTEN_POLICIES", mode)
+        monkeypatch.setattr("data_governance.risk.rules.written.publish_stored_in_background", lambda: None)
+        monkeypatch.setattr("data_governance.risk.rules.written.watch_published_policy", lambda _stop: None)
+        caplog.clear()
+        with caplog.at_level(logging.WARNING), TestClient(build_app()):
+            pass
+        assert "agent name(s) in processing_agents have no namespace (qa-bot, support-bot)" in caplog.text, mode
+        assert "namespace:name" in caplog.text and "recompile and publish" in caplog.text
+    assert catalog.log_bare_agent_names() == ["qa-bot", "support-bot"]
+    path.write_text(json.dumps(source))
+    catalog.reload()
+    caplog.clear()
+    with caplog.at_level(logging.WARNING):
+        assert catalog.log_bare_agent_names() == []
+    assert "have no namespace" not in caplog.text

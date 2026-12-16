@@ -406,6 +406,15 @@ Where it is tested:
   only by a writer whose key in `dg-writer-tokens` has that name.
 - Agent policies stored before name agents without a `:` and match no agent until written again (section 1,
   "Agents").
+- **An operator's catalogue file** (`RISK_RULES_SOURCE`, #420 review 5, 12). The engine now names a flow's agents by
+  their verified identity, `namespace:name`, with written policies off or on. A catalogue whose rules name agents
+  bare (`"processing_agents": [{"agent_name": "qa-bot"}]`, or `"unless": {"processing_agents": ["qa-bot"]}`) still
+  compiles, but those conditions silently match no agent: a positive one stops firing, an exemption stops exempting.
+  In the raw catalogue JSON spell each agent `namespace:name` (`{"agent_name": "team1:qa-bot"}`,
+  `["team1:qa-bot"]`; the `/` form the write API takes is not read here), then recompile and publish it
+  (`deploy/create-opa-configmap.sh <catalog.json>`, or the component installer) and restart the API so it serves
+  the same file. The API logs every bare agent name of the configured catalogue at start (`rule catalogue (...): N
+  agent name(s) in processing_agents have no namespace`).
 
 ## 5. The scenario fixtures
 

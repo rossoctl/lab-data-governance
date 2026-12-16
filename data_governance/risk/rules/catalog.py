@@ -22,6 +22,7 @@ with ``monkeypatch.setattr(catalog, "_RULES_SOURCE", path)``. A missing file rai
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
@@ -34,6 +35,7 @@ from data_governance.risk import config
 
 __all__ = [
     "CatalogUnavailable",
+    "log_bare_agent_names",
     "rules_source",
     "load_rules_source",
     "bundle_version",
@@ -74,6 +76,23 @@ def load_rules_source() -> dict[str, Any]:
         else:
             hint = "the test points the catalogue at a file that is not there"
         raise CatalogUnavailable(f"rule catalog not found at {source}: {hint}") from None
+
+
+def log_bare_agent_names() -> list[str]:
+    """Log, once at start, the agent names of the configured operator catalogue (:func:`load_rules_source`:
+    ``RISK_RULES_SOURCE``, else the shipped one) that are no workload identity (#420 review 5, 12,
+    :func:`.agents.catalogue_bare_names`): they compile, but match no agent, with written policies off or on,
+    until spelled ``namespace:name`` and the catalogue is recompiled and published. The names found."""
+    from data_governance.risk.rules import agents  # noqa: PLC0415
+
+    names = agents.catalogue_bare_names(load_rules_source())
+    if names:
+        logging.getLogger(__name__).warning(
+            "rule catalogue (%s): %d agent name(s) in processing_agents have no namespace (%s) and match no agent: "
+            "the engine names an agent namespace:name; spell them so in the catalogue JSON, then recompile and "
+            "publish it (deploy/create-opa-configmap.sh; docs/policy-text-rules.md, Upgrading)",
+            rules_source() or "the shipped catalogue", len(names), ", ".join(n[:64] for n in names[:20]))
+    return names
 
 
 def effective_rules_source(tx: Any = None) -> dict[str, Any]:
