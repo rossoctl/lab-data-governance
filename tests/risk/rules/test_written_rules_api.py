@@ -480,3 +480,52 @@ def test_independent_errors_in_one_rule_are_all_returned(client):
     errors = response.json()["errors"]
     assert any("source_text" in e for e in errors), errors
     assert any("NOT-A-TAG" in e for e in errors), errors
+
+
+@pytest.fixture()
+def clashing_catalogue(tmp_path, monkeypatch):
+    """The operator's catalogue with a rule named agent/team-a:bot/R1: team-a/bot's R1 clashes with it."""
+    import copy
+    import json
+
+    from sentry.data_rules import catalog as sentry_catalog
+
+    from data_governance.risk.rules import catalog
+
+    source = copy.deepcopy(sentry_catalog.load_rules_source(None))
+    source["rules"].append({**copy.deepcopy(source["rules"][0]), "rule_id": "agent/team-a:bot/R1"})
+    path = tmp_path / "rules_source.json"
+    path.write_text(json.dumps(source))
+    monkeypatch.setattr(catalog, "_RULES_SOURCE", path)
+
+
+def test_a_collision_and_another_rule_s_shape_error_come_back_in_one_422(client, clashing_catalogue):
+    """overnight r3, 2 (round-3 repro test_r3_compile_stage_422): a compile-stage error (a rule id clashing with an
+    operator's catalogue rule) is returned beside another rule's write-check error, not only once that is fixed;
+    nothing is stored."""
+    agent = "team-a/bot"
+    bad = _rule("R2", unknown_field=1)
+    response = client.put(_agent_path(agent), json=_write(_rule("R1"), bad, scope=_agent_scope(agent)))
+    assert response.status_code == 422, response.text
+    errors = response.json()["errors"]
+    assert any(e.startswith("rules[1]") for e in errors), errors
+    assert sum("names a written rule and an operator" in e for e in errors) == 1, errors
+    assert client.get(_agent_path(agent)).status_code == 404
+    # The collision alone is refused as before, and the clash fixed the write is taken.
+    alone = client.put(_agent_path(agent), json=_write(_rule("R1"), scope=_agent_scope(agent)))
+    assert alone.status_code == 422 and any("names a written rule" in e for e in alone.json()["errors"])
+    assert client.put(_agent_path(agent), json=_write(_rule("R3"), scope=_agent_scope(agent))).status_code == 200
+
+
+def test_a_collision_comes_back_beside_an_agent_naming_error(client, clashing_catalogue):
+    """overnight r3, 2: on the route's own error path (an exempt agent named otherwise than namespace/name), the
+    compile stage's reasons for the well-formed rules are returned too."""
+    agent = "team-a/bot"
+    bare = _rule("R2")
+    bare["unless"] = {"processing_agents": ["qa-bot"]}  # not namespace/name
+    response = client.put(_agent_path(agent), json=_write(_rule("R1"), bare, scope=_agent_scope(agent)))
+    assert response.status_code == 422, response.text
+    errors = response.json()["errors"]
+    assert any("namespace/name" in e for e in errors), errors
+    assert any("names a written rule and an operator" in e for e in errors), errors
+    assert client.get(_agent_path(agent)).status_code == 404

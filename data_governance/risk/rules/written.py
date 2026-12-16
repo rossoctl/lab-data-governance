@@ -77,6 +77,7 @@ __all__ = [
     "compile_composed",
     "store",
     "write",
+    "refusals",
     "stored",
     "effective_policy",
     "quoted",
@@ -139,6 +140,14 @@ def write(body: Any, *, scope_kind: str, agent_name: str = "", base_url: str | N
     new = composed.stored(scope_kind, agent_name)
     assert new is not None
     return new
+
+
+def refusals(body: Any, *, scope_kind: str, agent_name: str = "") -> list[str]:
+    """Every reason :func:`write` refuses *body*, nothing composed into what is stored, published or
+    kept (sentry's ``refusals``): the write check's, and the compile stage's (a rule id that names
+    a written rule and an operator's catalogue rule, say) for the rules that pass it, composed
+    with what is stored (overnight r3, 2). :func:`write` refuses with the same reasons."""
+    return store().refusals(body, scope_kind=scope_kind, agent_name=agent_name)
 
 
 # What every stored row is, in one digest: any write (sentry's upsert sets written_at, and

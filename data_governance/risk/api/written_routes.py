@@ -89,13 +89,12 @@ def _write_owned(body: dict, *, writer: str, scope_kind: str, agent_name: str) -
 
 
 def _write_errors(body: dict, writer: str, scope_kind: str, agent_name: str, known: list[str]) -> list[str]:
-    """The write check's reasons for *body* (sentry's ``check_write``: shape, schema, scope), but
-    those already in *known*; nothing is composed, published or stored."""
-    try:
-        written.check_write({**body, "writer": writer}, scope_kind=scope_kind, agent_name=agent_name)
-    except written.WriteRefused as exc:
-        return [e for e in exc.errors if e not in known]
-    return []
+    """The reasons a write refuses *body* (:func:`written.refusals`: the write check's, shape,
+    schema, scope, and the compile stage's for the rules that pass it, a rule id clashing with the
+    catalogue's, say; overnight r3, 2), but those already in *known*; nothing is published or
+    stored."""
+    return [e for e in written.refusals({**body, "writer": writer}, scope_kind=scope_kind, agent_name=agent_name)
+            if e not in known]
 
 
 async def _body(request: Request) -> Any:
