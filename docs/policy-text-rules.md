@@ -364,9 +364,13 @@ Endpoints: `GET /risk/destinations` lists every entry with its source; `PUT /ris
 `GET /risk/destinations/resolve?host=` returns the destination dg would fill for a host, and the entry that decided it.
 The operator's source is the file (sentry's shipped `destinations.json`, `sentry/data/`, or
 `RISK_DESTINATIONS_SOURCE`) and is not written through the API. Written entries are stored in `destination_entries`;
-the risk engine reads them within `RISK_DESTINATIONS_TTL_SECONDS` (5) of a write. An edit of the operator's file (a
-ConfigMap update included) reaches `/resolve` and the engine within the same TTL, with written policies off or on: the
-file is read again at a refresh when it changed (#420 review 5, 11).
+the risk engine reads them within `RISK_DESTINATIONS_TTL_SECONDS` (5) of a write. With `RISK_DESTINATIONS_SOURCE` set,
+an edit of that file (a ConfigMap update, or an in-place edit) reaches `/resolve` and the engine within the same TTL,
+with written policies off or on: the file is read again at a refresh when its identity, size, modification time or
+change time changed (#420 review 5, 11; #433 review, 6). Live edits take that explicit setting: with it unset, the
+operator's entries are sentry's shipped `destinations.json`, part of the installed package, read once, on first use, and
+kept (editing a file inside the installed package is not a supported workflow; #433 review, 11). To change the
+operator's entries, set `RISK_DESTINATIONS_SOURCE` to your own copy of that file.
 
 ## 4. Mask, redact, require approval and escalate
 
