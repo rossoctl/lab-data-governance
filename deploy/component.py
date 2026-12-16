@@ -506,15 +506,16 @@ def mode_transition_steps(args, configured: bool, running: dict[str, bool], opa:
             "renders (deploy/k8s, or $DG_K8S_DIR): a reinstall applies that value to dg-risk-settings",
             f"  2. ./deploy/dg.sh component reinstall --namespace {namespace}{flags}{context} --no-build",
         ]
-    stale = [name for name in CONSUMERS if running.get(name) is not configured]
-    restart = [f"deployment/{name}" for name in stale] + ([] if configured else [f"deployment/{OPA}"])
-    if not stale and configured:
+    # One list names the deployments both in the prose and in the command (#433 review 2, 7): each consumer still
+    # on the old mode, and OPA only when switching off.
+    restart = [name for name in CONSUMERS if running.get(name) is not configured] + ([] if configured else [OPA])
+    if not restart:
         return first
-    who = ", ".join(stale)
+    who = ", ".join("OPA" if name == OPA else name for name in restart)
     return first + [
-        f"to finish turning written policies {target}: restart " + (who + ", and OPA" if who else "OPA")
-        + ("" if configured else ", which keeps the written policy the API pushed in memory") + ":",
-        f"  kubectl{context} -n {namespace} rollout restart " + " ".join(restart),
+        f"to finish turning written policies {target}: restart {who}"
+        + (", which keeps the written policy the API pushed in memory" if OPA in restart else "") + ":",
+        f"  kubectl{context} -n {namespace} rollout restart " + " ".join(f"deployment/{name}" for name in restart),
     ]
 
 

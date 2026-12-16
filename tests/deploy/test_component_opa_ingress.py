@@ -206,3 +206,29 @@ def test_a_leftover_policy_unrelated_to_opa_is_never_named_for_deletion(componen
 
     rendering = component.opa_rendering(Kube(), "data-governance")
     assert rendering.mode is False and rendering.extra_grant is False
+
+
+@pytest.mark.parametrize("configured, stale", [
+    (True, ["data-governance-risk-alerts"]),
+    (True, ["data-governance-leg-ready", "data-governance-risk-alerts"]),
+    (False, ["data-governance-risk-alerts"]),
+    (False, []),
+])
+def test_the_restart_prose_names_exactly_what_the_command_restarts(component, configured, stale):
+    """#433 review 2, 7: switching on with only the alerts stale, the prose names the alerts alone, as the command
+    restarts them alone; OPA is named, and restarted, only when switching off."""
+    running = {name: (configured if name not in stale else not configured) for name in component.CONSUMERS}
+    args = types.SimpleNamespace(namespace="dg", context="ctx")
+    prose, command = component.mode_transition_steps(args, configured, running, configured)
+    restarted = command.split(" rollout restart ")[1].split()
+    assert command.startswith("  kubectl --context ctx -n dg rollout restart ")
+    expected = stale + ([] if configured else ["opa"])
+    assert restarted == [f"deployment/{name}" for name in expected]
+    named = prose.removeprefix(f"to finish turning written policies {'on' if configured else 'off'}: restart ")
+    named = named.split(", which keeps")[0].rstrip(":")
+    assert named.split(", ") == ["OPA" if n == "opa" else n for n in expected], prose
+
+
+def test_nothing_to_restart_when_every_consumer_is_on_the_mode_switching_on(component):
+    running = dict.fromkeys(component.CONSUMERS, True)
+    assert component.mode_transition_steps(types.SimpleNamespace(namespace="dg"), True, running, True) == []
