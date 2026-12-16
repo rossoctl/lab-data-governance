@@ -79,7 +79,10 @@ sentry as parameters.
   `label_lineage/{units,value,summary}`) are re-exports of sentry's; dg's own code
   imports sentry directly. A test patches sentry's module (`sentry.classification.verdict`,
   `sentry.data_rules.opa`, ...), never the re-export: patching a re-export changes
-  nothing sentry calls.
+  nothing sentry calls. One keeps dg's default: `risk/rules/compile.compile_bundle()` with
+  no path compiles dg's configured catalogue (`RISK_RULES_SOURCE`, as `risk/rules/catalog.py`
+  selects it), as it did before the move; sentry's `compile_bundle()` with no path is sentry's
+  packaged catalogue. With a path, both compile that file.
 - **What dg keeps beside sentry's halves:** `risk/rules/catalog.py` (which catalogue:
   `RISK_RULES_SOURCE`), `risk/rules/written.py` (sentry's Postgres rule store on dg's
   pool, publishing on dg's OPA settings, the start-up publish and how the verdict
