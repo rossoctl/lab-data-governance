@@ -218,10 +218,12 @@ the agent named `namespace/name`, the displayed form, or `namespace:name`, sentr
   stores it with the decision and the record (migration 0036). Whether a written rule fired is read from that, never
   from the id: an operator's catalogue may name a rule `org/legacy`, with written policies off or on, and its outcome is
   answered as it is. A record that states no origin (one from before migration 0036, or one an older pod writes
-  during the rollout) was written by code that told a written rule by its key's prefix, which an operator's rule could
-  not take then, so it is read that way: a rule keyed `org/...` or `agent/...` is written (its outcome a block, its
-  sentence quoted), any other an operator's. That fails closed: an operator's `org/legacy` in such a record gates as a
-  block, as it did then. Migration 0037 stores that reading in the records already there; a decision cached before
+  during the rollout) was written by code that told a written rule by its id, whose complete format an operator's
+  rule could not take then, so it is read that way (#420 review 5, 9): a rule whose id is `org/<rule>` or
+  `agent/<agent>/<rule>`, `<rule>` 1 to 64 letters, digits, `.`, `_` or `-` (no `/`) and `<agent>` a bare name of the
+  same characters (no `/` nor `:`), is written (its outcome a block, its sentence quoted), any other an operator's.
+  That fails closed: an operator's `org/legacy` in such a record gates as a block, as it did then; an operator's
+  `org/platform/retention`, which no written rule could have had, keeps its outcome. Migration 0037 stores that reading in the records already there; a decision cached before
   0036 is not reused (the engine asks OPA again). Right after an upgrade, OPA can still serve
   the policy the previous sentry compiled, which states no origins and no `policy_revision`, until the API
   republishes: with written policies on, its literal `block` is the decision (not cached: whatever its rules' origins,

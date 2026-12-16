@@ -65,7 +65,9 @@ def test_0037_fills_each_existing_record_by_its_keys_prefix(pg_dsn: str, monkeyp
     monkeypatch.setenv("DATABASE_URL", pg_dsn)
     cfg = _alembic_config()
     command.upgrade(cfg, "0035_decision_sentences")
-    _insert_record(pg_dsn, "ix-written", "{org/R1,DG-001,agent/team1:bot/R2}")
+    _insert_record(pg_dsn, "ix-written", "{org/R1,DG-001,agent/bot/R2}")
+    # #420 review 5, 9: ids no written rule could have had are an operator's.
+    _insert_record(pg_dsn, "ix-operator", "{org/platform/retention,agent/team1:bot/R2,agent/a/b/c,org/}")
     _insert_record(pg_dsn, "ix-none", "{}")
     command.upgrade(cfg, "0036_rule_origins")
     _insert_record(pg_dsn, "ix-stated", "{org/legacy}", '{"org/legacy": "operator"}')
@@ -74,10 +76,49 @@ def test_0037_fills_each_existing_record_by_its_keys_prefix(pg_dsn: str, monkeyp
     with psycopg.connect(pg_dsn) as conn:
         got = dict(conn.execute("SELECT interaction_id, rule_origins FROM interaction_risk_records").fetchall())
     assert got == {
-        "ix-written": {"org/R1": "written", "DG-001": "operator", "agent/team1:bot/R2": "written"},
+        "ix-written": {"org/R1": "written", "DG-001": "operator", "agent/bot/R2": "written"},
+        "ix-operator": {"org/platform/retention": "operator", "agent/team1:bot/R2": "operator",
+                        "agent/a/b/c": "operator", "org/": "operator"},
         "ix-none": {},
         "ix-stated": {"org/legacy": "operator"},
         "ix-null": {"org/R3": "written"},
     }
     command.downgrade(cfg, "0036_rule_origins")  # leaves the filled origins
     command.upgrade(cfg, "head")
+
+
+def _migration_0037():
+    import importlib.util
+    from pathlib import Path
+
+    import data_governance.db.migrations as migrations
+
+    path = Path(migrations.__file__).parent / "versions" / "2026_12_15_0037_backfill_rule_origins.py"
+    spec = importlib.util.spec_from_file_location("_m0037", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_0037_reads_a_written_id_by_the_readers_own_format() -> None:
+    """#420 review 5, 9: the backfill and the live reader (refusal.legacy_written_id) hold one format."""
+    from data_governance.risk.refusal import LEGACY_WRITTEN_ID_PATTERN
+
+    assert _migration_0037()._WRITTEN_ID == LEGACY_WRITTEN_ID_PATTERN
+
+
+@pytest.mark.parametrize("rule_id, written", [
+    ("org/R1", True), ("org/a.b_c-9", True), ("agent/bot/R2", True), ("agent/my-agent.v2/R_3", True),
+    ("org/" + "x" * 64, True), ("org/" + "x" * 65, False),
+    ("org/platform/retention", False), ("agent/team1:bot/R2", False), ("agent/team1/bot/R2", False),
+    ("org/", False), ("org/-x", False), ("agent/bot/", False), ("agent//R1", False), ("org/R1\n", False),
+    ("DG-001", False), ("Org/R1", False), ("organisation/R1", False),
+])
+def test_the_legacy_written_id_format_in_python_and_postgres(pg_dsn: str, rule_id: str, written: bool) -> None:
+    """#420 review 5, 9: the complete format of a written rule's id at a2b00cf, the same in Python (the reader) and
+    in PostgreSQL (0037's backfill)."""
+    from data_governance.risk.refusal import LEGACY_WRITTEN_ID_PATTERN, legacy_written_id
+
+    assert legacy_written_id(rule_id) is written
+    with psycopg.connect(pg_dsn) as conn:
+        assert conn.execute("SELECT %s ~ %s", (rule_id, LEGACY_WRITTEN_ID_PATTERN)).fetchone()[0] is written

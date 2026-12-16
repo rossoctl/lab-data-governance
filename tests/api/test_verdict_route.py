@@ -379,7 +379,12 @@ def test_a_rule_is_told_written_by_its_origin_never_its_id(serve, configured_db)
              ("00000000000000b2", "{DG-001}", {"DG-001": "written"}, "block"),
              ("00000000000000b3", "{org/R1}", None, "block"),
              ("00000000000000b4", "{DG-001}", None, "mask"),
-             ("00000000000000b5", "{org/legacy}", None, "block")]
+             ("00000000000000b5", "{org/legacy}", None, "block"),
+             # #420 review 5, 9: an id no written rule could have had (a "/" in its local id, a ":" in its
+             # agent's name) is an operator's, whatever its prefix; agent/<agent>/<rule> is written.
+             ("00000000000000b6", "{org/platform/retention}", None, "mask"),
+             ("00000000000000b7", "{agent/team1:bot/R2}", None, "mask"),
+             ("00000000000000b8", "{agent/bot/R2}", None, "block")]
     for exchange, rules, origins, _ in cases:
         iid = _interaction_id(_TRACE, exchange)
         _seed(configured_db, iid=iid, exchange=exchange)

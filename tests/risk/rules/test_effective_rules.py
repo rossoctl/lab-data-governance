@@ -194,6 +194,9 @@ def test_an_operator_rule_may_take_a_written_rule_s_prefix(tmp_path, monkeypatch
     # did (#420 review 4, 7); an operator's org/legacy gates as a block then, fail closed.
     (["org/legacy"], None, "mask", "block"),
     (["DG-001"], None, "mask", "mask"),
+    # #420 review 5, 9: by the complete format a written rule's id had, not the prefix alone.
+    (["org/platform/retention"], None, "mask", "mask"),
+    (["agent/bot/R2"], None, "mask", "block"),
     (["org/R1"], {"org/R1": "written"}, "mask", "block"),     # a written rule's soft outcome is a block
     (["agent/team1:bot/R1", "DG-001"], {"agent/team1:bot/R1": "written", "DG-001": "operator"}, "mask", "block"),
     (["R1"], {"R1": "written"}, "allow", "block"),            # by its origin, whatever its id
