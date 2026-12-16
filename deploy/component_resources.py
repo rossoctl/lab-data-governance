@@ -132,8 +132,9 @@ def load_config(path: str | None) -> dict:
 
 def render(root: Path, args, installation: str, config: dict, *, registry_delivery: bool) -> tuple[list[dict], dict]:
     namespace = args.namespace
-    # The overlay recorded or given (--k8s-dir, #433 review 2, 8), else DG_K8S_DIR, else the stock manifests.
-    source = Path(getattr(args, "k8s_dir", None) or __import__("os").environ.get("DG_K8S_DIR") or root / "deploy/k8s")
+    # The overlay settings() resolved (--k8s-dir, else DG_K8S_DIR, else the one recorded; #433 review 2, 8), else the
+    # stock manifests: never DG_K8S_DIR again here, so --k8s-dir stock renders deploy/k8s, as it records (overnight r1, 4).
+    source = Path(getattr(args, "k8s_dir", None) or root / "deploy/k8s")
     docs = []
     for path in sorted(source.iterdir()):
         if path.suffix in {".yaml", ".yml", ".json"}:

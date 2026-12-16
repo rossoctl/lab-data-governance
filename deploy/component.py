@@ -109,9 +109,10 @@ def parser() -> argparse.ArgumentParser:
                         help="the written-policies mode to install (dg-risk-settings' RISK_WRITTEN_POLICIES); recorded, "
                              "so a reinstall keeps it; 'manifests' follows the rendered manifests' value. Without it, a "
                              "reinstall that would change the installed mode is refused")
-    result.add_argument("--k8s-dir", default=os.environ.get("DG_K8S_DIR") or None,
-                        help="the manifests to render (default deploy/k8s); recorded, so a reinstall keeps the overlay; "
-                             "'stock' restores deploy/k8s")
+    # DG_K8S_DIR is read in settings() alone (overnight r1, 4).
+    result.add_argument("--k8s-dir",
+                        help="the manifests to render (default DG_K8S_DIR, else the recorded overlay, else deploy/k8s); "
+                             "recorded, so a reinstall keeps the overlay; 'stock' restores deploy/k8s")
     result.add_argument("--rules-source", default=os.environ.get("DG_RULES_SOURCE"),
                         help="the operator's rule catalogue (JSON) to compile into opa-policy in place of sentry's "
                              "shipped one; recorded, so a reinstall keeps it; 'shipped' restores sentry's")
@@ -173,6 +174,10 @@ def settings(args, saved: dict) -> None:
     # Whether this invocation states the mode itself, not only through the record (#433 review 2, 8).
     args.explicit_written_policies = getattr(args, "written_policies", None) is not None
     previous = saved.get("settings", {})
+    # The overlay: --k8s-dir, else DG_K8S_DIR, else the recorded one. The one place the variable is read, so what is
+    # recorded is what render() reads (overnight r1, 4): --k8s-dir stock means deploy/k8s, DG_K8S_DIR set or not.
+    if getattr(args, "k8s_dir", None) is None:
+        args.k8s_dir = os.environ.get("DG_K8S_DIR") or None
     for key, default in DEFAULTS.items():
         if getattr(args, key) is None:
             setattr(args, key, previous.get(key, default))

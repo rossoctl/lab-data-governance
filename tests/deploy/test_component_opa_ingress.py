@@ -19,8 +19,9 @@ def resources(monkeypatch):
     return importlib.import_module("component_resources")
 
 
-def _args(for_rossoctl: bool) -> types.SimpleNamespace:
+def _args(for_rossoctl: bool, k8s_dir: Path | None = None) -> types.SimpleNamespace:
     return types.SimpleNamespace(
+        k8s_dir=k8s_dir,
         namespace="data-governance", for_rossoctl=for_rossoctl, image_repo="localhost/dg", image_tag="t",
         gateway_namespace="gw", gateway_name="gw", ui_hostname="dg.example", collector_namespace="rossoctl-system",
         telemetry_namespace=["team1"], storage_size="1Gi", storage_class=None,
@@ -40,8 +41,8 @@ def _k8s_dir(tmp_path: Path, written: bool) -> Path:
 
 
 def _opa_sources(resources, tmp_path, monkeypatch, *, for_rossoctl: bool, written: bool) -> list[dict]:
-    monkeypatch.setenv("DG_K8S_DIR", str(_k8s_dir(tmp_path, written)))
-    docs, _ = resources.render(ROOT, _args(for_rossoctl), "inst", {}, registry_delivery=False)
+    docs, _ = resources.render(ROOT, _args(for_rossoctl, _k8s_dir(tmp_path, written)), "inst", {},
+                               registry_delivery=False)
     (policy,) = [d for d in docs if d["kind"] == "NetworkPolicy" and d["metadata"]["name"] == "data-governance-opa-ingress"]
     (rule,) = policy["spec"]["ingress"]
     assert rule["ports"] == [{"port": 8181, "protocol": "TCP"}]
@@ -76,8 +77,7 @@ def test_the_rossoctl_policy_without_written_policies_is_the_manifests(resources
 
 
 def _opa_deployment(resources, tmp_path, monkeypatch, *, written: bool) -> dict:
-    monkeypatch.setenv("DG_K8S_DIR", str(_k8s_dir(tmp_path, written)))
-    docs, _ = resources.render(ROOT, _args(True), "inst", {}, registry_delivery=False)
+    docs, _ = resources.render(ROOT, _args(True, _k8s_dir(tmp_path, written)), "inst", {}, registry_delivery=False)
     (opa,) = [d for d in docs if d["kind"] == "Deployment" and d["metadata"]["name"] == "opa"]
     return opa
 
@@ -136,8 +136,8 @@ def test_the_check_compares_opa_with_the_api_s_stored_policy_with_written_polici
 
 
 def _rendered_opa_ingress(resources, tmp_path, monkeypatch, *, for_rossoctl: bool, written: bool) -> dict:
-    monkeypatch.setenv("DG_K8S_DIR", str(_k8s_dir(tmp_path, written)))
-    docs, _ = resources.render(ROOT, _args(for_rossoctl), "inst", {}, registry_delivery=False)
+    docs, _ = resources.render(ROOT, _args(for_rossoctl, _k8s_dir(tmp_path, written)), "inst", {},
+                               registry_delivery=False)
     (policy,) = [d for d in docs if d["kind"] == "NetworkPolicy" and d["metadata"]["name"] == "data-governance-opa-ingress"]
     return policy
 
@@ -232,3 +232,23 @@ def test_the_restart_prose_names_exactly_what_the_command_restarts(component, co
 def test_nothing_to_restart_when_every_consumer_is_on_the_mode_switching_on(component):
     running = dict.fromkeys(component.CONSUMERS, True)
     assert component.mode_transition_steps(types.SimpleNamespace(namespace="dg"), True, running, True) == []
+
+
+# --- --k8s-dir stock with DG_K8S_DIR set (overnight r1, 4) ----------------------------------------------
+
+
+@pytest.mark.parametrize("given, recorded", [(["--k8s-dir", "stock"], None), ([], "stock-recorded")])
+def test_stock_renders_deploy_k8s_whatever_dg_k8s_dir_says(resources, tmp_path, monkeypatch, given, recorded):
+    """--k8s-dir stock restores deploy/k8s with DG_K8S_DIR set to an overlay: what settings() records is what
+    render() reads, never the variable behind it. Without the flag, DG_K8S_DIR still wins over a recorded overlay."""
+    component = importlib.import_module("component")
+    overlay = _k8s_dir(tmp_path, written=True)
+    monkeypatch.setenv("DG_K8S_DIR", str(overlay))
+    args = component.parser().parse_args(["reinstall", *given])
+    saved = {"settings": {"k8s_dir": str(tmp_path)}} if recorded else {}
+    component.settings(args, saved)
+    docs, _ = resources.render(ROOT, args, "inst", {}, registry_delivery=False)
+    if given:
+        assert args.k8s_dir is None and not resources.written_policies_on(docs)
+    else:
+        assert args.k8s_dir == str(overlay) and resources.written_policies_on(docs)
