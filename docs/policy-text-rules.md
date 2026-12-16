@@ -500,10 +500,31 @@ policy of its own from `/policies` (the `opa-policy` ConfigMap), or the two modu
 policy on disk (no `/policies` argument nor mount; the ConfigMap stays, for the catalogue the API reads), and its
 install and status checks compare the policy OPA serves with the one the API stores (composed from the shipped and
 written rules, checked from the API's pod), not with the shipped catalogue's hash. Status picks that check by the
-mode the running API pods loaded (Kubernetes resolves the switch into a pod's environment when it creates the pod):
-after an edit of `dg-risk-settings` and before the restart, status says `restart pending` and fails, and it fails
-too while the ready API pods hold two modes (a rollout under way); with a plain `kubectl apply`, drop
-OPA's `/policies` argument and its `policy` volume yourself. Until the API's first publish OPA has no policy and the
+mode the running API pods loaded (Kubernetes resolves the switch into a pod's environment when it creates the pod,
+and status reads it there by the API's own check). The mode is in force only when the ready pods of all three
+consumers (the API `data-governance-ui`, the engine `data-governance-leg-ready` and the alerts processor
+`data-governance-risk-alerts`) loaded the ConfigMap's value and OPA is rendered for it; otherwise status says
+`restart pending`, naming what each loaded, prints the steps and fails. It fails too while the ready pods of one of
+them hold two modes (a rollout under way).
+
+**Switching the mode on an installed component** (#420 review 5, 10). The OPA side changes with the mode: turning
+written policies on, OPA must stop loading `/policies` and its NetworkPolicy (`data-governance-opa-ingress`) must
+admit the API; turning them off, OPA must load `/policies` again and drop the written policy the API pushed, which it
+keeps in memory. The installer renders both for the mode its manifests say, and a reinstall restarts the API, the
+engine, the alerts processor and OPA. A reinstall applies the manifests' `dg-risk-settings`, so set the value there,
+not only in the live ConfigMap:
+
+```sh
+# 1. RISK_WRITTEN_POLICIES: "on" (or "off") in 38-risk-settings.yaml of the manifests the installer renders
+#    (deploy/k8s, or a copy named by DG_K8S_DIR)
+# 2. re-run the installer for that mode, in the component's namespace
+./deploy/dg.sh component reinstall --namespace <ns> --no-build      # add --for-rossoctl for that mode
+./deploy/dg.sh component status --namespace <ns>
+```
+
+When OPA is already rendered for the mode and only a consumer runs the old one, status prints its restart instead,
+with OPA's when switching off (`kubectl -n <ns> rollout restart deployment/<consumer> ... deployment/opa`). With a
+plain `kubectl apply`, drop OPA's `/policies` argument and its `policy` volume yourself. Until the API's first publish OPA has no policy and the
 engine's decisions are deferred (never an allow); the API must be allowed
 to reach OPA: OPA's ingress admits only leg-ready by default, so apply `deploy/k8s/written-policies/opa-ingress-api.yaml`
 beside it (the component installer adds the same peer itself when the API it renders has the switch on). With the switch off no entry can be written, and the engine's catalogue

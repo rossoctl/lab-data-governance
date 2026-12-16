@@ -247,9 +247,15 @@ def installed_written_policies(kube: Kubernetes, namespace: str) -> bool:
     return False  # unset: the API's default, off
 
 
-# Run in a ready API pod: whether the running process's RISK_WRITTEN_POLICIES, which Kubernetes
-# resolved from dg-risk-settings when the pod was created (a later ConfigMap edit reaches it
-# only on a restart), turns written policies on, by dg's own check
+# The three consumers that load the written-policies switch (dg-risk-settings, 38-risk-settings.yaml)
+# once, at start: the API, the risk engine and the alerts processor (#420 review 5, 3).
+CONSUMERS = (API, "data-governance-leg-ready", "data-governance-risk-alerts")
+OPA = "opa"
+OPA_INGRESS = "data-governance-opa-ingress"
+
+# Run in a ready pod of a consumer: whether the running process's RISK_WRITTEN_POLICIES, which
+# Kubernetes resolved from dg-risk-settings when the pod was created (a later ConfigMap edit
+# reaches it only on a restart), turns written policies on, by dg's own check
 # (data_governance.risk.config.WRITTEN_POLICIES, evaluated in the pod: no stripping, so a value
 # with a trailing newline is off there and here; #420 review 5, 5).
 RUNNING_MODE_CHECK = (
@@ -258,22 +264,22 @@ RUNNING_MODE_CHECK = (
 )
 
 
-def running_written_policies(kube: Kubernetes, namespace: str) -> bool:
-    """Whether the RUNNING API runs written policies: dg's own check of ``RISK_WRITTEN_POLICIES``
-    in each ready API pod (:data:`RUNNING_MODE_CHECK`), compared as the
-    API compares it (``== "on"``). Kubernetes snapshots a pod's environment when it creates
-    the pod, so after a ConfigMap edit and before the restart this is the old mode, the one
-    that decides what OPA serves (#420 review 4, 4). Fails (never guesses) when no API pod is
-    ready, a pod cannot be read, or two ready pods hold different modes (a rollout under way)."""
+def running_written_policies(kube: Kubernetes, namespace: str, deployment_name: str = API) -> bool:
+    """Whether the RUNNING *deployment_name* (the API by default) runs written policies: dg's own
+    check of ``RISK_WRITTEN_POLICIES`` in each of its ready pods (:data:`RUNNING_MODE_CHECK`). After
+    a ConfigMap edit and before the restart this is the old mode; the API's decides what OPA serves
+    (#420 review 4, 4). Fails (never guesses) when no pod is ready, a pod cannot be read, or two
+    ready pods hold different modes (a rollout under way)."""
     def unreadable(why: str) -> InstallError:
-        return InstallError(f"cannot read the running API's written-policies mode: {why}")
+        whose = "the running API's" if deployment_name == API else f"the running {deployment_name}'s"
+        return InstallError(f"cannot read {whose} written-policies mode: {why}")
 
-    deployment = kube.get("deployment", API, namespace)
+    deployment = kube.get("deployment", deployment_name, namespace)
     if not deployment:
-        raise unreadable(f"deployment/{API} is missing in {namespace}")
+        raise unreadable(f"deployment/{deployment_name} is missing in {namespace}")
     labels = (deployment["spec"].get("selector") or {}).get("matchLabels") or {}
     if not labels:
-        raise unreadable(f"deployment/{API} has no label selector")
+        raise unreadable(f"deployment/{deployment_name} has no label selector")
     containers = deployment["spec"]["template"]["spec"].get("containers", [])
     container = next((c["name"] for c in containers
                       if any(e.get("name") == "RISK_WRITTEN_POLICIES" for e in c.get("env", []))),
@@ -286,7 +292,7 @@ def running_written_policies(kube: Kubernetes, namespace: str) -> bool:
         and any(c.get("type") == "Ready" and c.get("status") == "True" for c in pod["status"].get("conditions", []))
     ]
     if not ready:
-        raise unreadable(f"no ready pod of deployment/{API}")
+        raise unreadable(f"no ready pod of deployment/{deployment_name}")
     modes = {}
     for pod in ready:
         name = pod["metadata"]["name"]
@@ -299,8 +305,61 @@ def running_written_policies(kube: Kubernetes, namespace: str) -> bool:
         modes[name] = said == {"1"}
     if len(set(modes.values())) > 1:
         on = sorted(name for name, mode in modes.items() if mode)
-        raise unreadable(f"the ready API pods disagree (on in {', '.join(on)}, off in the others): a rollout is under way")
+        raise unreadable(f"the ready pods of deployment/{deployment_name} disagree (on in {', '.join(on)}, off in "
+                         "the others): a rollout is under way")
     return next(iter(modes.values()))
+
+
+def opa_rendered_for(kube: Kubernetes, namespace: str) -> bool | None:
+    """The written-policies mode the live OPA is rendered for (component_resources.render): ``True``
+    when OPA loads no policy from ``/policies`` (no ``opa-policy`` volume) and its ingress admits
+    the API, ``False`` when it loads ``/policies`` and its ingress does not admit the API, ``None``
+    for anything else (half of each, or OPA missing)."""
+    opa = kube.get("deployment", OPA, namespace)
+    if not opa:
+        return None
+    volumes = opa["spec"]["template"]["spec"].get("volumes", []) or []
+    loads_disk = any((v.get("configMap") or {}).get("name") == "opa-policy" for v in volumes)
+    ingress = kube.get("networkpolicy", OPA_INGRESS, namespace) or {}
+    peers = [peer for rule in (ingress.get("spec") or {}).get("ingress", []) or [] for peer in rule.get("from", []) or []]
+    admits_api = any(((peer.get("podSelector") or {}).get("matchLabels") or {}).get("app.kubernetes.io/name") == API
+                     for peer in peers)
+    if loads_disk != admits_api:
+        return not loads_disk
+    return None
+
+
+def mode_transition_steps(args, configured: bool, running: dict[str, bool], opa: bool | None) -> list[str]:
+    """What the operator runs to finish a switch of written policies to *configured* (#420 review 5,
+    3 and 10), every command naming the namespace: when OPA is not rendered for that mode, the
+    installer re-run for the mode (it renders OPA's ``/policies`` and ingress for it and restarts the
+    consumers and OPA); otherwise the restart of each consumer still on the old mode, and of OPA when
+    switching off (OPA keeps the written policy the API pushed in memory)."""
+    target = "on" if configured else "off"
+    namespace = args.namespace
+    context = f" --context {args.context}" if getattr(args, "context", None) else ""
+    if opa is not configured:
+        if configured:
+            what = ("OPA must stop loading /policies (the opa-policy ConfigMap) and its NetworkPolicy "
+                    f"({OPA_INGRESS}) must admit the API")
+        else:
+            what = ("OPA must load /policies again and drop the written policy it keeps in memory, and its "
+                    f"NetworkPolicy ({OPA_INGRESS}) admits leg-ready alone")
+        flags = " --for-rossoctl" if getattr(args, "for_rossoctl", False) else ""
+        return [
+            f"to finish turning written policies {target}: {what}. Re-run the installer for that mode, which renders "
+            "OPA and its ingress for it and restarts the API, the engine, the alerts processor and OPA:",
+            f'  1. set RISK_WRITTEN_POLICIES: "{target}" in 38-risk-settings.yaml of the manifests the installer '
+            "renders (deploy/k8s, or $DG_K8S_DIR): a reinstall applies that value to dg-risk-settings",
+            f"  2. ./deploy/dg.sh component reinstall --namespace {namespace}{flags}{context} --no-build",
+        ]
+    stale = [name for name in CONSUMERS if running.get(name) is not configured]
+    restart = [f"deployment/{name}" for name in stale] + ([] if configured else [f"deployment/{OPA}"])
+    return [
+        f"to finish turning written policies {target}: restart " + ", ".join(stale)
+        + ("" if configured else ", and OPA, which keeps the written policy the API pushed in memory") + ":",
+        f"  kubectl{context} -n {namespace} rollout restart " + " ".join(restart),
+    ]
 
 
 def check_policy(kube: Kubernetes, args, expected: str, *, written: bool = False) -> None:
@@ -636,17 +695,23 @@ class Installation:
                 # serves; a ConfigMap edit not yet restarted into the pods is reported as such
                 # (#420 review 4, 4), never probed as if it were in force.
                 configured = installed_written_policies(self.kube, self.args.namespace)
-                running = running_written_policies(self.kube, self.args.namespace)
-                check_policy(self.kube, self.args, self.saved["policy_sha256"], written=running)
+                running = {name: running_written_policies(self.kube, self.args.namespace, name) for name in CONSUMERS}
+                check_policy(self.kube, self.args, self.saved["policy_sha256"], written=running[API])
                 self.access.verify_ui()
-                if running != configured:
-                    print(f"  written policies: restart pending: the running API loaded RISK_WRITTEN_POLICIES="
-                          f"{'on' if running else 'off'}, dg-risk-settings now says {'on' if configured else 'off'}; "
-                          "run kubectl rollout restart deploy/data-governance-ui deploy/data-governance-leg-ready "
-                          "deploy/data-governance-risk-alerts")
+                opa = opa_rendered_for(self.kube, self.args.namespace)
+                # The mode is in force only when the API, the engine and the alerts processor all
+                # loaded the ConfigMap's value and OPA is rendered for it (#420 review 5, 3 and 10).
+                if any(mode is not configured for mode in running.values()) or opa is not configured:
+                    loaded = "; ".join(f"{name} loaded {'on' if mode else 'off'}" for name, mode in running.items())
+                    rendered = {True: "on", False: "off", None: "neither mode"}[opa]
+                    print(f"  written policies: restart pending: dg-risk-settings says RISK_WRITTEN_POLICIES="
+                          f"{'on' if configured else 'off'}; the running {loaded}; OPA is rendered for {rendered}")
+                    for line in mode_transition_steps(self.args, configured, running, opa):
+                        print("    " + line)
                     ready = False
                 else:
-                    print(f"  written policies: {'on' if running else 'off'} (the running API's)")
+                    print(f"  written policies: {'on' if configured else 'off'} (the running API, engine and alerts "
+                          "processor's, and OPA's)")
             except InstallError as exc:
                 print(str(exc))
                 ready = False

@@ -148,31 +148,82 @@ def _edit_settings(sandbox, mode):
     sandbox.write(state)
 
 
+CONSUMERS = ("data-governance-ui", "data-governance-leg-ready", "data-governance-risk-alerts")
+
+
+def _restart(sandbox, *names):
+    sandbox.kubectl("-n", "data-governance", "rollout", "restart", *(f"deployment/{n}" for n in names))
+
+
+def _printed_steps(stdout: str) -> list[str]:
+    return [line.strip() for line in stdout.splitlines() if line.startswith("      ")]
+
+
 @pytest.mark.parametrize("installed, edited, probe", [
     ("off", "on", "deployment/data-governance-leg-ready"),
     ("on", "off", "deployment/data-governance-ui"),
 ])
-def test_a_configmap_edit_before_the_restart_is_reported_as_a_pending_restart(sandbox, tmp_path, installed, edited,
-                                                                               probe):
+def test_a_configmap_edit_is_pending_until_all_three_consumers_and_opa_follow(sandbox, tmp_path, installed, edited,
+                                                                              probe):
     """#420 review 4, 4: Kubernetes snapshots a pod's environment when it creates it. After the ConfigMap edit and
-    before the restart, status probes OPA by the mode the running API loaded, and says the restart is pending."""
+    before the restart, status probes OPA by the mode the running API loaded, and says the restart is pending.
+    #420 review 5, 3: the engine and the alerts processor load the switch too, so restarting the API alone leaves
+    it pending, naming the two. #420 review 5, 10: OPA is still rendered for the old mode, so the steps printed are
+    the installer re-run for the edited mode, in the selected namespace; following them completes the switch."""
     _install(sandbox, **({"DG_K8S_DIR": str(_overlay(tmp_path, "on"))} if installed == "on" else {}))
     _edit_settings(sandbox, edited)
     before = len(sandbox.probes())
     result = sandbox.run("component", "status")
     assert result.returncode != 0, result.stdout + result.stderr
     assert "restart pending" in result.stdout, result.stdout
-    assert f"the running API loaded RISK_WRITTEN_POLICIES={installed}" in result.stdout
+    assert f"data-governance-ui loaded {installed}" in result.stdout
+    assert f"OPA is rendered for {installed}" in result.stdout
     assert "verified" in result.stdout, "the probe follows the running API, so it passes"
     assert sandbox.probes()[before:] == [probe]
-    assert sandbox.mode_reads() and all(p == "pod/data-governance-ui-pod" for p in sandbox.mode_reads())
-    # The restart: the pod loads the edited mode, and status probes and passes by it.
-    sandbox.kubectl("-n", "data-governance", "rollout", "restart", "deployment/data-governance-ui")
+    assert {p.removeprefix("pod/") for p in sandbox.mode_reads()} == {f"{n}-pod" for n in CONSUMERS}
+    steps = _printed_steps(result.stdout)
+    assert steps[-1] == "2. ./deploy/dg.sh component reinstall --namespace data-governance --no-build", steps
+    assert f'RISK_WRITTEN_POLICIES: "{edited}"' in steps[0]
+    if edited == "on":
+        assert "stop loading /policies" in result.stdout and "admit the API" in result.stdout
+    else:
+        assert "load /policies again" in result.stdout and "in memory" in result.stdout
+
+    # Restarting the API alone: the engine and the alerts processor still run the old mode.
+    _restart(sandbox, "data-governance-ui")
+    result = sandbox.run("component", "status")
+    assert result.returncode != 0 and "restart pending" in result.stdout, result.stdout
+    assert f"data-governance-ui loaded {edited}" in result.stdout
+    assert f"data-governance-leg-ready loaded {installed}" in result.stdout
+    assert f"data-governance-risk-alerts loaded {installed}" in result.stdout
+
+    # The printed steps: the manifests the installer renders say the edited mode, and the installer runs again.
+    overlay = {"DG_K8S_DIR": str(_overlay(tmp_path, "on"))} if edited == "on" else {}
+    assert sandbox.run("component", "reinstall", "--no-build", **overlay).returncode == 0
     result = sandbox.run("component", "status")
     assert result.returncode == 0, result.stdout + result.stderr
     assert "restart pending" not in result.stdout and f"written policies: {edited}" in result.stdout
     assert sandbox.probes()[-1] == ("deployment/data-governance-ui" if edited == "on"
                                     else "deployment/data-governance-leg-ready")
+
+
+@pytest.mark.parametrize("mode", ["on", "off"])
+def test_a_consumer_left_on_the_old_mode_is_named_with_its_restart(sandbox, tmp_path, mode):
+    """#420 review 5, 3 and 10: OPA rendered for the ConfigMap's mode, the API restarted into it, the engine not:
+    status names the engine's restart, in the selected namespace (and OPA's when switching off, which keeps the
+    pushed written policy in memory). Running it completes the switch."""
+    _install(sandbox, **({"DG_K8S_DIR": str(_overlay(tmp_path, "on"))} if mode == "on" else {}))
+    state = sandbox.state()
+    state["Pod/data-governance/data-governance-leg-ready-pod"]["fakeEnv"]["RISK_WRITTEN_POLICIES"] = (
+        "off" if mode == "on" else "on")
+    sandbox.write(state)
+    result = sandbox.run("component", "status")
+    assert result.returncode != 0 and "restart pending" in result.stdout, result.stdout
+    restart = "deployment/data-governance-leg-ready" + ("" if mode == "on" else " deployment/opa")
+    assert _printed_steps(result.stdout) == [f"kubectl -n data-governance rollout restart {restart}"], result.stdout
+    _restart(sandbox, "data-governance-leg-ready")
+    result = sandbox.run("component", "status")
+    assert result.returncode == 0 and f"written policies: {mode}" in result.stdout, result.stdout + result.stderr
 
 
 def test_a_switch_value_with_a_trailing_newline_is_read_as_the_api_reads_it(sandbox, tmp_path):
@@ -203,7 +254,7 @@ def test_a_rollout_with_ready_pods_of_two_modes_fails_status_clearly(sandbox):
     before = len(sandbox.probes())
     result = sandbox.run("component", "status")
     assert result.returncode != 0
-    assert "the ready API pods disagree" in result.stdout, result.stdout
+    assert "the ready pods of deployment/data-governance-ui disagree" in result.stdout, result.stdout
     assert sandbox.probes()[before:] == [], "no probe is guessed"
 
 

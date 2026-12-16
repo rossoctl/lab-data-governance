@@ -2,9 +2,12 @@
 # alerts processor (92-risk-alerts.yaml) must share (#419's review, P2d and P2e). Each
 # reads these keys from here, so the three can never disagree: the API's
 # /risk/destinations/resolve answers what the engine decides, and the engine and the
-# alerts follow the same switch as the API that writes. A change takes a restart of
-# the three (`kubectl rollout restart deploy/data-governance-ui
-# deploy/data-governance-leg-ready deploy/data-governance-risk-alerts`).
+# alerts follow the same switch as the API that writes. Each loads it at start, and
+# OPA's rendering follows RISK_WRITTEN_POLICIES too (its /policies and its ingress):
+# change it here and re-run the installer (`./deploy/dg.sh component reinstall
+# --namespace <ns> --no-build`), which renders OPA for the mode and restarts the three
+# and OPA; `dg.sh component status` says what is still pending
+# (docs/policy-text-rules.md section 6).
 apiVersion: v1
 kind: ConfigMap
 metadata:
