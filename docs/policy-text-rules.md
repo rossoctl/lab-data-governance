@@ -421,8 +421,10 @@ Where it is tested:
   compiles, but those conditions silently match no agent: a positive one stops firing, an exemption stops exempting.
   In the raw catalogue JSON spell each agent `namespace:name` (`{"agent_name": "team1:qa-bot"}`,
   `["team1:qa-bot"]`; the `/` form the write API takes is not read here), then publish the edited file as
-  "Publishing an edited operator catalogue" below says. The API logs every bare agent name of the configured catalogue at start (`rule catalogue (...): N
-  agent name(s) in processing_agents have no namespace`).
+  "Publishing an edited operator catalogue" below says. The API logs every bare agent name of the configured catalogue at start, each whole, 20 to a
+  warning line: the first names the count (`rule catalogue (...): N agent name(s) in processing_agents have no
+  namespace (...)`), and the rest follow as `rule catalogue: agent names with no namespace, 21 to 40 of N: ...`
+  (#433 review, 14).
 
 ### Publishing an edited operator catalogue (#433 review, 10)
 

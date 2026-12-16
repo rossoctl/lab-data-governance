@@ -22,6 +22,7 @@ with ``monkeypatch.setattr(catalog, "_RULES_SOURCE", path)``. A missing file rai
 
 from __future__ import annotations
 
+import json
 import logging
 from collections.abc import Iterable
 from pathlib import Path
@@ -78,20 +79,42 @@ def load_rules_source() -> dict[str, Any]:
         raise CatalogUnavailable(f"rule catalog not found at {source}: {hint}") from None
 
 
+#: Bare agent names logged per warning line (:func:`log_bare_agent_names`).
+BARE_NAMES_PER_LINE = 20
+
+
+def _shown(name: str) -> str:
+    """*name* as a log line shows it: whole, escaped as JSON when it holds a character a log line
+    should not (a newline, a control character), so one name never forges another line."""
+    return name if name.isprintable() and ", " not in name else json.dumps(name)
+
+
 def log_bare_agent_names() -> list[str]:
-    """Log, once at start, the agent names of the configured operator catalogue (:func:`load_rules_source`:
-    ``RISK_RULES_SOURCE``, else the shipped one) that are no workload identity (#420 review 5, 12,
+    """Log, once at start, every agent name of the configured operator catalogue (:func:`load_rules_source`:
+    ``RISK_RULES_SOURCE``, else the shipped one) that is no workload identity (#420 review 5, 12,
     :func:`.agents.catalogue_bare_names`): they compile, but match no agent, with written policies off or on,
-    until spelled ``namespace:name`` and the catalogue is recompiled and published. The names found."""
+    until spelled ``namespace:name`` and the catalogue is recompiled and published. The whole inventory, each
+    name whole, :data:`BARE_NAMES_PER_LINE` names per warning line, the first line naming the count and the
+    fix (#433 review, 14). The names found."""
     from data_governance.risk.rules import agents  # noqa: PLC0415
 
     names = agents.catalogue_bare_names(load_rules_source())
-    if names:
-        logging.getLogger(__name__).warning(
-            "rule catalogue (%s): %d agent name(s) in processing_agents have no namespace (%s) and match no agent: "
-            "the engine names an agent namespace:name; spell them so in the catalogue JSON, then recompile and "
-            "publish it (deploy/create-opa-configmap.sh; docs/policy-text-rules.md, Upgrading)",
-            rules_source() or "the shipped catalogue", len(names), ", ".join(n[:64] for n in names[:20]))
+    log = logging.getLogger(__name__)
+    batches = [names[i:i + BARE_NAMES_PER_LINE] for i in range(0, len(names), BARE_NAMES_PER_LINE)]
+    for n, batch in enumerate(batches):
+        shown = ", ".join(_shown(name) for name in batch)
+        if n == 0:
+            log.warning(
+                "rule catalogue (%s): %d agent name(s) in processing_agents have no namespace (%s%s) and match no "
+                "agent: the engine names an agent namespace:name; spell them so in the catalogue JSON, then "
+                "recompile and publish it (deploy/create-opa-configmap.sh; docs/policy-text-rules.md, Upgrading)",
+                rules_source() or "the shipped catalogue", len(names), shown,
+                f"; names 1 to {len(batch)}, the rest on the next {len(batches) - 1} line(s)" if len(batches) > 1
+                else "")
+        else:
+            start = n * BARE_NAMES_PER_LINE
+            log.warning("rule catalogue: agent names with no namespace, %d to %d of %d: %s",
+                        start + 1, start + len(batch), len(names), shown)
     return names
 
 
