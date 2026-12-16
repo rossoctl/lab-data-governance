@@ -54,8 +54,10 @@ classification = [
 ]
 
 # sentry from the public repo, pinned to a commit (s-and-p-team/sentry#13): the
-# venv and both images get the same sentry. To move dg onto a newer sentry, change
-# `rev` and re-sync (uv.lock is not committed). The images' builder stage has git so
+# venv and both images get the same sentry. To move dg onto a newer sentry, follow
+# docs/DEVELOPMENT.md ("Where it comes from"): change both pins, `rev` here
+# and the <sha> in deploy/requirements-installer.txt, then re-sync (uv.lock is not
+# committed; tests/deploy/test_image_build.py checks the two). The images' builder stage has git so
 # uv can fetch it (Containerfile, Containerfile.classification). To work on sentry and
 # dg together, swap in `{ path = "../sentry-core", editable = true }` locally.
 #
