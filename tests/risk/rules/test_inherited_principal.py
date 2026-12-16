@@ -21,6 +21,7 @@ import json
 import psycopg
 import pytest
 from sentry.classification.verdict import Verdict
+from sentry.data_rules import policy_text
 from sentry.data_rules.opa import OpaClient
 
 from data_governance import db
@@ -145,8 +146,7 @@ def test_another_pod_s_inbound_request_lends_no_principal(configured_db: str) ->
 @pytest.fixture()
 def scenario_38(configured_db: str, opa_base_url: str, monkeypatch) -> None:
     monkeypatch.setattr(config, "OPA_BASE_URL", opa_base_url)
-    fixture = json.loads((__import__("pathlib").Path(__file__).parent / "fixtures" / "policy_text"
-                          / "scenarios.json").read_text())
+    fixture = policy_text.load_scenarios()  # the pinned sentry's (#433 review, 7)
     scenario = next(s for s in fixture["scenarios"] if s["id"] == 38)
     written.write({"policy": {"name": "Security policy", "version": "scenario-38"}, "scope": scenario["scope"],
                    "writer": "fixture", "rules": scenario["expected_rules"], "unclear": []},

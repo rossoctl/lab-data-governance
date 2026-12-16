@@ -3,9 +3,9 @@
 Issue #394. This is the contract between Sentry's policy split, which reads a security policy's text, and dg, which
 enforces the data sentences of it. It fixes the shapes both sides share: a rule written from a sentence, a write of the
 rules of a policy version, a destination catalogue entry, and what dg answers when a policy asks for something other
-than allow or block. The reviewed scenarios that test it are
-[`tests/risk/rules/fixtures/policy_text/scenarios.json`](../tests/risk/rules/fixtures/policy_text/scenarios.json); the
-last section says how to read them.
+than allow or block. The reviewed scenarios that test it are the ones the pinned sentry ships,
+`sentry/data/policy_text/scenarios.json` (`sentry.data_rules.policy_text.load_scenarios()`), which dg's tests load from
+the installed package; the last section says how to read them.
 
 It is built behind one switch, `RISK_WRITTEN_POLICIES=on` (section 6). With it off, the default, every shipped rule
 decides as before: the destination catalogue gives every host the category and trust level the whitelist gave it, and
@@ -460,7 +460,8 @@ publication by hand it reports `drift` until a reinstall with `--rules-source` r
 
 ## 5. The scenario fixtures
 
-`tests/risk/rules/fixtures/policy_text/scenarios.json` holds the 46 reviewed scenarios. Its `environment` holds the
+sentry's `sentry/data/policy_text/scenarios.json` (`policy_text.load_scenarios()`), which dg's tests read from the
+pinned sentry package (#433 review, 7), holds the 46 reviewed scenarios. Its `environment` holds the
 destination catalogue the probes use (operator entries), each destination as dg fills it in a flow, the agents and
 the people. Each scenario has:
 
