@@ -447,7 +447,10 @@ Where it is tested:
   the installation recorded: `--k8s-dir`/`DG_K8S_DIR`), so set any whitelist change there. The written-policies switch
   is kept (#433 review 2, 8): a reinstall never changes the mode the installation runs unless it says so,
   `--written-policies on|off` (recorded for later reinstalls; `manifests` follows the manifests again), and one that
-  would change it otherwise is refused before any change, naming both modes.
+  would change it otherwise is refused before any change, naming both modes. A recorded `--written-policies` takes
+  precedence over the overlay's own `RISK_WRITTEN_POLICIES`: when the two differ, a reinstall without the flag
+  applies the recorded mode and warns, naming both values and the one that applies; pass `--written-policies
+  manifests` to follow the overlay instead (#433 review 2, gap 4).
 - A destination source is its writer's own name: entries stored under another source name are changed or removed
   only by a writer whose key in `dg-writer-tokens` has that name.
 - Agent policies stored before name agents without a `:` and match no agent until written again (section 1,

@@ -412,3 +412,26 @@ def test_status_reports_possible_unconfirmed_misclassifications_apart(sandbox):
     both = sandbox.run("component", "status", FAKE_ORIGIN_SUSPECTS="3", FAKE_ORIGIN_POSSIBLE="2")
     assert "may hold misclassified written rules: 3 record(s)" in both.stdout
     assert "possible, unconfirmed misclassified written rules: 2 record(s)" in both.stdout
+
+
+def test_a_recorded_mode_that_overrides_the_overlay_is_warned_of(sandbox, tmp_path):
+    """#433 review 2, gap 4: a reinstall applying the recorded --written-policies on over an overlay that says off
+    warns, naming both values, which applies and how to follow the overlay; the behaviour is unchanged. An explicit
+    flag, or a recorded mode equal to the overlay's, prints no such warning."""
+    warning = "differs from the manifest overlay's RISK_WRITTEN_POLICIES"
+    installed = sandbox.run("component", "install", "--no-build", "--written-policies", "on")
+    assert installed.returncode == 0, installed.stdout + installed.stderr
+    assert warning not in installed.stdout + installed.stderr
+    result = sandbox.run("component", "reinstall", "--no-build")
+    assert result.returncode == 0, result.stdout + result.stderr
+    said = result.stdout + result.stderr
+    assert ("the installation's recorded --written-policies on differs from the manifest overlay's "
+            "RISK_WRITTEN_POLICIES off") in said, said
+    assert "the recorded on applies, so this reinstall installs written policies on" in said, said
+    assert "To follow the overlay instead, pass --written-policies manifests" in said, said
+    assert sandbox.state()[SETTINGS]["data"]["RISK_WRITTEN_POLICIES"] == "on"
+    explicit = sandbox.run("component", "reinstall", "--no-build", "--written-policies", "on")
+    assert explicit.returncode == 0 and warning not in explicit.stdout + explicit.stderr
+    matching = sandbox.run("component", "reinstall", "--no-build", "--k8s-dir", str(_overlay(tmp_path, "on")))
+    assert matching.returncode == 0, matching.stdout + matching.stderr
+    assert warning not in matching.stdout + matching.stderr

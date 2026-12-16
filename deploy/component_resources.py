@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import copy
 import json
+import sys
 from pathlib import Path
 
 import yaml
@@ -146,7 +147,16 @@ def render(root: Path, args, installation: str, config: dict, *, registry_delive
         settings = [doc for doc in docs if doc["kind"] == "ConfigMap" and doc["metadata"]["name"] == RISK_SETTINGS]
         if len(settings) != 1:
             raise InstallError(f"--written-policies needs the manifests' ConfigMap {RISK_SETTINGS} (38-risk-settings.yaml)")
-        settings[0].setdefault("data", {})["RISK_WRITTEN_POLICIES"] = mode
+        data = settings[0].setdefault("data", {})
+        overlay = "on" if data.get("RISK_WRITTEN_POLICIES") == "on" else "off"
+        if (not getattr(args, "explicit_written_policies", True) and getattr(args, "action", None) in
+                {"install", "reinstall"} and mode != overlay):
+            # The recorded mode applies, as before, but never silently (#433 review 2, gap 4).
+            print(f"WARNING: written policies: the installation's recorded --written-policies {mode} differs from "
+                  f"the manifest overlay's RISK_WRITTEN_POLICIES {overlay} ({RISK_SETTINGS} in {source}); the recorded "
+                  f"{mode} applies, so this reinstall installs written policies {mode}. To follow the overlay "
+                  f"instead, pass --written-policies manifests", file=sys.stderr)
+        data["RISK_WRITTEN_POLICIES"] = mode
     if not args.for_rossoctl:
         docs = [doc for doc in docs if doc["kind"] not in {"HTTPRoute", "ReferenceGrant", "NetworkPolicy"}]
         docs.extend(yaml.safe_load_all((root / "deploy/standalone/collector.yaml").read_text()))

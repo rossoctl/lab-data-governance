@@ -78,7 +78,9 @@ Upgrading: `RISK_WRITTEN_POLICIES` now lives in ConfigMap `dg-risk-settings`. If
 RISK_WRITTEN_POLICIES-`). A reinstall applies the manifests' `dg-risk-settings` but keeps the installed
 written-policies mode: it reuses the recorded manifest overlay (`--k8s-dir`, `DG_K8S_DIR`; `stock` restores
 deploy/k8s) and `--written-policies on|off`, and refuses a reinstall that would change the mode unless
-`--written-policies` says so. Destination entries stored under a source name need a writer key of that name in
+`--written-policies` says so. A recorded `--written-policies` that differs from the overlay's own
+`RISK_WRITTEN_POLICIES` still applies, with a warning naming both; `--written-policies manifests` follows the
+overlay. Destination entries stored under a source name need a writer key of that name in
 `dg-writer-tokens` to be changed ([policy-text-rules.md](policy-text-rules.md)).
 
 To change a recorded shared collector or Gateway target, first uninstall with
