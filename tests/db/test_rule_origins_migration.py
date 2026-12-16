@@ -334,6 +334,9 @@ _EXPECTED = {
                    "org/legacy": "written"},
     "ix-deep": {"agent/a/b/c": "operator"},
     "ix-stated": {"org/legacy": "operator", "agent/team1:qa-bot/R3": "written"},
+    # #433 review 2, 2: an origin OPA stated for an id #420's 0037 never labelled (no org/ or agent/ prefix) is kept,
+    # whatever its id: sentry's compiler states origins independently of the id.
+    "ix-explicit": {"X1": "written", "DG-001": "operator"},
 }
 
 
@@ -361,6 +364,7 @@ def test_both_upgrade_routes_end_with_the_same_origins(pg_dsn: str, monkeypatch,
         command.upgrade(cfg, "0037_backfill_rule_origins")
     _insert_record(pg_dsn, "ix-stated", "{org/legacy,agent/team1:qa-bot/R3}",
                    '{"org/legacy": "operator", "agent/team1:qa-bot/R3": "written"}')
+    _insert_record(pg_dsn, "ix-explicit", "{X1,DG-001}", '{"X1": "written", "DG-001": "operator"}')
     command.upgrade(cfg, "head")
     with psycopg.connect(pg_dsn) as conn:
         got = dict(conn.execute("SELECT interaction_id, rule_origins FROM interaction_risk_records").fetchall())
@@ -418,3 +422,26 @@ def test_0038_offline_sql_corrects_in_batches(pg_dsn: str, monkeypatch, capsys) 
         conn.execute(module._OFFLINE.format(size=2, corrected=module._CORRECTED, misread=module._MISREAD))
         got = [r[0] for r in conn.execute("SELECT rule_origins FROM interaction_risk_records").fetchall()]
     assert got == [{"org/platform/retention": "operator", "org/R1": "written"}] * 3
+
+
+def test_0038_corrects_only_what_420s_0037_could_have_labelled(pg_dsn: str, monkeypatch) -> None:
+    """#433 review 2, 2: 0038 selects and changes only a written origin #420's 0037 could have set: a fired rule's
+    (one of the record's triggered_rule_ids) whose id begins org/ or agent/. A written origin for any other id
+    (X1, one not among the record's fired rules) is kept, online and in the generated SQL."""
+    from alembic import command
+
+    from data_governance.db.migrate import _alembic_config
+
+    monkeypatch.setenv("DATABASE_URL", pg_dsn)
+    cfg = _alembic_config()
+    command.upgrade(cfg, "0037_backfill_rule_origins")
+    origins = '{"X1": "written", "org/platform/retention": "written", "org/x/y": "written"}'
+    _insert_record(pg_dsn, "ix-online", "{X1,org/platform/retention}", origins)
+    command.upgrade(cfg, "head")
+    _insert_record(pg_dsn, "ix-offline", "{X1,org/platform/retention}", origins)
+    module = _migration_0038()
+    with psycopg.connect(pg_dsn, autocommit=True) as conn:
+        conn.execute(module._OFFLINE.format(size=2, corrected=module._CORRECTED, misread=module._MISREAD))
+        got = dict(conn.execute("SELECT interaction_id, rule_origins FROM interaction_risk_records").fetchall())
+    expected = {"X1": "written", "org/platform/retention": "operator", "org/x/y": "written"}
+    assert got == {"ix-online": expected, "ix-offline": expected}

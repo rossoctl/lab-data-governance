@@ -5,9 +5,11 @@ The first version of 0037 (on #420's branch) read every rule whose id begins ``o
 have had, so such a record gates the operator's outcome as a written block. 0037 now reads the
 complete format of a written rule's id, but alembic does not run a stamped revision again: an
 installation that ran #420's 0037 keeps what it filled. This revision corrects it: in each record,
-a rule whose origin is ``written`` and whose id has no format a written rule's id ever had
-(:data:`_WRITTEN_ID`, a copy of ``data_governance.risk.refusal.LEGACY_WRITTEN_ID_PATTERN``; a test
-keeps them equal) becomes ``operator``. Every id a written rule's could be keeps ``written`` (an
+a rule whose origin is ``written``, which #420's 0037 could have labelled (one of the record's fired
+rules, its id beginning ``org/`` or ``agent/``: :data:`_CANDIDATE`; #433 review 2, 2), and whose id
+has no format a written rule's id ever had (:data:`_WRITTEN_ID`, a copy of
+``data_governance.risk.refusal.LEGACY_WRITTEN_ID_PATTERN``; a test keeps them equal) becomes
+``operator``. A written origin outside that candidate set (``X1``, stated by OPA) is kept. Every id a written rule's could be keeps ``written`` (an
 operator's ``org/legacy`` included: that fails closed, as 0037 does), and every ``operator``
 origin is left as it is.
 
@@ -53,15 +55,25 @@ _WRITTEN_ID = (
 #: ``attributes["rule_origins_batch_size"]`` overrides it (a test's).
 BATCH_SIZE = 1000
 
-# A record holding a written origin for an id no written rule could have had.
+# An origin #420's 0037 could have set to written by its prefix alone (#433 review 2, 2): a fired rule's (it
+# filled one origin for each of the record's triggered_rule_ids) whose id begins org/ or agent/ (its LIKE
+# 'org/%' OR LIKE 'agent/%', spelled without '%' so the generated SQL needs no escaping) and has no format a
+# written rule's id ever had. Any other written origin (X1, one OPA stated after 0036: sentry's compiler states
+# origins independently of the id) is never selected nor changed.
+_CANDIDATE = (
+    "o.rule = ANY(r.triggered_rule_ids) AND (left(o.rule, 4) = 'org/' OR left(o.rule, 6) = 'agent/') "
+    "AND o.rule !~ '" + _WRITTEN_ID + "'"
+)
+
+# A record holding such a written origin.
 _MISREAD = (
     "EXISTS (SELECT 1 FROM jsonb_each_text(r.rule_origins) AS o(rule, origin) "
-    "WHERE o.origin = 'written' AND o.rule !~ '" + _WRITTEN_ID + "')"
+    "WHERE o.origin = 'written' AND " + _CANDIDATE + ")"
 )
 
 # Its origins, each such rule's made the operator's, every other kept.
 _CORRECTED = (
-    "(SELECT jsonb_object_agg(o.rule, CASE WHEN o.origin = '\"written\"'::jsonb AND o.rule !~ '" + _WRITTEN_ID + "' "
+    "(SELECT jsonb_object_agg(o.rule, CASE WHEN o.origin = '\"written\"'::jsonb AND " + _CANDIDATE + " "
     "THEN '\"operator\"'::jsonb ELSE o.origin END) FROM jsonb_each(r.rule_origins) AS o(rule, origin))"
 )
 
