@@ -13,6 +13,12 @@ has no format a written rule's id ever had (:data:`_WRITTEN_ID`, a copy of
 operator's ``org/legacy`` included: that fails closed, as 0037 does), and every ``operator``
 origin is left as it is.
 
+A database that ran the intermediate #433 build ``e53f09a`` is outside the supported upgrade set
+(#433 review 2, 1): that build's 0037 read namespace-qualified ``agent/<ns>:<name>/<rule>`` ids as
+``operator``, and this revision changes no ``operator`` origin. ``component status`` identifies such a
+database, and ``python -m data_governance.risk.origin_recovery`` recovers it on the operator's word
+(docs/policy-text-rules.md, "A database that ran #433's build e53f09a").
+
 The correction is safe for records whose origins OPA stated (after 0036): sentry keys every
 written rule ``org/<rule>`` or ``agent/<agent>/<rule>`` (``Write.keyed_rules``), within that
 format, so OPA never states ``written`` for an id outside it. On an installation upgraded from

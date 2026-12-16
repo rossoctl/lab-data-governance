@@ -158,6 +158,11 @@ elif args[0] == "exec" and "RISK_WRITTEN_POLICIES_ON=" in args[-1]:
     if pod is None:
         fail("pod not found: " + args[1])
     print("RISK_WRITTEN_POLICIES_ON=" + ("1" if (pod["fakeEnv"].get("RISK_WRITTEN_POLICIES") or "off") == "on" else "0"))
+elif args[0] == "exec" and "data_governance.risk.origin_recovery" in args:
+    # The API pod's read-only count of the records e53f09a may have misclassified.
+    if args[1] != "deployment/data-governance-ui":
+        fail("the origin check must run in the API pod")
+    print("MISCLASSIFIED_WRITTEN_SUSPECTS=" + os.environ.get("FAKE_ORIGIN_SUSPECTS", "0"))
 elif args[0] == "exec":
     if os.environ.get("FAIL_POLICY") == "1":
         fail("OPA has no compiled policy or decision")

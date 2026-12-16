@@ -78,8 +78,9 @@ def sandbox(tmp_path):
 
         def probes(self):
             calls = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
-            # The OPA probes; the read of a running pod's mode (exec pod/...) is not one.
-            return [c["args"][1] for c in calls if c["args"][0] == "exec" and c["args"][1].startswith("deployment/")]
+            # The OPA probes; the read of a running pod's mode (exec pod/...) and the origin check are not.
+            return [c["args"][1] for c in calls if c["args"][0] == "exec" and c["args"][1].startswith("deployment/")
+                    and "data_governance.risk.origin_recovery" not in c["args"]]
 
         def mode_reads(self):
             calls = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
@@ -334,3 +335,16 @@ def test_switching_off_names_the_additive_grant_left_behind(sandbox, tmp_path):
     sandbox.kubectl("-n", "data-governance", "delete", "networkpolicy", "data-governance-opa-ingress-written-policies")
     result = sandbox.run("component", "status")
     assert result.returncode == 0 and "written policies: off" in result.stdout, result.stdout + result.stderr
+
+
+def test_status_warns_of_records_e53f09a_may_have_misclassified(sandbox):
+    """#433 review 2, 1: status runs the API pod's read-only origin check and, when it counts suspect records,
+    warns with the count and prints the opt-in recovery in the installation's context and namespace."""
+    _install(sandbox)
+    clean = sandbox.run("component", "status")
+    assert clean.returncode == 0 and "misclassified" not in clean.stdout, clean.stdout + clean.stderr
+    result = sandbox.run("component", "status", FAKE_ORIGIN_SUSPECTS="3")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "this database may hold misclassified written rules: 3 record(s)" in result.stdout
+    assert ("kubectl --context test-registry -n data-governance exec deployment/data-governance-ui -- "
+            "python -m data_governance.risk.origin_recovery reclassify --yes") in result.stdout

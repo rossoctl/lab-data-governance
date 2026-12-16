@@ -224,14 +224,16 @@ the agent named `namespace/name`, the displayed form, or `namespace:name`, sentr
   during the rollout) was written by code that told a written rule by its id, whose complete format an operator's
   rule could not take then, so it is read that way (#420 review 5, 9): a rule whose id is `org/<rule>` or
   `agent/<agent>/<rule>`, `<rule>` 1 to 64 letters, digits, `.`, `_` or `-` (no `/`) and `<agent>` either spelling dg
-  stored: a bare name of the same characters (`agent/qa-bot/R1`) or one qualified by its Kubernetes namespace,
-  `<namespace>:<name>` (`agent/team1:qa-bot/R1`, written from schema 0035 on; #433 review, 8), with no `/` and no
-  second `:`, is written (its outcome a block, its sentence quoted), any other an operator's.
+  stored: a bare name of the same characters, at most 253 (`agent/qa-bot/R1`), or one qualified by its Kubernetes
+  namespace, `<namespace>:<name>`, at most 185 characters in all (`agent/team1:qa-bot/R1`, written from schema 0035
+  on; #433 review, 8; #433 review 2, 10), with no `/` and no second `:`, is written (its outcome a block, its sentence quoted), any other an operator's.
   That fails closed: an operator's `org/legacy` in such a record gates as a block, as it did then; an operator's
   `org/platform/retention`, which no written rule could have had, keeps its outcome. Migration 0037 stores that reading in the records already there, in batches up to the highest record when it starts (so ingestion during the
   upgrade never keeps it running; #433 review, 3), and migration 0038 corrects an installation that ran #420's first
-  0037, which read every `org/` or `agent/` id as written: a `written` origin on an id outside the format above
-  becomes `operator`, and every other origin is kept (#433 review, 2). A decision cached before
+  0037, which read every `org/` or `agent/` id as written: a `written` origin it could have set (a fired rule's, its
+  id beginning `org/` or `agent/`) on an id outside the format above becomes `operator`, and every other origin is
+  kept, `X1` stated `written` included (#433 review, 2; #433 review 2, 2). A database that ran the intermediate
+  #433 build `e53f09a` is outside the supported upgrade set: see "A database that ran #433's build e53f09a" below. A decision cached before
   0036 is not reused (the engine asks OPA again). Right after an upgrade, OPA can still serve
   the policy the previous sentry compiled, which states no origins and no `policy_revision`, until the API
   republishes: with written policies on, its literal `block` is the decision (not cached: whatever its rules' origins,
@@ -429,6 +431,34 @@ Where it is tested:
   warning line: the first names the count (`rule catalogue (...): N agent name(s) in processing_agents have no
   namespace (...)`), and the rest follow as `rule catalogue: agent names with no namespace, 21 to 40 of N: ...`
   (#433 review, 14).
+
+### A database that ran #433's build e53f09a (#433 review 2, 1)
+
+Upgrades are supported from dg `main` (0033), from #420's states (0036 and #420's 0037), and from earlier PR builds
+at schema 0035. The intermediate #433 build `e53f09a` is not among them: its migration 0037 read a 0035 written rule
+of a namespace-qualified agent, `agent/<namespace>:<name>/<rule>`, as an operator's, and neither today's 0037
+(alembic does not run a stamped revision again) nor 0038 (which changes no `operator` origin) corrects it. Such a
+record's written `mask` is answered as an operator's, without the gate's block or its sentence. dg does not guess
+which records these are on its own; it finds them, and recovers them when the operator says so.
+
+- **Identify.** `./deploy/dg.sh component status` runs a read-only check in the API pod and, when a record holds
+  one, warns `this database may hold misclassified written rules: N record(s)`. The evidence is the record itself:
+  an `operator` origin for one of its fired rules whose id has the qualified written format above, with a sentence
+  stored for that rule (`rule_sentences`, migration 0035), which a rule written from text always has and an operator's catalogue rule only when it carries a `source_text` of its own. The
+  check alone, in the API pod:
+
+  ```sh
+  kubectl --context "$DG_KUBE_CONTEXT" -n <ns> exec deployment/data-governance-ui -- \
+      python -m data_governance.risk.origin_recovery check
+  ```
+- **Recover.** Either reinstall that (test) database, or, once you have confirmed that no operator catalogue rule
+  of yours has such an id and a sentence, record those rules as written. Without `--yes` the command prints the count
+  and changes nothing; with it, it changes only those origins, in batches, and is safe to run again:
+
+  ```sh
+  kubectl --context "$DG_KUBE_CONTEXT" -n <ns> exec deployment/data-governance-ui -- \
+      python -m data_governance.risk.origin_recovery reclassify --yes
+  ```
 
 ### Publishing an edited operator catalogue (#433 review, 10)
 

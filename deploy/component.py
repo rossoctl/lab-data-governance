@@ -236,6 +236,34 @@ WRITTEN_POLICY_CHECK = (
 )
 
 
+# Run in dg's API pod (it holds DATABASE_URL): the records the intermediate #433 build e53f09a may have
+# misclassified (data_governance/risk/origin_recovery.py; #433 review 2, 1). Read-only.
+ORIGIN_CHECK = ["python", "-m", "data_governance.risk.origin_recovery", "check"]
+
+
+def origin_check_lines(kube: Kubernetes, args) -> list[str]:
+    """Status's report of :data:`ORIGIN_CHECK`: nothing when no record is suspect; else the warning, with
+    the count, and the opt-in recovery command, in the same context and namespace. Raises
+    :class:`InstallError` when the check cannot run."""
+    output = kube.call(["-n", args.namespace, "exec", f"deployment/{API}", "--", *ORIGIN_CHECK])
+    said = [line.removeprefix("MISCLASSIFIED_WRITTEN_SUSPECTS=") for line in output.splitlines()
+            if line.startswith("MISCLASSIFIED_WRITTEN_SUSPECTS=")]
+    if len(said) != 1 or not said[0].isdigit():
+        raise InstallError("cannot check the recorded rule origins: the API pod did not state the count")
+    count = int(said[0])
+    if not count:
+        return []
+    return [
+        f"WARNING: rule origins: this database may hold misclassified written rules: {count} record(s) record a "
+        "namespace-qualified written rule (agent/<namespace>:<name>/<rule>), with its stored sentence, as an "
+        "operator's, as the intermediate #433 build e53f09a's migration 0037 did. That build is outside the "
+        "supported upgrade set; see docs/policy-text-rules.md, \"Upgrading\". To record those rules as written, "
+        "after confirming none is an operator's rule:",
+        f"  kubectl --context {kube.context} -n {args.namespace} exec deployment/{API} -- "
+        + " ".join(ORIGIN_CHECK[:-1]) + " reclassify --yes",
+    ]
+
+
 def installed_written_policies(kube: Kubernetes, namespace: str) -> bool:
     """Whether the INSTALLED API runs written policies: ``RISK_WRITTEN_POLICIES`` as the live
     API Deployment gets it, from the live ConfigMap its ``configMapKeyRef`` names
@@ -791,6 +819,9 @@ class Installation:
                           "processor's, and OPA's)")
                 try:
                     check_policy(self.kube, self.args, self.saved["policy_sha256"], written=running[API])
+                    # A warning, not a failure: the records are the operator's to confirm (#433 review 2, 1).
+                    for line in origin_check_lines(self.kube, self.args):
+                        print("  " + line)
                     self.access.verify_ui()
                 except InstallError as exc:
                     print(str(exc))
