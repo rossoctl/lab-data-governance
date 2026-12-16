@@ -347,3 +347,42 @@ def test_a_held_calls_verified_answer_not_a_decision_still_asks_the_callees_flow
             compute._ask_inputs(_Opa(callee), "ix", inputs)
     with pytest.raises(OpaResponseError, match="compiled before rule_origins"):
         compute._ask_inputs(_Opa("block"), "ix", (inputs[0], None))
+
+
+def test_a_held_calls_callee_refusal_keeps_the_verified_answers_risk_level_and_rules(monkeypatch) -> None:
+    """overnight r3, 3 (round-3 repro test_r3_lower_tier_legacy): in the upgrade window a held call's verified flow
+    answers an operator's allow at a critical risk level, not a decision, and the callee's flow a literal block at a
+    low one. The block is the decision, combined as _combined combines a held call's answers: the more severe risk
+    level, the verified answer's fired rules first, and the callee's sentence for a rule both fired."""
+    from sentry.data_rules.opa import OpaDecision
+
+    from data_governance.risk import config
+
+    class _Opa:
+        def evaluate(self, *, interaction_id, opa_input):
+            if "by_host" in opa_input:
+                return OpaDecision(risk_level="low", enforcement_type="block", allowed_actions=[], explanation="no",
+                                   triggered_rules=["DG-009", "DG-001"], confidence=0.9, policy_version="v1",
+                                   policy_revision=None,
+                                   rule_explanations={"DG-009": "No phone numbers.", "DG-001": "Callee's words."})
+            return OpaDecision(risk_level="critical", enforcement_type="allow", allowed_actions=[], explanation=None,
+                               triggered_rules=["DG-001"], confidence=1.0, policy_version="v1", policy_revision=None,
+                               rule_explanations={"DG-001": "Verified words."})
+
+    monkeypatch.setattr(config, "WRITTEN_POLICIES", True)
+    decision = compute._ask_inputs(_Opa(), "ix", ({"verified": 1}, {"by_host": 1}))
+    assert (decision.enforcement_type, decision.explanation, decision.confidence) == ("block", "no", 0.9)
+    assert decision.risk_level == "critical"
+    assert decision.triggered_rules == ["DG-001", "DG-009"]
+    assert decision.rule_sentences == {"DG-001": "Callee's words.", "DG-009": "No phone numbers."}
+    assert not decision.cacheable
+
+
+def test_combined_decides_by_the_answer_named() -> None:
+    """_combined's *decides*: that answer's outcome, the other fields combined as before."""
+    verified = _answer("quarantine", {"R1": "verified"})
+    callee = _answer("mask", {"R1": "callee", "R2": "callee"})
+    decision = compute._combined(verified, callee, decides=callee)
+    assert decision.enforcement_type == "mask"
+    assert decision.rule_sentences == {"R1": "callee", "R2": "callee"}
+    assert compute._combined(verified, callee).enforcement_type == "quarantine"

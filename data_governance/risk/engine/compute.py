@@ -313,7 +313,7 @@ def _opa_inputs(evidence, inherited: labels.Inherited | None, catalogue: destina
 
 
 def _combined(verified: oi.PolicyDecision, by_host: oi.PolicyDecision,
-              others: tuple[oi.PolicyDecision, ...] = ()) -> Decision:
+              others: tuple[oi.PolicyDecision, ...] = (), *, decides: oi.PolicyDecision | None = None) -> Decision:
     """The two answers of a tier with an unverified callee, as one decision: the stricter
     enforcement (``oi.strictest``; on a tie the verified answer's), the more severe risk level
     (``severity_max``, failing closed on an unknown level), and every rule either answer fired,
@@ -328,9 +328,13 @@ def _combined(verified: oi.PolicyDecision, by_host: oi.PolicyDecision,
 
     *others*: more answers of the same tier, from a revision retry one of whose requests failed
     (:func:`_ask_inputs`), each kept as it arrived: they count as the two do, after the callee's
-    answer and before the verified one, so a block any of them gave stands."""
+    answer and before the verified one, so a block any of them gave stands.
+
+    *decides*: the answer whose outcome is the decision's (one of the answers; by default the
+    stricter, as above): the callee's refusal when the verified answer is not a decision
+    (:func:`_ask_inputs`; overnight r3, 3), the other fields combined as above."""
     answers = [by_host, *others, verified]
-    winner = oi.strictest(answers)[0]
+    winner = oi.strictest(answers)[0] if decides is None else decides
     fired = list(dict.fromkeys([*verified.triggered_rules, *(r for a in [*others, by_host] for r in a.triggered_rules)]))
     if any(rule != FALLBACK_RULE_ID for rule in fired):
         fired = [rule for rule in fired if rule != FALLBACK_RULE_ID]
@@ -381,7 +385,14 @@ def _one_revision(answers: list[oi.PolicyDecision]) -> bool:
 class LegacyAnswerError(OpaResponseError):
     """:func:`_ask`'s error for an answer that states no ``policy_revision`` and is not a refusal
     (:func:`refusal.legacy_refusal`), with written policies on: not a decision, but another flow of the
-    tier, or another tier, may still give a refusal that stands (overnight r2, 2)."""
+    tier, or another tier, may still give a refusal that stands (overnight r2, 2).
+
+    *answer*: that answer, as :func:`_ask` reads it (uncached), so a refusal another flow gives keeps
+    its risk level and fired rules (:func:`_ask_inputs`; overnight r3, 3)."""
+
+    def __init__(self, message: str, *, answer: Decision | None = None) -> None:
+        super().__init__(message)
+        self.answer = answer
 
 
 def _try_ask(opa_client: OpaClient, interaction_id: str, opa_input: dict) -> Decision | None:
@@ -424,21 +435,25 @@ def _ask_inputs(opa_client: OpaClient, interaction_id: str, inputs: _Inputs) -> 
     **The verified answer is not a decision** (:class:`LegacyAnswerError`: in the upgrade window, a
     revision-less answer that is not a refusal; overnight r2, 2): the callee's flow is still asked, and
     when its answer is a refusal (:func:`refusal.refuses`, :func:`refusal.legacy_refusal` for one that
-    states no revision) it is the decision, its outcome and sentences kept, not cached: a literal block
-    the callee's rules give is never turned into the gate's fallback. Otherwise (it is not, or the
+    states no revision) its outcome is the decision, not cached: a literal block the callee's rules give
+    is never turned into the gate's fallback. The two answers are combined as :func:`_combined` does,
+    the callee's refusal deciding (overnight r3, 3): the more severe risk level, every rule either fired
+    (the verified answer's first), with their sentences (the callee's for one both fired). Otherwise (it is not, or the
     request fails) the verified answer's error is raised, as before."""
     verified, by_host = inputs
     try:
         decision = _ask(opa_client, interaction_id, verified)
-    except LegacyAnswerError:
+    except LegacyAnswerError as undecided:
         if by_host is None:
             raise
         refused = _try_ask(opa_client, interaction_id, by_host)
         # _ask answers a revision-less answer only when it is a refusal (legacy_refusal), its origins as
         # that reads them, so refuses() is legacy_refusal for it.
-        if refused is not None and refusal.refuses(refused):
-            return dataclasses.replace(refused, cacheable=False)
-        raise
+        if refused is None or not refusal.refuses(refused):
+            raise
+        if undecided.answer is not None:
+            refused = _combined(undecided.answer, refused, decides=refused)
+        return dataclasses.replace(refused, cacheable=False)
     if by_host is None:
         return decision
     try:
@@ -484,17 +499,6 @@ def _ask(opa_client: OpaClient, interaction_id: str, opa_input: dict) -> Decisio
     opa_decision = opa_client.evaluate(interaction_id=interaction_id, opa_input=opa_input)
     legacy = config.WRITTEN_POLICIES and getattr(opa_decision, "policy_revision", None) is None
     stated = getattr(opa_decision, "rule_origins", None) or {}
-    if legacy and not refusal.legacy_refusal(opa_decision.enforcement_type, opa_decision.triggered_rules, stated):
-        # A policy compiled before its decisions stated their rules' origins (and revision): a
-        # written rule's mask would read as an operator's and pass the gate, and be cached so.
-        # Not a decision: deferred (the gate's fallback) until OPA serves the policy the API
-        # publishes at start and its watcher puts back (RISK_WRITTEN_POLICY_CHECK_SECONDS).
-        # A literal block is the verdict whatever its rules' origins, and any outcome with a written
-        # rule among its fired rules (an operator's allow under first_fires included) is refused at
-        # the gate as the stored record would be: either stands, uncached (below; #420 review 4, 1,
-        # review 5, 8; #433 review, 1), so the upgrade window never turns a refusal into a fallback.
-        raise LegacyAnswerError("OPA serves a policy compiled before rule_origins and policy_revision: "
-                               "a written rule could not be told; asked again once the API republishes")
     said = getattr(opa_decision, "rule_explanations", None) or {}
     origins = stated
     if legacy:
@@ -504,7 +508,7 @@ def _ask(opa_client: OpaClient, interaction_id: str, opa_input: dict) -> Decisio
         # outcome is refused at the gate. An origin the answer states is kept (sentry stated
         # origins before it stated a revision: #433 review, 5), so an operator's mask stays one.
         origins = refusal.answered_origins(opa_decision.triggered_rules, stated)
-    return Decision(
+    decision = Decision(
         risk_level=opa_decision.risk_level,
         enforcement_type=opa_decision.enforcement_type,
         allowed_actions=opa_decision.allowed_actions,
@@ -519,6 +523,19 @@ def _ask(opa_client: OpaClient, interaction_id: str, opa_input: dict) -> Decisio
         # so the next computation asks the policy the API republishes.
         cacheable=not legacy,
     )
+    if legacy and not refusal.legacy_refusal(opa_decision.enforcement_type, opa_decision.triggered_rules, stated):
+        # A policy compiled before its decisions stated their rules' origins (and revision): a
+        # written rule's mask would read as an operator's and pass the gate, and be cached so.
+        # Not a decision: deferred (the gate's fallback) until OPA serves the policy the API
+        # publishes at start and its watcher puts back (RISK_WRITTEN_POLICY_CHECK_SECONDS).
+        # A literal block is the verdict whatever its rules' origins, and any outcome with a written
+        # rule among its fired rules (an operator's allow under first_fires included) is refused at
+        # the gate as the stored record would be: either stands, uncached (above; #420 review 4, 1,
+        # review 5, 8; #433 review, 1), so the upgrade window never turns a refusal into a fallback.
+        raise LegacyAnswerError("OPA serves a policy compiled before rule_origins and policy_revision: "
+                                "a written rule could not be told; asked again once the API republishes",
+                                answer=decision)
+    return decision
 
 
 def _decide(*, interaction_id: str, opa_client: OpaClient, evidence) -> tuple[oi.PolicyDecision, int]:
