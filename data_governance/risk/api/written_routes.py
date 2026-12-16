@@ -112,9 +112,9 @@ def _refused(errors: list[str]) -> Response:
     return Response(json.dumps({**body, "errors": errors}), status_code=422, media_type="application/json")
 
 
-def _scope_agent(body: Any) -> str:
-    """The agent a write's own scope names, stored (``namespace:name``), or ``""`` when it names
-    none, or one that is no workload identity."""
+def _named_scope_agent(body: Any) -> str:
+    """The agent a write's own scope names, stored (``namespace:name``), whatever its length, or
+    ``""`` when it names none, or one that is no workload identity."""
     scope = body.get("scope") if isinstance(body, dict) else None
     named = scope.get("processing_agents") if isinstance(scope, dict) else None
     if not (isinstance(named, list) and len(named) == 1 and isinstance(named[0], str)):
@@ -122,6 +122,14 @@ def _scope_agent(body: Any) -> str:
     namespace, separator, name = named[0].partition(agents.SEPARATOR)  # as stored_body left it
     found = agents.identity(namespace, name) if separator else agents.UNKNOWN_AGENT
     return "" if found == agents.UNKNOWN_AGENT else found
+
+
+def _scope_agent(body: Any) -> str:
+    """:func:`_named_scope_agent`, when it is an agent name a write can have (sentry's length-aware
+    ``agent_name_ok``), else ``""``: an overlength scope agent is no agent known, so a rule's own
+    agent errors are still named and no mismatch with it is made up (#433 review 2, 11)."""
+    found = _named_scope_agent(body)
+    return found if agent_name_ok(found) else ""
 
 
 # The agent an agent's write is checked as when neither its path nor its scope names a valid one:
@@ -140,6 +148,9 @@ def _submitted_scope_errors(body: dict) -> list[str]:
     if set(scope) != {"kind", "processing_agents"} or not (isinstance(named, list) and len(named) == 1):
         return ['scope: an agent\'s write names its one agent, {"kind": "agent", "processing_agents": '
                 '["<namespace>/<name>"]}']
+    found = _named_scope_agent(body)
+    if found and not agent_name_ok(found):
+        return [f"scope.processing_agents[0]: {found[:200]!r} is not an agent name ({AGENT_NAME_FORM})"]
     return []
 
 

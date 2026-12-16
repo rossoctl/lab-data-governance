@@ -410,6 +410,24 @@ def test_with_no_agent_known_a_rules_null_or_overlength_agent_is_still_named(cli
     assert not any("no-agent" in e for e in errors), errors
 
 
+@pytest.mark.parametrize("rule_agent, reported", [
+    ("team1:" + "r" * 300, True),  # its own error is still named
+    ("team1:qa-bot", False),  # a valid rule agent: no mismatch with an agent no one knows
+])
+def test_an_overlength_scope_agent_is_no_known_agent(client, rule_agent, reported):
+    """#433 review 2, 11: with an invalid path, a body scope naming an overlength agent is no agent known (sentry's
+    agent_name_ok): the rule's agent is checked as with no scope known, its own error named and no mismatch made up."""
+    rule = {**_rule(), "processing_agents": [{"agent_name": rule_agent}]}
+    scope = {"kind": "agent", "processing_agents": ["team1/" + "s" * 300]}
+    response = client.put(_agent_path("Not_A_Namespace/qa-bot"), json=_write(rule, scope=scope))
+    assert response.status_code == 422, response.text
+    errors = response.json()["errors"]
+    own = [e for e in errors if e.startswith("rules[0].processing_agents[0].agent_name: 'team1:rrr")]
+    assert bool(own) is reported, errors
+    assert not any("rules[0]" in e and e not in own for e in errors), errors
+    assert any(e.startswith("scope.processing_agents[0]: 'team1:sss") for e in errors), errors
+
+
 def test_an_unknown_member_and_an_invalid_tag_in_one_data_item_are_both_returned(client):
     """#420 review 4, 10 (sentry's written.check_write): the item's recognized fields are still held to the rule
     schema, so the 422 names the unknown member and the invalid regulatory tag."""
