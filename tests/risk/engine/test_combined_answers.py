@@ -62,7 +62,7 @@ def test_with_written_policies_on_an_answer_from_a_policy_compiled_before_origin
 
         def evaluate(self, *, interaction_id, opa_input):
             return OpaDecision(risk_level="high", enforcement_type="mask", allowed_actions=[], explanation=None,
-                               triggered_rules=["org/R1"], confidence=1.0, policy_version="v1",
+                               triggered_rules=["DG-001"], confidence=1.0, policy_version="v1",
                                policy_revision=self.revision)
 
     monkeypatch.setattr(config, "WRITTEN_POLICIES", True)
@@ -96,7 +96,7 @@ def test_with_written_policies_on_a_literal_block_from_a_policy_compiled_before_
     monkeypatch.setattr(config, "WRITTEN_POLICIES", True)
     block = compute._ask(_Opa("block"), "ix", {})
     assert block.enforcement_type == "block" and not block.cacheable
-    for other in ("mask", "allow", "quarantine"):
+    for other in ("allow", "quarantine"):
         with pytest.raises(OpaResponseError, match="compiled before rule_origins"):
             compute._ask(_Opa(other), "ix", {})
     assert compute._ask(_Opa("block", "abc"), "ix", {}).cacheable
@@ -198,3 +198,48 @@ def test_retries_of_one_known_revision_are_the_decision(monkeypatch) -> None:
     opa = _Scripted(("block", "v1", "r1"), ("allow", "v2", "r2"), ("allow", "v2", "r2"), ("allow", "v2", "r2"))
     decision = compute._ask_inputs(opa, "ix", ({"verified": 1}, {"by_host": 1}))
     assert decision.enforcement_type == "allow" and decision.cacheable
+
+
+def test_with_written_policies_on_a_legacy_answer_with_a_written_rules_outcome_is_a_refusal(monkeypatch) -> None:
+    """#420 review 5, 8: during the upgrade window OPA's previous policy states no revision nor origins. Its answer
+    asking to mask (redact, require approval, escalate) with a rule whose id is a written rule's, by the same test
+    as a record stating no origins (refusal.legacy_written_id), is a refusal: the decision, its outcome and sentence
+    kept, the rule read as written (so the gate refuses it), and not cached. The same outcome from operator rules
+    only (an id no written rule could have had included) is still deferred."""
+    import pytest
+    from sentry.data_rules.opa import OpaDecision, OpaResponseError
+
+    from data_governance.risk import config, refusal
+
+    class _Opa:
+        def __init__(self, enforcement, rules):
+            self.enforcement, self.rules = enforcement, rules
+
+        def evaluate(self, *, interaction_id, opa_input):
+            return OpaDecision(risk_level="high", enforcement_type=self.enforcement, allowed_actions=[],
+                               explanation=None, triggered_rules=self.rules, confidence=1.0, policy_version="v1",
+                               rule_explanations={"org/R1": "Personal data is masked."})
+
+    monkeypatch.setattr(config, "WRITTEN_POLICIES", True)
+    for outcome in ("mask", "redact", "require_approval", "escalate"):
+        for rules in (["org/R1"], ["DG-001", "agent/bot/R2"]):
+            decision = compute._ask(_Opa(outcome, rules), "ix", {})
+            assert decision.enforcement_type == outcome and not decision.cacheable
+            assert refusal.refuses(decision), (outcome, rules)
+        decision = compute._ask(_Opa(outcome, ["org/R1"]), "ix", {})
+        assert decision.rule_origins == {"org/R1": "written"}
+        assert decision.rule_sentences == {"org/R1": "Personal data is masked."}
+        for rules in (["DG-001"], ["org/platform/retention"], ["agent/team1:bot/R2"]):
+            with pytest.raises(OpaResponseError, match="compiled before rule_origins"):
+                compute._ask(_Opa(outcome, rules), "ix", {})
+    for outcome in ("allow", "quarantine"):
+        with pytest.raises(OpaResponseError, match="compiled before rule_origins"):
+            compute._ask(_Opa(outcome, ["org/R1"]), "ix", {})
+
+
+def test_the_written_soft_outcomes_are_sentrys() -> None:
+    from sentry.data_rules.written import ENFORCEMENT_TYPES
+
+    from data_governance.risk import refusal
+
+    assert set(refusal.WRITTEN_SOFT_OUTCOMES) == set(ENFORCEMENT_TYPES) - {"block"}

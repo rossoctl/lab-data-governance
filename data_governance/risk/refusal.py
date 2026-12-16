@@ -38,6 +38,8 @@ from sentry.data_rules.rego import ORIGIN_OPERATOR, ORIGIN_WRITTEN
 __all__ = [
     "LEGACY_WRITTEN_ID_PATTERN",
     "legacy_written_id",
+    "WRITTEN_SOFT_OUTCOMES",
+    "legacy_refusal",
     "recorded_origins",
     "written_rule_fired",
     "gate_verdict",
@@ -79,6 +81,21 @@ def written_rule_fired(triggered_rule_ids: Iterable[Any] | None, rule_origins: M
     ``None`` reads each rule by its id's format; a rule a stated map leaves out is an operator's)."""
     origins = recorded_origins(triggered_rule_ids, rule_origins)
     return any(origins.get(str(rule)) == ORIGIN_WRITTEN for rule in triggered_rule_ids or ())
+
+
+#: The outcomes a rule written from text asks for besides ``block`` (sentry's ``written.ENFORCEMENT_TYPES``).
+WRITTEN_SOFT_OUTCOMES = ("mask", "redact", "require_approval", "escalate")
+
+
+def legacy_refusal(enforcement_type: Any, triggered_rule_ids: Iterable[Any] | None) -> bool:
+    """Whether an answer of the policy OPA served before rule origins were stated (no ``rule_origins``
+    and no ``policy_revision``: the upgrade window) is a refusal the engine can take as the decision:
+    a literal ``block``, or a written rule's outcome (:data:`WRITTEN_SOFT_OUTCOMES`) with a written rule
+    among its rules, read by the same legacy test as a record stating no origins (:func:`recorded_origins`,
+    :func:`legacy_written_id`; #420 review 5, 8). Any other such answer is not known to be one."""
+    if enforcement_type == "block":
+        return True
+    return enforcement_type in WRITTEN_SOFT_OUTCOMES and written_rule_fired(triggered_rule_ids, None)
 
 
 def gate_verdict(enforcement_type: str | None, triggered_rule_ids: Iterable[Any] | None,

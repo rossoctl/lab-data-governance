@@ -227,7 +227,10 @@ the agent named `namespace/name`, the displayed form, or `namespace:name`, sentr
   0036 is not reused (the engine asks OPA again). Right after an upgrade, OPA can still serve
   the policy the previous sentry compiled, which states no origins and no `policy_revision`, until the API
   republishes: with written policies on, its literal `block` is the decision (not cached: whatever its rules' origins,
-  a block is the verdict), and any other answer is deferred (the gate's fallback) until then. **One id, two rules:** a written rule whose key
+  a block is the verdict). So is its `mask`, `redact`, `require_approval` or `escalate` when a rule it fired has a
+  written rule's id by the test above (#420 review 5, 8): read as that stored record would be, it is a refusal (the
+  gate's `block`, its outcome kept and its sentence quoted), not cached. Any other answer is deferred (the gate's
+  fallback) until then. **One id, two rules:** a written rule whose key
   is also an operator rule's id (an operator's `agent/team1:bot/R1` while that agent writes `R1`) is refused with a
   422 naming the id (fail closed: one id cannot name two rules of two origins); rename the operator's rule or write
   the rule under another id. Should a catalogue changed later collide with a stored write, the policy is not composed:
