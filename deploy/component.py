@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import copy
+import dataclasses
 import hashlib
 import ipaddress
 import json
@@ -252,6 +253,9 @@ def installed_written_policies(kube: Kubernetes, namespace: str) -> bool:
 CONSUMERS = (API, "data-governance-leg-ready", "data-governance-risk-alerts")
 OPA = "opa"
 OPA_INGRESS = "data-governance-opa-ingress"
+# The additive grant a plain apply uses for written policies (deploy/k8s/written-policies/
+# opa-ingress-api.yaml): it admits the API beside OPA_INGRESS, and the installer never removes it.
+OPA_INGRESS_WRITTEN = "data-governance-opa-ingress-written-policies"
 
 # Run in a ready pod of a consumer: whether the running process's RISK_WRITTEN_POLICIES, which
 # Kubernetes resolved from dg-risk-settings when the pod was created (a later ConfigMap edit
@@ -310,43 +314,81 @@ def running_written_policies(kube: Kubernetes, namespace: str, deployment_name: 
     return next(iter(modes.values()))
 
 
-def opa_rendered_for(kube: Kubernetes, namespace: str) -> bool | None:
-    """The written-policies mode the live OPA is rendered for (component_resources.render): ``True``
-    when OPA loads no policy from ``/policies`` (no ``opa-policy`` volume) and its ingress admits
-    the API, ``False`` when it loads ``/policies`` and its ingress does not admit the API, ``None``
-    for anything else (half of each, or OPA missing)."""
+def _admits_api(policy: dict | None) -> bool:
+    """Whether the NetworkPolicy *policy* (``None`` when missing) admits dg's API pod."""
+    peers = [peer for rule in ((policy or {}).get("spec") or {}).get("ingress", []) or []
+             for peer in rule.get("from", []) or []]
+    return any(((peer.get("podSelector") or {}).get("matchLabels") or {}).get("app.kubernetes.io/name") == API
+               for peer in peers)
+
+
+@dataclasses.dataclass(frozen=True)
+class OpaRendering:
+    """How the live OPA is configured for the written-policies mode (component_resources.render)."""
+
+    #: The mode OPA is rendered for, counting either supported grant to the API: ``True`` when OPA
+    #: loads no policy from ``/policies`` (no ``opa-policy`` volume) and :data:`OPA_INGRESS` or the
+    #: additive :data:`OPA_INGRESS_WRITTEN` admits the API, ``False`` when it loads ``/policies`` and
+    #: neither admits the API, ``None`` for anything else (half of each, or OPA missing).
+    mode: bool | None
+    #: Whether :data:`OPA_INGRESS_WRITTEN` admits the API: the installer never removes it, so
+    #: switching off takes deleting it (#433 review, 9).
+    extra_grant: bool = False
+    #: :attr:`mode` were :data:`OPA_INGRESS_WRITTEN` deleted.
+    without_extra: bool | None = None
+
+
+def _mode(loads_disk: bool, admits_api: bool) -> bool | None:
+    return (not loads_disk) if loads_disk != admits_api else None
+
+
+def opa_rendering(kube: Kubernetes, namespace: str) -> OpaRendering:
+    """The live OPA's :class:`OpaRendering`. It reads only OPA's Deployment and its two
+    NetworkPolicies, never OPA itself, so it holds when OPA cannot be reached (#433 review, 4)."""
+    extra = _admits_api(kube.get("networkpolicy", OPA_INGRESS_WRITTEN, namespace))
     opa = kube.get("deployment", OPA, namespace)
     if not opa:
-        return None
+        return OpaRendering(None, extra, None)
     volumes = opa["spec"]["template"]["spec"].get("volumes", []) or []
     loads_disk = any((v.get("configMap") or {}).get("name") == "opa-policy" for v in volumes)
-    ingress = kube.get("networkpolicy", OPA_INGRESS, namespace) or {}
-    peers = [peer for rule in (ingress.get("spec") or {}).get("ingress", []) or [] for peer in rule.get("from", []) or []]
-    admits_api = any(((peer.get("podSelector") or {}).get("matchLabels") or {}).get("app.kubernetes.io/name") == API
-                     for peer in peers)
-    if loads_disk != admits_api:
-        return not loads_disk
-    return None
+    base = _admits_api(kube.get("networkpolicy", OPA_INGRESS, namespace))
+    return OpaRendering(_mode(loads_disk, base or extra), extra, _mode(loads_disk, base))
 
 
-def mode_transition_steps(args, configured: bool, running: dict[str, bool], opa: bool | None) -> list[str]:
+def opa_rendered_for(kube: Kubernetes, namespace: str) -> bool | None:
+    """:attr:`OpaRendering.mode` of the live OPA."""
+    return opa_rendering(kube, namespace).mode
+
+
+def mode_transition_steps(args, configured: bool, running: dict[str, bool], opa: bool | None, *,
+                          extra_grant: bool = False, without_extra: bool | None = None) -> list[str]:
     """What the operator runs to finish a switch of written policies to *configured* (#420 review 5,
     3 and 10), every command naming the namespace: when OPA is not rendered for that mode, the
     installer re-run for the mode (it renders OPA's ``/policies`` and ingress for it and restarts the
     consumers and OPA); otherwise the restart of each consumer still on the old mode, and of OPA when
-    switching off (OPA keeps the written policy the API pushed in memory)."""
+    switching off (OPA keeps the written policy the API pushed in memory). Switching off with
+    *extra_grant* (:data:`OPA_INGRESS_WRITTEN` still admits the API) starts with deleting it, and
+    the rest follows from *without_extra*, OPA's mode once it is gone (#433 review, 9)."""
     target = "on" if configured else "off"
     namespace = args.namespace
     context = f" --context {args.context}" if getattr(args, "context", None) else ""
+    first = []
+    if not configured and extra_grant:
+        first = [
+            f"to finish turning written policies off: delete the NetworkPolicy {OPA_INGRESS_WRITTEN}, which still "
+            "admits the API to OPA (the installer never removes it):",
+            f"  kubectl{context} -n {namespace} delete networkpolicy {OPA_INGRESS_WRITTEN}",
+        ]
+        opa = without_extra
     if opa is not configured:
         if configured:
             what = ("OPA must stop loading /policies (the opa-policy ConfigMap) and its NetworkPolicy "
-                    f"({OPA_INGRESS}) must admit the API")
+                    f"({OPA_INGRESS}, or the additive {OPA_INGRESS_WRITTEN}) must admit the API")
         else:
             what = ("OPA must load /policies again and drop the written policy it keeps in memory, and its "
                     f"NetworkPolicy ({OPA_INGRESS}) admits leg-ready alone")
         flags = " --for-rossoctl" if getattr(args, "for_rossoctl", False) else ""
-        return [
+        return first + [
             f"to finish turning written policies {target}: {what}. Re-run the installer for that mode, which renders "
             "OPA and its ingress for it and restarts the API, the engine, the alerts processor and OPA:",
             f'  1. set RISK_WRITTEN_POLICIES: "{target}" in 38-risk-settings.yaml of the manifests the installer '
@@ -355,9 +397,12 @@ def mode_transition_steps(args, configured: bool, running: dict[str, bool], opa:
         ]
     stale = [name for name in CONSUMERS if running.get(name) is not configured]
     restart = [f"deployment/{name}" for name in stale] + ([] if configured else [f"deployment/{OPA}"])
-    return [
-        f"to finish turning written policies {target}: restart " + ", ".join(stale)
-        + ("" if configured else ", and OPA, which keeps the written policy the API pushed in memory") + ":",
+    if not stale and configured:
+        return first
+    who = ", ".join(stale)
+    return first + [
+        f"to finish turning written policies {target}: restart " + (who + ", and OPA" if who else "OPA")
+        + ("" if configured else ", which keeps the written policy the API pushed in memory") + ":",
         f"  kubectl{context} -n {namespace} rollout restart " + " ".join(restart),
     ]
 
@@ -696,25 +741,38 @@ class Installation:
                 # (#420 review 4, 4), never probed as if it were in force.
                 configured = installed_written_policies(self.kube, self.args.namespace)
                 running = {name: running_written_policies(self.kube, self.args.namespace, name) for name in CONSUMERS}
-                check_policy(self.kube, self.args, self.saved["policy_sha256"], written=running[API])
-                self.access.verify_ui()
-                opa = opa_rendered_for(self.kube, self.args.namespace)
+                # OPA's configuration is read from its Deployment and NetworkPolicies, and reported
+                # before the probe, which cannot reach OPA while its ingress is not yet updated for
+                # the mode the API restarted into: the steps are printed when they are needed most
+                # (#433 review, 4).
+                opa = opa_rendering(self.kube, self.args.namespace)
+            except InstallError as exc:
+                print(str(exc))
+                ready = False
+            else:
                 # The mode is in force only when the API, the engine and the alerts processor all
-                # loaded the ConfigMap's value and OPA is rendered for it (#420 review 5, 3 and 10).
-                if any(mode is not configured for mode in running.values()) or opa is not configured:
+                # loaded the ConfigMap's value and OPA is rendered for it (#420 review 5, 3 and 10),
+                # with no grant left behind that admits the API to OPA when it is off (#433 review, 9).
+                leftover = not configured and opa.extra_grant
+                if any(mode is not configured for mode in running.values()) or opa.mode is not configured or leftover:
                     loaded = "; ".join(f"{name} loaded {'on' if mode else 'off'}" for name, mode in running.items())
-                    rendered = {True: "on", False: "off", None: "neither mode"}[opa]
+                    rendered = {True: "on", False: "off", None: "neither mode"}[opa.mode]
                     print(f"  written policies: restart pending: dg-risk-settings says RISK_WRITTEN_POLICIES="
-                          f"{'on' if configured else 'off'}; the running {loaded}; OPA is rendered for {rendered}")
-                    for line in mode_transition_steps(self.args, configured, running, opa):
+                          f"{'on' if configured else 'off'}; the running {loaded}; OPA is rendered for {rendered}"
+                          + (f" ({OPA_INGRESS_WRITTEN} still admits the API)" if leftover else ""))
+                    for line in mode_transition_steps(self.args, configured, running, opa.mode,
+                                                      extra_grant=opa.extra_grant, without_extra=opa.without_extra):
                         print("    " + line)
                     ready = False
                 else:
                     print(f"  written policies: {'on' if configured else 'off'} (the running API, engine and alerts "
                           "processor's, and OPA's)")
-            except InstallError as exc:
-                print(str(exc))
-                ready = False
+                try:
+                    check_policy(self.kube, self.args, self.saved["policy_sha256"], written=running[API])
+                    self.access.verify_ui()
+                except InstallError as exc:
+                    print(str(exc))
+                    ready = False
         if self.args.for_rossoctl:
             obj = self.kube.get("configmap", self.args.collector_configmap, self.args.collector_namespace)
             config = yaml.safe_load(obj.get("data", {}).get("base.yaml", "")) if obj else {}

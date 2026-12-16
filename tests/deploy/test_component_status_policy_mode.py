@@ -265,3 +265,72 @@ def test_no_ready_api_pod_fails_status_clearly(sandbox):
     sandbox.write(state)
     result = sandbox.run("component", "status")
     assert result.returncode != 0 and "no ready pod of deployment/data-governance-ui" in result.stdout, result.stdout
+
+
+def test_the_mode_steps_are_printed_when_the_opa_probe_fails(sandbox, tmp_path):
+    """#433 review, 4: the API restarted into written mode before OPA's ingress was updated, so its probe cannot
+    reach OPA. Status still reports the mismatch OPA's configuration shows, and prints the installer steps, and
+    fails."""
+    _install(sandbox)
+    _edit_settings(sandbox, "on")
+    _restart(sandbox, *CONSUMERS)
+    result = sandbox.run("component", "status", FAIL_POLICY="1")
+    assert result.returncode != 0, result.stdout + result.stderr
+    assert "OPA has no compiled policy or decision" in result.stdout + result.stderr, "the probe failed"
+    assert "restart pending" in result.stdout and "OPA is rendered for off" in result.stdout, result.stdout
+    steps = _printed_steps(result.stdout)
+    assert steps[-1] == "2. ./deploy/dg.sh component reinstall --namespace data-governance --no-build", steps
+
+
+EXTRA = "NetworkPolicy/data-governance/data-governance-opa-ingress-written-policies"
+BASE = "NetworkPolicy/data-governance/data-governance-opa-ingress"
+
+
+def _add_the_additive_grant(sandbox):
+    """kubectl apply -f deploy/k8s/written-policies/opa-ingress-api.yaml."""
+    (doc,) = [d for d in yaml.safe_load_all((ROOT / "deploy/k8s/written-policies/opa-ingress-api.yaml").read_text())
+              if d]
+    state = sandbox.state()
+    state[EXTRA] = doc
+    sandbox.write(state)
+
+
+def _api_peers(policy):
+    return [p for rule in policy["spec"].get("ingress", []) for p in rule.get("from", [])
+            if (p.get("podSelector") or {}).get("matchLabels", {}).get("app.kubernetes.io/name") == "data-governance-ui"]
+
+
+def test_an_on_mode_installation_admitting_the_api_by_the_additive_grant_is_in_force(sandbox, tmp_path):
+    """#433 review, 9: the API is admitted to OPA by either supported configuration: the installer's
+    data-governance-opa-ingress, or the additive data-governance-opa-ingress-written-policies. With the second only,
+    status reports written policies on, nothing pending."""
+    _install(sandbox, DG_K8S_DIR=str(_overlay(tmp_path, "on")))
+    state = sandbox.state()
+    assert _api_peers(state[BASE])
+    for rule in state[BASE]["spec"]["ingress"]:
+        rule["from"] = [p for p in rule.get("from", []) if p not in _api_peers(state[BASE])]
+    assert not _api_peers(state[BASE])
+    sandbox.write(state)
+    result = sandbox.run("component", "status")
+    assert result.returncode != 0 and "OPA is rendered for neither mode" in result.stdout, "no grant: not in force"
+    _add_the_additive_grant(sandbox)
+    result = sandbox.run("component", "status")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "written policies: on" in result.stdout and "restart pending" not in result.stdout
+
+
+def test_switching_off_names_the_additive_grant_left_behind(sandbox, tmp_path):
+    """#433 review, 9: with written policies off and the additive grant left behind, the API is still admitted to
+    OPA: status is not in force, and its steps delete that NetworkPolicy, which the installer never removes.
+    Following them completes the switch."""
+    _install(sandbox)
+    _add_the_additive_grant(sandbox)
+    result = sandbox.run("component", "status")
+    assert result.returncode != 0 and "restart pending" in result.stdout, result.stdout
+    assert "data-governance-opa-ingress-written-policies still admits the API" in result.stdout
+    steps = _printed_steps(result.stdout)
+    assert ("kubectl -n data-governance delete networkpolicy data-governance-opa-ingress-written-policies"
+            in steps), steps
+    sandbox.kubectl("-n", "data-governance", "delete", "networkpolicy", "data-governance-opa-ingress-written-policies")
+    result = sandbox.run("component", "status")
+    assert result.returncode == 0 and "written policies: off" in result.stdout, result.stdout + result.stderr

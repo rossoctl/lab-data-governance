@@ -525,13 +525,20 @@ mode the running API pods loaded (Kubernetes resolves the switch into a pod's en
 and status reads it there by the API's own check). The mode is in force only when the ready pods of all three
 consumers (the API `data-governance-ui`, the engine `data-governance-leg-ready` and the alerts processor
 `data-governance-risk-alerts`) loaded the ConfigMap's value and OPA is rendered for it; otherwise status says
-`restart pending`, naming what each loaded, prints the steps and fails. It fails too while the ready pods of one of
+`restart pending`, naming what each loaded, prints the steps and fails. It reads OPA's configuration from OPA's
+Deployment and NetworkPolicies, not from OPA, so it reports a mismatch and prints the steps even when its OPA probe
+fails, as it does when the API restarts into written mode before OPA's ingress admits it (#433 review, 4). Either
+supported grant admits the API: the installer's `data-governance-opa-ingress`, or the additive
+`data-governance-opa-ingress-written-policies` (`deploy/k8s/written-policies/opa-ingress-api.yaml`); with written
+policies off, the additive one left behind still admits the API, so status is not in force and names it to delete
+(the installer never removes it; #433 review, 9). It fails too while the ready pods of one of
 them hold two modes (a rollout under way).
 
 **Switching the mode on an installed component** (#420 review 5, 10). The OPA side changes with the mode: turning
-written policies on, OPA must stop loading `/policies` and its NetworkPolicy (`data-governance-opa-ingress`) must
-admit the API; turning them off, OPA must load `/policies` again and drop the written policy the API pushed, which it
-keeps in memory. The installer renders both for the mode its manifests say, and a reinstall restarts the API, the
+written policies on, OPA must stop loading `/policies` and its NetworkPolicy (`data-governance-opa-ingress`, or the
+additive `data-governance-opa-ingress-written-policies`) must admit the API; turning them off, OPA must load
+`/policies` again and drop the written policy the API pushed, which it keeps in memory, and no NetworkPolicy may admit
+the API (`kubectl -n <ns> delete networkpolicy data-governance-opa-ingress-written-policies` if you applied it). The installer renders both for the mode its manifests say, and a reinstall restarts the API, the
 engine, the alerts processor and OPA. A reinstall applies the manifests' `dg-risk-settings`, so set the value there,
 not only in the live ConfigMap:
 
