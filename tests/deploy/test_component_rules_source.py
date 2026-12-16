@@ -64,3 +64,33 @@ def test_a_missing_or_invalid_catalogue_fails_before_any_change(sandbox, tmp_pat
         result = sandbox.run("component", "install", "--no-build", DG_RULES_SOURCE=str(bad))
         assert result.returncode != 0 and said in result.stdout + result.stderr, result.stdout + result.stderr
         assert OPA_POLICY not in sandbox.state()
+
+
+def test_the_configmap_compiles_and_carries_one_read_of_the_catalogue(tmp_path, monkeypatch):
+    """#433 review 2, 4: policy() reads the operator's catalogue once. Every later open of the file gives another
+    valid catalogue, and the ConfigMap's rules_source.json still compiles to its bundled module."""
+    import importlib
+
+    from sentry.data_rules.rego import compile_policy
+
+    monkeypatch.syspath_prepend(str(ROOT / "deploy"))
+    component = importlib.import_module("component")
+    first, second = _edited(tmp_path), tmp_path / "second.json"
+    catalogue = json.loads(first.read_text())
+    catalogue["rules"][0]["rule_decision"]["explanation"] = "A second catalogue, swapped in after the first read."
+    second.write_text(json.dumps(catalogue))
+    opened = []
+    real_open = Path.open
+
+    def swapping_open(self, *args, **kwargs):
+        if Path(self) == first:
+            opened.append(1)
+            return real_open(first if len(opened) == 1 else second, *args, **kwargs)
+        return real_open(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", swapping_open)
+    doc, digest = component.policy(ROOT, "inst", "data-governance", str(first))
+    data = doc["data"]
+    assert compile_policy(json.loads(data["rules_source.json"]), validate=True).strip() == data["data_governance.rego"].strip()
+    assert hashlib.sha256(data["data_governance.rego"].strip().encode()).hexdigest() == digest
+    assert len(opened) == 1

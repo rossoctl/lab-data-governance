@@ -205,22 +205,25 @@ def policy(root: Path, installation: str, namespace: str, source: str | None = N
     catalogue, never sentry's in its place (#433 review, 10)."""
     from importlib import resources
 
-    from sentry.data_rules.compile import compile_bundle
+    from sentry.data_rules.rego import compile_policy
     # The shipped catalogue is sentry's package data (s-and-p-team/sentry#13); *root*
     # is kept for the callers.
     path = Path(source) if source else Path(str(resources.files("sentry.data") / "rules_source.json"))
     if not path.is_file():
         raise InstallError(f"--rules-source {path} is not a readable file (pass the operator's catalogue JSON, "
                            "or 'shipped' for sentry's)")
+    # One read (#433 review 2, 4): the module compiled and the rules_source.json published are the same bytes,
+    # compiled as sentry's compile_bundle compiles a file, so an edit between the two never splits them.
     try:
-        rego = compile_bundle(path)
+        text = path.read_bytes().decode("utf-8")
+        rego = compile_policy(json.loads(text), validate=True)
     except Exception as exc:
         raise InstallError(f"the rule catalogue {path} does not compile: {exc}") from exc
     digest = hashlib.sha256(rego.strip().encode()).hexdigest()
     return {
         "apiVersion": "v1", "kind": "ConfigMap",
         "metadata": {"name": "opa-policy", "namespace": namespace, "labels": PART_OF | {OWNER: installation}},
-        "data": {"data_governance.rego": rego, "rules_source.json": path.read_text()},
+        "data": {"data_governance.rego": rego, "rules_source.json": text},
     }, digest
 
 
