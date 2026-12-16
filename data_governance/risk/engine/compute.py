@@ -453,31 +453,33 @@ def _ask(opa_client: OpaClient, interaction_id: str, opa_input: dict) -> Decisio
 
     With written policies on, an answer stating no ``policy_revision`` (a policy compiled by an
     older sentry, served until the API republishes) is a decision only when it is a refusal
-    (:func:`refusal.legacy_refusal`: a literal ``block``, or a ``mask``, ``redact``,
-    ``require_approval`` or ``escalate`` with a rule whose id is a written rule's, read as a
-    record stating no origins is), and then an uncached one; any other such answer raises
+    (:func:`refusal.legacy_refusal`: a literal ``block``, or any outcome with a written rule among
+    its fired rules, each rule's origin the one the answer states, else read by its id as a record
+    stating no origins is), and then an uncached one; any other such answer raises
     :class:`~sentry.data_rules.opa.OpaResponseError` (deferred)."""
     opa_decision = opa_client.evaluate(interaction_id=interaction_id, opa_input=opa_input)
     legacy = config.WRITTEN_POLICIES and getattr(opa_decision, "policy_revision", None) is None
-    if legacy and not refusal.legacy_refusal(opa_decision.enforcement_type, opa_decision.triggered_rules):
+    stated = getattr(opa_decision, "rule_origins", None) or {}
+    if legacy and not refusal.legacy_refusal(opa_decision.enforcement_type, opa_decision.triggered_rules, stated):
         # A policy compiled before its decisions stated their rules' origins (and revision): a
         # written rule's mask would read as an operator's and pass the gate, and be cached so.
         # Not a decision: deferred (the gate's fallback) until OPA serves the policy the API
         # publishes at start and its watcher puts back (RISK_WRITTEN_POLICY_CHECK_SECONDS).
-        # A literal block is the verdict whatever its rules' origins, and a written rule's outcome
-        # with a rule the previous code keyed as written is refused at the gate as the stored record
-        # would be: either stands, uncached (below; #420 review 4, 1 and review 5, 8), so the
-        # upgrade window never turns a refusal into a fallback.
+        # A literal block is the verdict whatever its rules' origins, and any outcome with a written
+        # rule among its fired rules (an operator's allow under first_fires included) is refused at
+        # the gate as the stored record would be: either stands, uncached (below; #420 review 4, 1,
+        # review 5, 8; #433 review, 1), so the upgrade window never turns a refusal into a fallback.
         raise OpaResponseError("OPA serves a policy compiled before rule_origins and policy_revision: "
                                "a written rule could not be told; asked again once the API republishes")
     said = getattr(opa_decision, "rule_explanations", None) or {}
-    origins = getattr(opa_decision, "rule_origins", None) or {}
+    origins = stated
     if legacy:
-        # The previous compiler states no origins, and told a written rule by its id's format,
-        # which an operator's rule could not take: the refusal's rules are read so, as a record
-        # stating none is (refusal.recorded_origins), so its written sentences are quoted and a
-        # written rule's outcome is refused at the gate.
-        origins = refusal.recorded_origins(opa_decision.triggered_rules, None)
+        # The oldest compiler states no origins, and told a written rule by its id's format,
+        # which an operator's rule could not take: a rule the answer states no origin for is read
+        # so, as a record stating none is, so its written sentences are quoted and a written rule's
+        # outcome is refused at the gate. An origin the answer states is kept (sentry stated
+        # origins before it stated a revision: #433 review, 5), so an operator's mask stays one.
+        origins = refusal.answered_origins(opa_decision.triggered_rules, stated)
     return Decision(
         risk_level=opa_decision.risk_level,
         enforcement_type=opa_decision.enforcement_type,

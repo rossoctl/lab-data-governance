@@ -16,8 +16,8 @@ or by an older pod during a rollout) came from code that told a written rule by 
 when an operator's rule could not take one, so it is read that way (#420 review 4, 7,
 :func:`recorded_origins`): a rule whose id has the complete format a written rule's id had then
 (:func:`legacy_written_id`: ``org/<rule>`` or ``agent/<agent>/<rule>``, the agent bare or
-``<namespace>:<name>``, #420 review 5, 9 and #433 review, 8) is written. That fails closed: an operator's ``org/legacy`` in such a record gates as a block, as it
-did then; an operator's ``org/platform/retention``, which no written rule could have had, is the
+``<namespace>:<name>``, #420 review 5, 9 and #433 review, 8) is written. That fails closed: an
+operator's ``org/legacy`` in such a record gates as a block, as it did then; an operator's ``org/platform/retention``, which no written rule could have had, is the
 operator's. Migration 0037 stores the same reading in the records already there. A rule a stated
 map leaves out is an operator's.
 
@@ -40,6 +40,7 @@ __all__ = [
     "legacy_written_id",
     "WRITTEN_SOFT_OUTCOMES",
     "legacy_refusal",
+    "answered_origins",
     "recorded_origins",
     "written_rule_fired",
     "gate_verdict",
@@ -93,15 +94,29 @@ def written_rule_fired(triggered_rule_ids: Iterable[Any] | None, rule_origins: M
 WRITTEN_SOFT_OUTCOMES = ("mask", "redact", "require_approval", "escalate")
 
 
-def legacy_refusal(enforcement_type: Any, triggered_rule_ids: Iterable[Any] | None) -> bool:
-    """Whether an answer of the policy OPA served before rule origins were stated (no ``rule_origins``
-    and no ``policy_revision``: the upgrade window) is a refusal the engine can take as the decision:
-    a literal ``block``, or a written rule's outcome (:data:`WRITTEN_SOFT_OUTCOMES`) with a written rule
-    among its rules, read by the same legacy test as a record stating no origins (:func:`recorded_origins`,
-    :func:`legacy_written_id`; #420 review 5, 8). Any other such answer is not known to be one."""
-    if enforcement_type == "block":
-        return True
-    return enforcement_type in WRITTEN_SOFT_OUTCOMES and written_rule_fired(triggered_rule_ids, None)
+def answered_origins(triggered_rule_ids: Iterable[Any] | None,
+                     rule_origins: Mapping[str, Any] | None) -> dict[str, Any]:
+    """Each of *triggered_rule_ids*'s origin in an answer that states no ``policy_revision``: the
+    origin the answer states for it (*rule_origins*: sentry stated origins before it stated a
+    revision, and a stated origin is the compiler's, never guessed over; #433 review, 5), else read
+    by its id's format (:func:`legacy_written_id`), as a record stating none is."""
+    stated = rule_origins or {}
+    return {str(rule): stated[str(rule)] if str(rule) in stated
+            else ORIGIN_WRITTEN if legacy_written_id(str(rule)) else ORIGIN_OPERATOR
+            for rule in triggered_rule_ids or ()}
+
+
+def legacy_refusal(enforcement_type: Any, triggered_rule_ids: Iterable[Any] | None,
+                   rule_origins: Mapping[str, Any] | None = None) -> bool:
+    """Whether an answer that states no ``policy_revision`` (the policy OPA served before it was
+    stated: the upgrade window) is a refusal the engine can take as the decision: the gate's verdict
+    (:func:`gate_verdict`) is ``block`` by its complete fired-rule list, each rule's origin as
+    :func:`answered_origins` reads it. So a literal ``block`` is one, and so is any outcome, an
+    operator's ``allow`` under ``first_fires`` included, when a written rule fired (#420 review 5, 8;
+    #433 review, 1): exactly as the stored record's verdict reads it. Any other such answer is not
+    known to be one."""
+    return gate_verdict(enforcement_type, triggered_rule_ids,
+                        answered_origins(triggered_rule_ids, rule_origins)) == "block"
 
 
 def gate_verdict(enforcement_type: str | None, triggered_rule_ids: Iterable[Any] | None,

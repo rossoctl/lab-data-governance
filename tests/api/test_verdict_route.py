@@ -497,6 +497,18 @@ def test_a_mix_of_rules_blocks_when_any_written_rule_fired(serve, configured_db,
     assert body.get("outcome") == outcome
 
 
+def test_a_record_with_no_origins_blocks_an_operators_allow_beside_a_written_rule(serve, configured_db) -> None:
+    """#433 review, 1: a record stating no origins whose combined outcome is an operator's allow (first_fires) while
+    a written rule fired blocks, as the live answer of the same policy does (test_combined_answers)."""
+    _seed(configured_db)
+    _write_record(configured_db, enforcement="allow", rules="{DG-001,org/R1}", origins=None,
+                  sentences={"org/R1": "Personal data is masked."})
+    with serve() as (base, _app):
+        body = _get(base, 0).json()
+    assert body["verdict"] == "block" and body["outcome"] == "allow"
+    assert body["sentences"] == ["Personal data is masked."]
+
+
 def test_a_written_rules_block_carries_the_redacted_payload(serve, configured_db) -> None:
     """A written mask answered as block takes the block's path: the redacted payload says what was caught."""
     _seed(configured_db, payload_hash="h-pii", payload=_PAYLOAD)
