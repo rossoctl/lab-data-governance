@@ -34,8 +34,10 @@ _Avoid_: "request", "session" — those imply semantics v1 does not assign.
 
 **Capture source** (shown as *Source*)
 
-A named origin of captured activity. Its identity stays the same when its display
-name changes, and several capture sources can use the same capture system.
+A system with its own stable identity that sends captures to Data Governance.
+For example, a Cortex source can report a harness’s exchanges with an LLM.
+Several sources can share the Cortex type. A source keeps its identity across
+restarts, replacement under the same source ID, and display-name changes.
 
 **Session** (capture)
 

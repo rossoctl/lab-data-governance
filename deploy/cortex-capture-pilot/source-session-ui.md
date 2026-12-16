@@ -1,8 +1,20 @@
 # Source and session navigation
 
-Agreed design for the Data Governance capture pilot.
+Agreed design for browsing capture sources in Data Governance. The Cortex pilot
+provides the examples below.
 
 ## Source
+
+Each sender appears in **Sources** as soon as it first registers with DG, even
+with zero sessions. Display its configured name and capture type. For a
+Kubernetes sender, use the pod name as the display fallback. A replacement
+presenting the same stable source ID keeps the row and its history, even when
+the producer-instance ID changes.
+
+For example, the three final Cortex senders and the two older preview senders
+each get a row when they register with the same DG. For the existing Bookshop
+capture, final C owns the session and its existing bookmark should still open
+it. Each of the other four sources shows zero sessions until it reports one.
 
 Open a source from **Sources** by double-clicking its row or choosing **Open source**
 in its details panel. The source screen shows its configured name, a **Back to sources**
