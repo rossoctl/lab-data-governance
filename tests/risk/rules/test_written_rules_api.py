@@ -432,6 +432,17 @@ def test_an_unknown_entity_member_and_an_invalid_category_are_both_returned(clie
     assert any(e.startswith("rules/0/data_items/0/entities/0/category") and "NOT-A-CAT" in e for e in errors), errors
 
 
+def test_a_second_entity_and_an_invalid_category_are_both_returned(client):
+    """#433 review, 13 (sentry's written.check_write): with two entities, one with an invalid category, the 422 names
+    the cardinality and the category."""
+    rule = _rule(data_items=[{"entities": [{"category": "finance.pci"}, {"category": "NOT-A-CAT"}]}])
+    response = client.put(ORG, json=_write(rule))
+    assert response.status_code == 422, response.text
+    errors = response.json()["errors"]
+    assert any("entities: one entry naming only a category" in e for e in errors), errors
+    assert any(e.startswith("rules/0/data_items/0/entities/1/category") and "NOT-A-CAT" in e for e in errors), errors
+
+
 def test_the_revision_opa_reports_is_the_published_module_s(client, opa_client):
     """#420 review 4, 5: sentry's policy_revision of the module dg publishes is the revision OPA's answers state,
     so the documented identifier verifies an unchanged module."""
