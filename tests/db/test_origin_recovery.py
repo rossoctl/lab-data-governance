@@ -230,3 +230,35 @@ def test_an_origin_opa_stated_operator_is_never_counted(pg_dsn: str, monkeypatch
     assert "MISCLASSIFIED_WRITTEN_POSSIBLE=2" in out
     assert "records written after the upgrade whose decision was not cached are counted too" in out
     assert "Use --include-possible only after checking that none is an operator's rule" in out
+
+
+def test_on_the_420_route_0039_keeps_a_cached_written_and_status_reports_what_it_can(pg_dsn: str,
+                                                                                       monkeypatch) -> None:
+    """overnight r2, 1 (round-2 repro test_r2_420_route_recovery): on the #420 route, a written origin OPA stated on
+    an overlong qualified id (a #420 build compiled an operator's catalogue stating rule_origin) survives 0039 when
+    the cached decision states it written. 0039 still makes the operator's one with no cached decision: with a
+    sentence stored, origin_recovery counts it possible and restores it on --include-possible; with neither, nothing
+    tells it from an operator's rule (the documented residual)."""
+    from alembic import command
+
+    from data_governance.db.migrate import _alembic_config
+    from data_governance.risk import origin_recovery
+    from tests.db.test_rule_origins_migration import _qualified, upgrade_through_420s_0037
+
+    monkeypatch.setenv("DATABASE_URL", pg_dsn)
+    cfg = _alembic_config()
+    command.upgrade(cfg, "0035_decision_sentences")
+    upgrade_through_420s_0037(cfg, pg_dsn)
+    long_id = _qualified(186)
+    _insert_stated(pg_dsn, "ix-cached", long_id, "written", None, cached="written")
+    _insert_stated(pg_dsn, "ix-sentence", long_id, "written", "Phone numbers must be masked.")
+    _insert_stated(pg_dsn, "ix-bare", long_id, "written", None)
+    command.upgrade(cfg, "head")
+    assert _origins(pg_dsn) == {"ix-cached": {long_id: "written"}, "ix-sentence": {long_id: "operator"},
+                                "ix-bare": {long_id: "operator"}}
+    with psycopg.connect(pg_dsn, autocommit=True) as conn:
+        assert (origin_recovery.count_suspects(conn), origin_recovery.count_possible(conn)) == (0, 1)
+        assert origin_recovery.reclassify(conn) == 0
+        assert origin_recovery.reclassify(conn, include_possible=True) == 1
+    assert _origins(pg_dsn) == {"ix-cached": {long_id: "written"}, "ix-sentence": {long_id: "written"},
+                                "ix-bare": {long_id: "operator"}}

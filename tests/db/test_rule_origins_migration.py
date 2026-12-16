@@ -553,3 +553,66 @@ def test_0039_changes_only_an_overlong_qualified_written_origin(pg_dsn: str, mon
         got = dict(conn.execute("SELECT interaction_id, rule_origins FROM interaction_risk_records").fetchall())
     expected = {_LONG: "operator", _BOUND: "written", _qualified(187): "written", "org/R1": "written"}
     assert got == {"ix-online": expected, "ix-offline": expected}
+
+
+def test_0038_and_0039_keep_a_frozen_copy_of_origin_recoverys_stated_origin() -> None:
+    """overnight r2, 1: 0038's and 0039's cached-decision test is origin_recovery's, frozen in each."""
+    from data_governance.risk.origin_recovery import _STATED
+
+    assert _migration_0038()._STATED == _STATED
+    assert _migration_0039()._STATED == _STATED
+
+
+def _cache_later(dsn: str, iid: str, rule: str, origin: str) -> None:
+    """A cached decision for *iid* stating *origin* for *rule*, made after its record (not the one it came from)."""
+    with psycopg.connect(dsn) as conn:
+        conn.execute("INSERT INTO interaction_policy_decisions (interaction_id, version, evaluated_at, risk_level, "
+                     "triggered_rules, evidence_fingerprint, rule_origins) VALUES (%s, 2, now() + interval '1 hour', "
+                     "'high', %s::text[], 'f', %s::jsonb)",
+                     (iid, "{" + rule + "}", '{"' + rule + '": "' + origin + '"}'))
+
+
+@pytest.mark.parametrize("mode", ["online", "--sql"])
+def test_the_420_route_keeps_a_written_origin_the_cached_decision_states(pg_dsn: str, monkeypatch, capsys,
+                                                                         mode: str) -> None:
+    """overnight r2, 1 (round-2 repro test_r2_420_route_cached_flip): on the #420 route, a written origin OPA stated
+    (a #420 build compiled an operator's catalogue stating rule_origin) for an X1-style org/ id (0038's) or an
+    overlong qualified id (0039's), whose interaction's latest cached decision at or before the record states it
+    written, stays written, online and in the generated SQL; the gate blocks its mask. The same origin with no cached
+    decision, or with one only made after the record, or one stating operator, is still corrected (the residual)."""
+    from alembic import command
+
+    from data_governance.db.migrate import _alembic_config
+    from data_governance.risk.refusal import gate_verdict
+    from tests.db.test_origin_recovery import _insert_stated
+
+    monkeypatch.setenv("DATABASE_URL", pg_dsn)
+    cfg = _alembic_config()
+    command.upgrade(cfg, "0035_decision_sentences")
+    upgrade_through_420s_0037(cfg, pg_dsn)
+    rules = {"0038": "org/platform/retention", "0039": _LONG}
+    for n, rule in rules.items():
+        _insert_stated(pg_dsn, f"ix-{n}-cached", rule, "written", None, cached="written")
+        _insert_stated(pg_dsn, f"ix-{n}-uncached", rule, "written", None)
+        _insert_stated(pg_dsn, f"ix-{n}-later", rule, "written", None)
+        _cache_later(pg_dsn, f"ix-{n}-later", rule, "written")
+        _insert_stated(pg_dsn, f"ix-{n}-operator", rule, "written", None, cached="operator")
+    if mode == "online":
+        command.upgrade(cfg, "head")
+    else:
+        command.upgrade(cfg, "0037_backfill_rule_origins:head", sql=True)
+        out = capsys.readouterr().out
+        for module in (_migration_0038(), _migration_0039()):
+            block = module._OFFLINE.format(size=module.BATCH_SIZE, corrected=module._CORRECTED,
+                                           misread=module._MISREAD)
+            assert module._STATED in block and block in out
+            with psycopg.connect(pg_dsn, autocommit=True) as conn:
+                conn.execute(module._OFFLINE.format(size=1, corrected=module._CORRECTED, misread=module._MISREAD))
+    with psycopg.connect(pg_dsn) as conn:
+        got = {iid: (origins, rules[iid.split("-")[1]]) for iid, origins in
+               conn.execute("SELECT interaction_id, rule_origins FROM interaction_risk_records").fetchall()}
+    origin = {iid: origins[rule] for iid, (origins, rule) in got.items()}
+    assert origin == {f"ix-{n}-{case}": ("written" if case == "cached" else "operator")
+                      for n in rules for case in ("cached", "uncached", "later", "operator")}
+    for n, rule in rules.items():
+        assert gate_verdict("mask", [rule], got[f"ix-{n}-cached"][0]) == "block"

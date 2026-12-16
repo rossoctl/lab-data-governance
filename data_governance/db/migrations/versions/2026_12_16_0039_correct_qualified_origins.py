@@ -8,17 +8,20 @@ be a genuine written rule: it is an operator's, gated as a written block. A data
 stamped at 0038, and alembic does not run a stamped revision again, so today's 0038 (which would correct it)
 never runs there. This revision does: in each record, an origin ``written`` for one of the record's fired
 rules (``triggered_rule_ids``) whose id begins ``agent/``, has ``:`` in its agent part, has the qualified
-shape 9f0950f read as written, and whose ``<namespace>:<name>`` exceeds 185 characters (:data:`_CANDIDATE`)
-becomes ``operator``. Every other origin is kept.
+shape 9f0950f read as written, whose ``<namespace>:<name>`` exceeds 185 characters, and that the interaction's
+latest cached decision (``interaction_policy_decisions``) at or before the record does not state ``written`` for
+that rule (:data:`_CANDIDATE`; :data:`_STATED`, a frozen copy of ``data_governance.risk.origin_recovery._STATED``,
+a test keeps them equal; overnight r2, 1) becomes ``operator``. Every other origin is kept.
 
-On every other route it finds nothing: today's 0038 already made such an origin the operator's (it matches
-no format a written rule's id ever had), and OPA never states ``written`` for it: sentry keys a written rule
-within that format, and the sentry dg pins from overnight r1 on refuses an operator's catalogue that states a
-rule's origin (overnight r1, 1), so a written origin is only ever a written rule's. A build before that compiled
-such a catalogue's ``rule_origin: "written"``: a record OPA stated ``written`` for such a rule (an id with
-9f0950f's qualified shape over 185) on such a build is made ``operator`` here too, a residual found and
-recovered on the operator's word as 9f0950f's own loss is (``data_governance.risk.origin_recovery``;
-docs/policy-text-rules.md, "A database that ran #433's build 9f0950f").
+On every other route it finds nothing but what OPA stated: today's 0038 already made such an origin the
+operator's (it matches no format a written rule's id ever had), and sentry keys a written rule within that format,
+so OPA states ``written`` for such an id only for an operator's catalogue rule stating ``rule_origin: "written"``.
+The sentry dg pins from overnight r1 on refuses such a catalogue (overnight r1, 1); #420's builds, and every build
+before that one, compiled it. A record OPA stated ``written`` for such a rule on one of them is kept when its cached
+decision states it; with none (an uncacheable answer) it holds the same ``written`` an earlier migration labelled
+and is made ``operator`` here too, a residual on the #420 route as on 9f0950f's, counted possible by
+``data_governance.risk.origin_recovery`` when a sentence is stored for the rule and recovered on the operator's
+word (docs/policy-text-rules.md, "On the #420 route" and "A database that ran #433's build 9f0950f").
 
 As 0037 and 0038 do, it runs in an autocommit block, one batch of :data:`BATCH_SIZE` records (in ``seq``
 order) per statement, up to the highest ``seq`` there when it starts; ``alembic upgrade --sql`` emits a DO
@@ -57,11 +60,23 @@ MAX_QUALIFIED_NAME = 185
 #: ``attributes["rule_origins_batch_size"]`` overrides it (a test's).
 BATCH_SIZE = 1000
 
+#: A frozen copy of ``data_governance.risk.origin_recovery._STATED`` (a test keeps them equal; overnight r2, 1): the
+#: origin OPA stated for the rule ``o.rule`` in the interaction's latest cached decision (interaction_policy_decisions)
+#: made at or before record ``r``, one stating origins; NULL when there is none, or it states nothing for the rule.
+_STATED = (
+    "(SELECT d.rule_origins ->> o.rule FROM interaction_policy_decisions d WHERE d.interaction_id = r.interaction_id "
+    "AND d.rule_origins IS NOT NULL AND d.evaluated_at <= r.computed_at ORDER BY d.evaluated_at DESC, d.version DESC "
+    "LIMIT 1)"
+)
+
+# An origin the cached decision states written is OPA's, never a misreading (overnight r2, 1).
+_NOT_STATED_WRITTEN = "coalesce(" + _STATED + ", '') <> 'written'"
+
 # An origin 9f0950f could have labelled written beyond the bound (module docstring).
 _CANDIDATE = (
     "o.rule = ANY(r.triggered_rule_ids) AND left(o.rule, 6) = 'agent/' "
     "AND strpos(split_part(o.rule, '/', 2), ':') > 0 AND o.rule ~ '" + _9F0950F_WRITTEN_ID + "' "
-    "AND length(split_part(o.rule, '/', 2)) > " + str(MAX_QUALIFIED_NAME)
+    "AND length(split_part(o.rule, '/', 2)) > " + str(MAX_QUALIFIED_NAME) + " AND " + _NOT_STATED_WRITTEN
 )
 
 # A record holding such a written origin.

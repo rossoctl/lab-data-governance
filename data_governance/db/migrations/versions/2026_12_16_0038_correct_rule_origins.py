@@ -19,14 +19,19 @@ A database that ran the intermediate #433 build ``e53f09a`` is outside the suppo
 database, and ``python -m data_governance.risk.origin_recovery`` recovers it on the operator's word
 (docs/policy-text-rules.md, "A database that ran #433's build e53f09a").
 
-The correction is safe for records whose origins OPA stated (after 0036): sentry keys every
-written rule ``org/<rule>`` or ``agent/<agent>/<rule>`` (``Write.keyed_rules``), within that
-format, and the sentry dg pins from overnight r1 on refuses an operator's catalogue that states a rule's
-origin (overnight r1, 1), so OPA never states ``written`` for an id outside it. A build before that compiled
-such a catalogue's ``rule_origin: "written"``: a record OPA stated ``written`` for such a rule on it is made
-``operator`` here, a residual (docs/policy-text-rules.md, "A database that ran #433's build 9f0950f").
-On an installation upgraded from
-0035 or earlier with today's 0037, it finds nothing to correct.
+The correction keeps every origin OPA stated that the decision cache still shows: a written origin that the
+interaction's latest cached decision (``interaction_policy_decisions``) at or before the record states ``written``
+for that rule is OPA's, not #420's misreading, and is never selected (:data:`_STATED`, a frozen copy of
+``data_governance.risk.origin_recovery._STATED``; a test keeps them equal; overnight r2, 1). sentry keys every
+written rule ``org/<rule>`` or ``agent/<agent>/<rule>`` (``Write.keyed_rules``), within that format, and the sentry
+dg pins from overnight r1 on refuses an operator's catalogue that states a rule's origin (overnight r1, 1), so OPA
+never states ``written`` for an id outside it from then on. #420's builds, and every build before that one,
+compiled such a catalogue's ``rule_origin: "written"``: a record OPA stated ``written`` for such a rule on one of
+them, with no cached decision stating it (an uncacheable answer), holds the same ``written`` #420's 0037 set by
+prefix and is made ``operator`` here, a residual on the #420 route as on 9f0950f's (docs/policy-text-rules.md,
+"On the #420 route" and "A database that ran #433's build 9f0950f"; ``origin_recovery`` counts it possible when a
+sentence is stored for the rule). On an installation upgraded from 0035 or earlier with today's 0037, it finds
+nothing to correct.
 
 As 0037 does (#420 review 5, 2; #433 review, 3), it runs in an autocommit block, one batch of
 :data:`BATCH_SIZE` records (in ``seq`` order) per statement, up to the highest ``seq`` there when
@@ -65,14 +70,27 @@ _WRITTEN_ID = (
 #: ``attributes["rule_origins_batch_size"]`` overrides it (a test's).
 BATCH_SIZE = 1000
 
+#: A frozen copy of ``data_governance.risk.origin_recovery._STATED`` (a test keeps them equal; overnight r2, 1): the
+#: origin OPA stated for the rule ``o.rule`` in the interaction's latest cached decision (interaction_policy_decisions)
+#: made at or before record ``r``, one stating origins; NULL when there is none, or it states nothing for the rule.
+_STATED = (
+    "(SELECT d.rule_origins ->> o.rule FROM interaction_policy_decisions d WHERE d.interaction_id = r.interaction_id "
+    "AND d.rule_origins IS NOT NULL AND d.evaluated_at <= r.computed_at ORDER BY d.evaluated_at DESC, d.version DESC "
+    "LIMIT 1)"
+)
+
+# An origin the cached decision states written is OPA's, never a misreading (overnight r2, 1).
+_NOT_STATED_WRITTEN = "coalesce(" + _STATED + ", '') <> 'written'"
+
 # An origin #420's 0037 could have set to written by its prefix alone (#433 review 2, 2): a fired rule's (it
 # filled one origin for each of the record's triggered_rule_ids) whose id begins org/ or agent/ (its LIKE
 # 'org/%' OR LIKE 'agent/%', spelled without '%' so the generated SQL needs no escaping) and has no format a
-# written rule's id ever had. Any other written origin (X1, one OPA stated after 0036: sentry's compiler states
-# origins independently of the id) is never selected nor changed.
+# written rule's id ever had, and that the record's cached decision does not state written (overnight r2, 1). Any
+# other written origin (X1, one OPA stated after 0036: sentry's compiler states origins independently of the id) is
+# never selected nor changed.
 _CANDIDATE = (
     "o.rule = ANY(r.triggered_rule_ids) AND (left(o.rule, 4) = 'org/' OR left(o.rule, 6) = 'agent/') "
-    "AND o.rule !~ '" + _WRITTEN_ID + "'"
+    "AND o.rule !~ '" + _WRITTEN_ID + "' AND " + _NOT_STATED_WRITTEN
 )
 
 # A record holding such a written origin.

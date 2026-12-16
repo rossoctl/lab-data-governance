@@ -232,7 +232,9 @@ the agent named `namespace/name`, the displayed form, or `namespace:name`, sentr
   upgrade never keeps it running; #433 review, 3), and migration 0038 corrects an installation that ran #420's first
   0037, which read every `org/` or `agent/` id as written: a `written` origin it could have set (a fired rule's, its
   id beginning `org/` or `agent/`) on an id outside the format above becomes `operator`, and every other origin is
-  kept, `X1` stated `written` included (#433 review, 2; #433 review 2, 2). Migration 0039 corrects a database that
+  kept, `X1` stated `written` included (#433 review, 2; #433 review 2, 2), and so is a `written` origin that the
+  interaction's latest cached decision at or before the record states `written` for that rule, which is OPA's, not a
+  misreading (overnight r2, 1; 0039 skips it too). Migration 0039 corrects a database that
   ran #433's build `9f0950f`, whose 0037 and 0038 read a qualified agent with up to 253 characters after the
   namespace as written: a `written` origin on a fired rule whose id begins `agent/`, has a `:` in its agent part and
   that build's qualified shape, and whose `<namespace>:<name>` exceeds 185 characters (no written rule had one; that
@@ -534,10 +536,28 @@ corrects it on its own.
 - **Recover.** As for e53f09a above: `reclassify --yes` records the suspects as written, and `--include-possible` the
   possible ones too, once you have confirmed none is an operator's rule.
 
-The same holds for every build before the one that refuses such a catalogue (overnight r1, 1): 0038 and 0039 take an origin OPA
-stated `written` on an id outside the written format, or on a qualified one over 185 characters, as one an earlier
-migration labelled, and make it `operator`. A database whose OPA served a catalogue stating `rule_origin: "written"`
-for such an id keeps that residual, found and recovered as above.
+### On the #420 route: a `written` origin a #420 build's OPA stated (overnight r2, 1)
+
+The same loss can happen on a supported route. #420's builds, and every build before the one that refuses a
+catalogue stating a rule's origin (overnight r1, 1), compiled an operator's catalogue's `rule_origin: "written"`, so
+OPA could state `written` for a rule whose id is outside the written format (an `org/` or `agent/` id 0038 selects:
+`org/platform/retention`), or a qualified one over 185 characters (0039's). The record OPA wrote from that answer
+holds the same `written` that #420's 0037 set by prefix, and nothing in the record tells the two apart.
+
+- **What 0038 and 0039 keep.** Each first asks the decision cache, as `origin_recovery` does: an origin that the
+  interaction's latest cached decision at or before the record states `written` for that rule is OPA's, and is
+  kept, online and in the SQL `alembic upgrade --sql` emits. A cached decision made after the record is not the
+  one it came from and does not count.
+- **What they still change (the residual).** A record with a stated `written` that has no cached decision stating
+  the rule's origin (an uncacheable answer: a held call's partial answer, two revisions) is made `operator` by 0038
+  or 0039, as #420's 0037's misreading is: nothing left in the record tells it apart, and keeping every such
+  `written` would leave #420's misread operator rules gating as written blocks. Its stored `mask` is then answered
+  as the operator's, without the gate's block, until it is recovered.
+- **What status reports.** `origin_recovery check` (status's warnings) counts what evidence is left, as for 9f0950f
+  above: with a sentence stored for the rule, it is a possible, unconfirmed one (`MISCLASSIFIED_WRITTEN_POSSIBLE`),
+  recorded as written again by `reclassify --yes --include-possible` once you have confirmed none is an operator's
+  rule. With neither a cached decision nor a sentence it leaves no evidence and is not counted: if OPA served such a
+  catalogue before the upgrade, reinstall that (test) database, or reclassify its records by hand.
 
 ### Publishing an edited operator catalogue (#433 review, 10)
 
