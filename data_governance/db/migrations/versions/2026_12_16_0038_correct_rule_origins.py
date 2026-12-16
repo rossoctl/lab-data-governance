@@ -1,0 +1,129 @@
+"""Correct the records #420's migration 0037 filled by their keys' prefix (#433 review, 2).
+
+The first version of 0037 (on #420's branch) read every rule whose id begins ``org/`` or
+``agent/`` as ``written``. An operator's ``org/platform/retention`` is one no written rule could
+have had, so such a record gates the operator's outcome as a written block. 0037 now reads the
+complete format of a written rule's id, but alembic does not run a stamped revision again: an
+installation that ran #420's 0037 keeps what it filled. This revision corrects it: in each record,
+a rule whose origin is ``written`` and whose id has no format a written rule's id ever had
+(:data:`_WRITTEN_ID`, a copy of ``data_governance.risk.refusal.LEGACY_WRITTEN_ID_PATTERN``; a test
+keeps them equal) becomes ``operator``. Every id a written rule's could be keeps ``written`` (an
+operator's ``org/legacy`` included: that fails closed, as 0037 does), and every ``operator``
+origin is left as it is.
+
+The correction is safe for records whose origins OPA stated (after 0036): sentry keys every
+written rule ``org/<rule>`` or ``agent/<agent>/<rule>`` (``Write.keyed_rules``), within that
+format, so OPA never states ``written`` for an id outside it. On an installation upgraded from
+0035 or earlier with today's 0037, it finds nothing to correct.
+
+As 0037 does (#420 review 5, 2; #433 review, 3), it runs in an autocommit block, one batch of
+:data:`BATCH_SIZE` records (in ``seq`` order) per statement, up to the highest ``seq`` there when
+it starts, so neither a long lock nor sustained ingestion holds it; ``alembic upgrade --sql``
+emits a DO block that commits after each batch. A correction cut short is safe to run again.
+
+The decision cache (``interaction_policy_decisions``) was never filled by 0037 and is not
+touched. Downgrade leaves the corrected origins.
+
+Revision ID: 0038_correct_rule_origins
+Revises: 0037_backfill_rule_origins
+Create Date: 2026-12-16
+"""
+
+from __future__ import annotations
+
+from typing import Sequence, Union
+
+from alembic import op
+
+revision: str = "0038_correct_rule_origins"
+down_revision: Union[str, Sequence[str], None] = "0037_backfill_rule_origins"
+branch_labels: Union[str, Sequence[str], None] = None
+depends_on: Union[str, Sequence[str], None] = None
+
+
+#: A copy of ``data_governance.risk.refusal.LEGACY_WRITTEN_ID_PATTERN`` (module docstring).
+_WRITTEN_ID = (
+    r"^(org/[A-Za-z0-9][A-Za-z0-9._-]{0,63}"
+    r"|agent/([a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?:)?[A-Za-z0-9][A-Za-z0-9._-]{0,252}"
+    r"/[A-Za-z0-9][A-Za-z0-9._-]{0,63})$"
+)
+
+#: Records checked per statement (per transaction). The alembic config's
+#: ``attributes["rule_origins_batch_size"]`` overrides it (a test's).
+BATCH_SIZE = 1000
+
+# A record holding a written origin for an id no written rule could have had.
+_MISREAD = (
+    "EXISTS (SELECT 1 FROM jsonb_each_text(r.rule_origins) AS o(rule, origin) "
+    "WHERE o.origin = 'written' AND o.rule !~ '" + _WRITTEN_ID + "')"
+)
+
+# Its origins, each such rule's made the operator's, every other kept.
+_CORRECTED = (
+    "(SELECT jsonb_object_agg(o.rule, CASE WHEN o.origin = '\"written\"'::jsonb AND o.rule !~ '" + _WRITTEN_ID + "' "
+    "THEN '\"operator\"'::jsonb ELSE o.origin END) FROM jsonb_each(r.rule_origins) AS o(rule, origin))"
+)
+
+_UPTO = "SELECT max(seq) FROM interaction_risk_records"
+
+# One batch: the next records by seq after the last one seen and up to the bound, those misread
+# corrected. Answers the batch's last seq and its size (rows seen, corrected or not).
+_BATCH = (
+    "WITH batch AS ("
+    "  SELECT seq FROM interaction_risk_records WHERE seq > :after AND seq <= :upto ORDER BY seq LIMIT :size"
+    "), corrected AS ("
+    "  UPDATE interaction_risk_records r SET rule_origins = " + _CORRECTED + " "
+    "  FROM batch WHERE r.seq = batch.seq AND r.rule_origins IS NOT NULL AND " + _MISREAD + ""
+    ") SELECT max(seq), count(*) FROM batch"
+)
+
+# The same loop for ``alembic upgrade --sql`` (0037's _OFFLINE).
+_OFFLINE = """DO $$
+DECLARE
+    after bigint := -1;
+    upto bigint;
+    last bigint;
+    seen integer;
+BEGIN
+    SELECT max(seq) INTO upto FROM interaction_risk_records;
+    LOOP
+        WITH batch AS (
+            SELECT seq FROM interaction_risk_records WHERE seq > after AND seq <= upto ORDER BY seq LIMIT {size}
+        ), corrected AS (
+            UPDATE interaction_risk_records r SET rule_origins = {corrected}
+            FROM batch WHERE r.seq = batch.seq AND r.rule_origins IS NOT NULL AND {misread}
+        ) SELECT max(seq), count(*) INTO last, seen FROM batch;
+        EXIT WHEN seen = 0;
+        after := last;
+        COMMIT;
+    END LOOP;
+END $$"""
+
+
+def upgrade() -> None:
+    import sqlalchemy as sa
+    from alembic import context
+
+    attributes = context.config.attributes
+    size = int(attributes.get("rule_origins_batch_size", BATCH_SIZE))
+    on_batch = attributes.get("rule_origins_correct_on_batch")  # a test's: called after each batch commits
+    with op.get_context().autocommit_block():
+        if context.is_offline_mode():
+            op.execute(_OFFLINE.format(size=size, corrected=_CORRECTED, misread=_MISREAD))
+            return
+        bind = op.get_bind()
+        upto = bind.execute(sa.text(_UPTO)).scalar()
+        if upto is None:  # no records
+            return
+        after = -1
+        while True:
+            last, seen = bind.execute(sa.text(_BATCH), {"after": after, "upto": upto, "size": size}).one()
+            if not seen:
+                break
+            after = last
+            if on_batch is not None:
+                on_batch(after)
+
+
+def downgrade() -> None:
+    pass

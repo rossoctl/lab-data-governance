@@ -278,3 +278,139 @@ def test_0037_offline_sql_fills_up_to_the_highest_seq_when_it_starts(pg_dsn: str
     new = {k: v for k, v in got.items() if k.startswith("ix-new-")}
     assert len(new) == 3 and all(v is None for v in new.values())
 
+
+# #420's 0037 (70566c0), as it ran on an installation: every rule with an org/ or agent/ prefix written.
+_420_S_0037 = (
+    "UPDATE interaction_risk_records SET rule_origins = COALESCE(("
+    "  SELECT jsonb_object_agg(rule, CASE WHEN rule LIKE 'org/%' OR rule LIKE 'agent/%' "
+    "                                     THEN 'written' ELSE 'operator' END)"
+    "  FROM unnest(triggered_rule_ids) AS rule), '{}'::jsonb) "
+    "WHERE rule_origins IS NULL"
+)
+
+
+def upgrade_through_420s_0037(cfg, dsn: str) -> None:
+    """From 0035 (or later, before 0037) to 0037 as #420's branch ran it: 0036, #420's 0037 (stamped, so alembic
+    never runs today's)."""
+    from alembic import command
+
+    command.upgrade(cfg, "0036_rule_origins")
+    with psycopg.connect(dsn) as conn:
+        conn.execute(_420_S_0037)
+    command.stamp(cfg, "0037_backfill_rule_origins")
+
+
+def _migration_0038():
+    import importlib.util
+    from pathlib import Path
+
+    import data_governance.db.migrations as migrations
+
+    path = Path(migrations.__file__).parent / "versions" / "2026_12_16_0038_correct_rule_origins.py"
+    spec = importlib.util.spec_from_file_location("_m0038", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_0038_reads_a_written_id_by_the_readers_own_format() -> None:
+    from data_governance.risk.refusal import LEGACY_WRITTEN_ID_PATTERN
+
+    assert _migration_0038()._WRITTEN_ID == LEGACY_WRITTEN_ID_PATTERN
+
+
+_0035_RULES = {
+    "ix-retention": "{org/platform/retention,DG-001}",
+    "ix-written": "{org/R1,agent/bot/R2,agent/team1:qa-bot/R1,org/legacy}",
+    "ix-deep": "{agent/a/b/c}",
+}
+_EXPECTED = {
+    "ix-retention": {"org/platform/retention": "operator", "DG-001": "operator"},
+    "ix-written": {"org/R1": "written", "agent/bot/R2": "written", "agent/team1:qa-bot/R1": "written",
+                   "org/legacy": "written"},
+    "ix-deep": {"agent/a/b/c": "operator"},
+    "ix-stated": {"org/legacy": "operator", "agent/team1:qa-bot/R3": "written"},
+}
+
+
+@pytest.mark.parametrize("route", ["through #420's 0037", "from 0035"])
+def test_both_upgrade_routes_end_with_the_same_origins(pg_dsn: str, monkeypatch, route: str) -> None:
+    """#433 review, 2: an installation that ran #420's 0037 (prefix: org/platform/retention written) and one
+    upgraded from 0035 with today's 0037 end with the same origins at head: 0038 makes an id no written rule could
+    have had the operator's, and keeps written every id one could have had, and the origins OPA stated."""
+    from alembic import command
+
+    from data_governance.db.migrate import _alembic_config
+
+    monkeypatch.setenv("DATABASE_URL", pg_dsn)
+    cfg = _alembic_config()
+    command.upgrade(cfg, "0035_decision_sentences")
+    for iid, rules in _0035_RULES.items():
+        _insert_0035_record(pg_dsn, iid, rules)
+    if route == "through #420's 0037":
+        upgrade_through_420s_0037(cfg, pg_dsn)
+        with psycopg.connect(pg_dsn) as conn:
+            (misread,) = conn.execute("SELECT rule_origins FROM interaction_risk_records "
+                                      "WHERE interaction_id = 'ix-retention'").fetchone()
+        assert misread["org/platform/retention"] == "written"  # what #420's 0037 left
+    else:
+        command.upgrade(cfg, "0037_backfill_rule_origins")
+    _insert_record(pg_dsn, "ix-stated", "{org/legacy,agent/team1:qa-bot/R3}",
+                   '{"org/legacy": "operator", "agent/team1:qa-bot/R3": "written"}')
+    command.upgrade(cfg, "head")
+    with psycopg.connect(pg_dsn) as conn:
+        got = dict(conn.execute("SELECT interaction_id, rule_origins FROM interaction_risk_records").fetchall())
+    assert got == _EXPECTED
+
+
+def test_0038_corrects_up_to_the_highest_seq_when_it_starts(pg_dsn: str, monkeypatch) -> None:
+    """#433 review, 3, in 0038: records written while it runs are past its bound and left as written; the batch
+    count is that of the records there at its start."""
+    from alembic import command
+
+    from data_governance.db.migrate import _alembic_config
+
+    monkeypatch.setenv("DATABASE_URL", pg_dsn)
+    cfg = _alembic_config()
+    command.upgrade(cfg, "0035_decision_sentences")
+    for n in range(3):
+        _insert_0035_record(pg_dsn, f"ix-{n}", "{org/platform/retention}")
+    upgrade_through_420s_0037(cfg, pg_dsn)
+    batches = []
+
+    def on_batch(last_seq: int) -> None:
+        batches.append(last_seq)
+        assert len(batches) <= 10, "the correction keeps going while records are written"
+        _insert_record(pg_dsn, f"ix-new-{len(batches)}", "{org/platform/retention}",
+                       '{"org/platform/retention": "written"}')
+
+    cfg.attributes["rule_origins_batch_size"] = 1
+    cfg.attributes["rule_origins_correct_on_batch"] = on_batch
+    command.upgrade(cfg, "head")
+    assert len(batches) == 3
+    with psycopg.connect(pg_dsn) as conn:
+        got = dict(conn.execute("SELECT interaction_id, rule_origins FROM interaction_risk_records").fetchall())
+    assert all(got[f"ix-{n}"] == {"org/platform/retention": "operator"} for n in range(3))
+    assert all(got[f"ix-new-{n}"] == {"org/platform/retention": "written"} for n in (1, 2, 3))
+
+
+def test_0038_offline_sql_corrects_in_batches(pg_dsn: str, monkeypatch, capsys) -> None:
+    """``alembic upgrade --sql`` emits 0038 as a DO block that commits after each batch, and that block corrects the
+    records as the online path does."""
+    from alembic import command
+
+    from data_governance.db.migrate import _alembic_config
+
+    monkeypatch.setenv("DATABASE_URL", pg_dsn)
+    cfg = _alembic_config()
+    command.upgrade(cfg, "0037_backfill_rule_origins:head", sql=True)
+    assert "DO $$" in capsys.readouterr().out
+    command.upgrade(cfg, "head")
+    for n in range(3):
+        _insert_record(pg_dsn, f"ix-{n}", "{org/platform/retention,org/R1}",
+                       '{"org/platform/retention": "written", "org/R1": "written"}')
+    module = _migration_0038()
+    with psycopg.connect(pg_dsn, autocommit=True) as conn:
+        conn.execute(module._OFFLINE.format(size=2, corrected=module._CORRECTED, misread=module._MISREAD))
+        got = [r[0] for r in conn.execute("SELECT rule_origins FROM interaction_risk_records").fetchall()]
+    assert got == [{"org/platform/retention": "operator", "org/R1": "written"}] * 3

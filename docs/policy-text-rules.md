@@ -228,7 +228,10 @@ the agent named `namespace/name`, the displayed form, or `namespace:name`, sentr
   `<namespace>:<name>` (`agent/team1:qa-bot/R1`, written from schema 0035 on; #433 review, 8), with no `/` and no
   second `:`, is written (its outcome a block, its sentence quoted), any other an operator's.
   That fails closed: an operator's `org/legacy` in such a record gates as a block, as it did then; an operator's
-  `org/platform/retention`, which no written rule could have had, keeps its outcome. Migration 0037 stores that reading in the records already there; a decision cached before
+  `org/platform/retention`, which no written rule could have had, keeps its outcome. Migration 0037 stores that reading in the records already there, in batches up to the highest record when it starts (so ingestion during the
+  upgrade never keeps it running; #433 review, 3), and migration 0038 corrects an installation that ran #420's first
+  0037, which read every `org/` or `agent/` id as written: a `written` origin on an id outside the format above
+  becomes `operator`, and every other origin is kept (#433 review, 2). A decision cached before
   0036 is not reused (the engine asks OPA again). Right after an upgrade, OPA can still serve
   the policy the previous sentry compiled, which states no origins and no `policy_revision`, until the API
   republishes: with written policies on, its literal `block` is the decision (not cached: whatever its rules' origins,
