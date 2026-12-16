@@ -1,5 +1,5 @@
-"""Find, and on the operator's word reclassify, the written rules the intermediate #433 build
-``e53f09a`` may have recorded as an operator's (#433 review 2, 1).
+"""Find, and on the operator's word reclassify, the written rules the intermediate #433 builds
+``e53f09a`` and ``9f0950f`` may have recorded as an operator's (#433 review 2, 1; overnight r1, 2).
 
 That build's migration 0037 filled each record written before 0036 by a format of a written
 rule's id that lacked the namespace-qualified agent spelling: it read a 0035 written rule
@@ -18,11 +18,21 @@ qualified agent spelling holds), and a sentence stored for that rule (``rule_sen
 0035), which OPA answered for a rule written from text. An operator's catalogue rule with such an id
 and a sentence of its own would be counted too: hence the operator's explicit confirmation.
 
-A weaker set (:data:`POSSIBLE`; #433 review 2, gap 2): the same origin ``operator`` for a fired rule with
-the qualified written format, but no sentence stored for it. A written rule's record lacks one when the
-sentence was not stored (a record written before 0035 kept no sentences), so such a rule may be written, but
-an operator's catalogue rule with that id looks the same: possible, unconfirmed, and only reclassified when
-the operator asks for it too.
+The build ``9f0950f`` (overnight r1, 2) lost the other way: its 0038 made ``operator`` every ``written``
+origin on an id outside its written format, one OPA stated included (``X1``, an operator's catalogue rule
+that stated ``rule_origin: "written"``, which sentry refuses from the build after this one on). The decision
+cache (``interaction_policy_decisions``) keeps what OPA stated (no migration changed it): a record's
+``operator`` origin for a fired rule that the interaction's latest cached decision at or before the record
+states ``written`` is a suspect too, whatever its id.
+
+A weaker set (:data:`POSSIBLE`; #433 review 2, gap 2; overnight r1, 2), never a suspect one: the same origin
+``operator`` for a fired rule with the qualified written format but no sentence stored for it (a record
+written before 0035 kept no sentences), or for a fired rule whose id has no written format at all but a
+sentence stored for it (what ``9f0950f``'s 0038 left of a stated ``written`` whose rule carried a sentence:
+a rule written from text always has one, an operator's catalogue rule only with a ``source_text`` of its
+own). Either may be a written rule, but an operator's catalogue rule with that id and sentence looks the
+same: possible, unconfirmed, and only reclassified when the operator asks for it too. ``9f0950f``'s loss of
+a rule with no sentence and no cached decision leaves no evidence at all (docs/policy-text-rules.md).
 
 Run in dg's API pod (it holds ``DATABASE_URL``)::
 
@@ -56,28 +66,56 @@ __all__ = ["BATCH_SIZE", "POSSIBLE", "SUSPECT", "count_possible", "count_suspect
 BATCH_SIZE = 1000
 
 
-def _qualified(origin: str) -> str:
-    """An origin ``operator`` for a fired rule of record ``r`` with the qualified written format."""
-    return (
-        f"{origin} = 'operator' AND o.rule = ANY(r.triggered_rule_ids) AND strpos(o.rule, ':') > 0 "
-        "AND o.rule ~ %(pattern)s"
-    )
+def _fired_operator(origin: str) -> str:
+    """An origin ``operator`` (*origin*, its text) for a fired rule ``o.rule`` of record ``r``."""
+    return f"{origin} = 'operator' AND o.rule = ANY(r.triggered_rule_ids)"
+
+
+# The rule's id has the qualified written format (the historical one, with a ':', which only its qualified agent
+# spelling holds), or none of the formats a written rule's id ever had.
+_QUALIFIED_FORMAT = "strpos(o.rule, ':') > 0 AND o.rule ~ %(pattern)s"
+_OUTSIDE_FORMAT = "o.rule !~ %(pattern)s"
+
+# A sentence stored for the rule (rule_sentences, migration 0035), or none.
+_SENTENCE = "coalesce(r.rule_sentences ->> o.rule, '') <> ''"
+_NO_SENTENCE = "coalesce(r.rule_sentences ->> o.rule, '') = ''"
+
+# The origin OPA stated for the rule in the interaction's latest cached decision (interaction_policy_decisions)
+# made at or before the record, one stating origins (0036 on; no migration ever changed the cache): NULL when
+# there is none, or it states nothing for the rule (overnight r1, 2).
+_STATED = (
+    "(SELECT d.rule_origins ->> o.rule FROM interaction_policy_decisions d WHERE d.interaction_id = r.interaction_id "
+    "AND d.rule_origins IS NOT NULL AND d.evaluated_at <= r.computed_at ORDER BY d.evaluated_at DESC, d.version DESC "
+    "LIMIT 1)"
+)
 
 
 def _suspect(origin: str) -> str:
     """The test of one origin ``o.rule``/*origin* (its text) of record ``r`` (module docstring)."""
-    return _qualified(origin) + " AND coalesce(r.rule_sentences ->> o.rule, '') <> ''"
+    return (
+        f"{_fired_operator(origin)} AND (({_QUALIFIED_FORMAT} AND {_SENTENCE}) "
+        f"OR coalesce({_STATED}, '') = 'written')"
+    )
 
 
 def _possible(origin: str) -> str:
-    """The weaker test (module docstring): as :func:`_suspect`, but no sentence stored for the rule."""
-    return _qualified(origin) + " AND coalesce(r.rule_sentences ->> o.rule, '') = ''"
+    """The weaker test (module docstring): a qualified written-format id with no sentence stored, or an id outside
+    every written format with one; never a suspect one."""
+    return (
+        f"{_fired_operator(origin)} AND coalesce({_STATED}, '') <> 'written' "
+        f"AND (({_QUALIFIED_FORMAT} AND {_NO_SENTENCE}) OR ({_OUTSIDE_FORMAT} AND {_SENTENCE}))"
+    )
+
+
+def _either(origin: str) -> str:
+    """A suspect or a possible origin: what ``reclassify --include-possible`` changes."""
+    return f"(({_suspect(origin)}) OR ({_possible(origin)}))"
 
 
 #: A suspect origin of record ``r`` (module docstring), ``o`` one of ``jsonb_each_text(r.rule_origins)``.
 SUSPECT = _suspect("o.origin")
 
-#: A possible, unconfirmed origin of record ``r`` (module docstring; #433 review 2, gap 2).
+#: A possible, unconfirmed origin of record ``r`` (module docstring; #433 review 2, gap 2; overnight r1, 2).
 POSSIBLE = _possible("o.origin")
 
 
@@ -96,9 +134,8 @@ _UPTO = "SELECT max(seq) FROM interaction_risk_records"
 
 
 def _batch(include_possible: bool) -> str:
-    """One batch of :func:`reclassify`: the suspect origins, and the possible ones too when *include_possible*
-    (together, every qualified written-format one, sentence or not)."""
-    test = _qualified if include_possible else _suspect
+    """One batch of :func:`reclassify`: the suspect origins, and the possible ones too when *include_possible*."""
+    test = _either if include_possible else _suspect
     return (
         "WITH batch AS ("
         "  SELECT seq FROM interaction_risk_records WHERE seq > %(after)s AND seq <= %(upto)s ORDER BY seq "
@@ -141,12 +178,14 @@ def reclassify(conn: Any, *, size: int = BATCH_SIZE, include_possible: bool = Fa
 
 
 _WHAT = ("record(s) hold a namespace-qualified written rule (agent/<namespace>:<name>/<rule>) with its stored "
-         "sentence recorded as an operator's: this database may hold written rules misclassified by the "
-         "intermediate #433 build e53f09a (docs/policy-text-rules.md, \"Upgrading\")")
+         "sentence, or a rule OPA's cached decision stated written, recorded as an operator's: this database may "
+         "hold written rules misclassified by the intermediate #433 builds e53f09a or 9f0950f "
+         "(docs/policy-text-rules.md, \"Upgrading\")")
 
-_WHAT_POSSIBLE = ("record(s) hold a namespace-qualified written-format rule recorded as an operator's with no stored "
-                  "sentence: possible, unconfirmed misclassified written rules (an operator's rule with such an id "
-                  "looks the same); reclassified only with --include-possible")
+_WHAT_POSSIBLE = ("record(s) hold a rule recorded as an operator's that may be written: a namespace-qualified "
+                  "written-format rule with no stored sentence, or a rule outside every written format with one: "
+                  "possible, unconfirmed misclassified written rules (an operator's rule with such an id and "
+                  "sentence looks the same); reclassified only with --include-possible")
 
 
 def main(argv: list[str] | None = None) -> int:

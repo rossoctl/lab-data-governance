@@ -291,17 +291,19 @@ def origin_check_lines(kube: Kubernetes, args) -> list[str]:
         lines += [
             f"WARNING: rule origins: this database may hold misclassified written rules: {count} record(s) record a "
             "namespace-qualified written rule (agent/<namespace>:<name>/<rule>), with its stored sentence, as an "
-            "operator's, as the intermediate #433 build e53f09a's migration 0037 did. That build is outside the "
+            "operator's, as the intermediate #433 build e53f09a's migration 0037 did, or record as an operator's a "
+            "rule OPA's cached decision stated written, as 9f0950f's 0038 did. Those builds are outside the "
             "supported upgrade set; see docs/policy-text-rules.md, \"Upgrading\". To record those rules as written, "
             "after confirming none is an operator's rule:",
             command,
         ]
     if possible:
         lines += [
-            f"WARNING: rule origins: possible, unconfirmed misclassified written rules: {possible} record(s) record a "
-            "namespace-qualified written-format rule as an operator's with no stored sentence, which an operator's "
-            "rule with such an id also does; see docs/policy-text-rules.md, \"Upgrading\". Only once you have "
-            "confirmed none is an operator's rule, to record those as written too:",
+            f"WARNING: rule origins: possible, unconfirmed misclassified written rules: {possible} record(s) record as "
+            "an operator's a namespace-qualified written-format rule with no stored sentence, or a rule outside every "
+            "written format with one, which an operator's rule with such an id and sentence also does; see "
+            "docs/policy-text-rules.md, \"Upgrading\". Only once you have confirmed none is an operator's rule, to "
+            "record those as written too:",
             command + " --include-possible",
         ]
     return lines

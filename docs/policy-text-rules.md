@@ -237,7 +237,9 @@ the agent named `namespace/name`, the displayed form, or `namespace:name`, sentr
   namespace as written: a `written` origin on a fired rule whose id begins `agent/`, has a `:` in its agent part and
   that build's qualified shape, and whose `<namespace>:<name>` exceeds 185 characters (no written rule had one; that
   database is stamped at 0038, so 0038 does not run there again) becomes `operator`, in batches up to the highest
-  record when it starts; a 185-character one stays written (#433 review 2, gap 3). A database that ran the intermediate
+  record when it starts; a 185-character one stays written (#433 review 2, gap 3). That build's 0038 also made the
+  operator's a `written` that OPA stated on an id outside its format, which 0039 cannot tell from an operator's: see
+  "A database that ran #433's build 9f0950f" below. A database that ran the intermediate
   #433 build `e53f09a` is outside the supported upgrade set: see "A database that ran #433's build e53f09a" below. A decision cached before
   0036 is not reused (the engine asks OPA again). Right after an upgrade, OPA can still serve
   the policy the previous sentry compiled, which states no origins and no `policy_revision`, until the API
@@ -505,6 +507,32 @@ which records these are on its own; it finds them, and recovers them when the op
   kubectl --context "$DG_KUBE_CONTEXT" -n <ns> exec deployment/data-governance-ui -- \
       python -m data_governance.risk.origin_recovery reclassify --yes --include-possible
   ```
+
+### A database that ran #433's build 9f0950f (overnight r1, 2)
+
+0039 corrects what that build's 0037 and 0038 labelled `written` on a qualified id over 185 characters. It does not
+give back what that build's 0038 took the other way: it made `operator` every `written` origin on an id outside its
+written format, one OPA stated included. OPA states `written` for such an id only for a rule of an operator's
+catalogue that stated `rule_origin: "written"` (`X1`, say); the sentry dg pins from overnight r1 on refuses such a
+catalogue (a catalogue cannot state a rule's origin), but a database that ran 9f0950f while OPA served one keeps the
+loss, and a stored `mask` of that rule is answered as the operator's, without the gate's block. Nothing at head
+corrects it on its own.
+
+- **What status reports.** `origin_recovery check` (and status's warnings, as above) counts it from what evidence is
+  left. A suspect when the interaction's decision cache, which no migration changed, still states `written` for the
+  rule in its latest decision at or before the record (`MISCLASSIFIED_WRITTEN_SUSPECTS`); a possible, unconfirmed one
+  when no cached decision states it but a sentence is stored for the rule (`MISCLASSIFIED_WRITTEN_POSSIBLE`: a rule
+  written from text always has one, an operator's catalogue rule only with a `source_text` of its own).
+- **What it does not.** A rule with neither, no cached decision (an uncacheable answer) and no sentence, leaves no
+  evidence: its record looks exactly like an operator's rule's and is not counted. If OPA served such a catalogue
+  while that build ran, reinstall that (test) database, or reclassify its records by hand.
+- **Recover.** As for e53f09a above: `reclassify --yes` records the suspects as written, and `--include-possible` the
+  possible ones too, once you have confirmed none is an operator's rule.
+
+The same holds for every build before the one that refuses such a catalogue (overnight r1, 1): 0038 and 0039 take an origin OPA
+stated `written` on an id outside the written format, or on a qualified one over 185 characters, as one an earlier
+migration labelled, and make it `operator`. A database whose OPA served a catalogue stating `rule_origin: "written"`
+for such an id keeps that residual, found and recovered as above.
 
 ### Publishing an edited operator catalogue (#433 review, 10)
 

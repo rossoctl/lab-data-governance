@@ -140,3 +140,59 @@ def test_a_supported_route_has_no_suspect(pg_dsn: str, monkeypatch, route: str) 
                          "'{\"agent/team1:qa-bot/R3\": \"written\"}')")
     with psycopg.connect(pg_dsn, autocommit=True) as conn:
         assert origin_recovery.count_suspects(conn) == 0
+
+
+# --- what 9f0950f's 0038 left of a stated written origin (overnight r1, 2) ------------------------------------
+
+
+def _insert_stated(dsn: str, iid: str, rule: str, origin: str, sentence: str | None, *, cached: str | None = None,
+                   at: str = "now()") -> None:
+    """A record OPA stated *origin* for *rule* in (after 0036), with *sentence* stored for it, and, when *cached*,
+    the interaction's cached decision stating *cached* for it, evaluated just before the record."""
+    sentences = "{}" if sentence is None else '{"' + rule + '": "' + sentence + '"}'
+    with psycopg.connect(dsn) as conn:
+        if cached is not None:
+            conn.execute(
+                "INSERT INTO interaction_policy_decisions (interaction_id, version, evaluated_at, risk_level, "
+                "enforcement_type, triggered_rules, evidence_fingerprint, rule_sentences, rule_origins) VALUES "
+                f"(%s, 1, {at} - interval '1 second', 'high', 'mask', %s::text[], 'f', %s::jsonb, %s::jsonb)",
+                (iid, "{" + rule + "}", sentences, '{"' + rule + '": "' + cached + '"}'))
+        conn.execute(
+            "INSERT INTO interaction_risk_records (interaction_id, trace_id, caller_entity_id, callee_entity_id, "
+            "version, computed_at, risk_level, policy_event_count, triggered_rule_ids, legs_evidenced, "
+            f"rule_sentences, rule_origins) VALUES (%s, 't', 'a', 'b', 1, {at}, 'high', 0, %s::text[], '{{request}}', "
+            "%s::jsonb, %s::jsonb)", (iid, "{" + rule + "}", sentences, '{"' + rule + '": "' + origin + '"}'))
+
+
+def test_a_stated_written_origin_9f0950f_made_the_operators_is_found_and_on_confirmation_recovered(
+        pg_dsn: str, monkeypatch) -> None:
+    """overnight r1, 2 (round-1 repro test_r1_x1_9f0950f): 9f0950f's 0038 made X1's stated written the operator's.
+    With the decision cache still stating written, it is a suspect; with a sentence stored and no cache, a possible
+    one; with neither, nothing tells it from an operator's rule (the documented residual)."""
+    from alembic import command
+
+    from data_governance.db.migrate import _alembic_config
+    from data_governance.risk import origin_recovery
+    from tests.db.test_rule_origins_migration import _9F0950F_0038
+
+    monkeypatch.setenv("DATABASE_URL", pg_dsn)
+    cfg = _alembic_config()
+    command.upgrade(cfg, "0037_backfill_rule_origins")
+    _insert_stated(pg_dsn, "ix-cached", "X1", "written", None, cached="written")
+    _insert_stated(pg_dsn, "ix-sentence", "X2", "written", "Phone numbers must be masked.")
+    _insert_stated(pg_dsn, "ix-bare", "X3", "written", None)
+    with psycopg.connect(pg_dsn) as conn:
+        conn.execute(_9F0950F_0038)
+    command.stamp(cfg, "0038_correct_rule_origins")
+    command.upgrade(cfg, "head")
+    assert _origins(pg_dsn) == {"ix-cached": {"X1": "operator"}, "ix-sentence": {"X2": "operator"},
+                                "ix-bare": {"X3": "operator"}}
+    with psycopg.connect(pg_dsn, autocommit=True) as conn:
+        assert (origin_recovery.count_suspects(conn), origin_recovery.count_possible(conn)) == (1, 1)
+        assert origin_recovery.reclassify(conn, size=1) == 1
+        assert _origins(pg_dsn)["ix-cached"] == {"X1": "written"}
+        assert (origin_recovery.count_suspects(conn), origin_recovery.count_possible(conn)) == (0, 1)
+        assert origin_recovery.reclassify(conn, size=1, include_possible=True) == 1
+        assert (origin_recovery.count_suspects(conn), origin_recovery.count_possible(conn)) == (0, 0)
+    assert _origins(pg_dsn) == {"ix-cached": {"X1": "written"}, "ix-sentence": {"X2": "written"},
+                                "ix-bare": {"X3": "operator"}}
