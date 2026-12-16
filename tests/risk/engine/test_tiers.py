@@ -747,3 +747,59 @@ def test_a_full_evidence_answer_not_a_decision_still_asks_the_lower_tiers(monkey
     assert decision.triggered_rules == [f"DG-{answered}"]
     assert decision.rule_sentences == {f"DG-{answered}": f"Tier {answered}'s words."}
     assert not decision.cacheable
+
+
+def _revisioned_allow() -> compute.Decision:
+    return compute.Decision(risk_level="low", enforcement_type="allow", allowed_actions=[], explanation=None,
+                            triggered_rules=["0000"], confidence=1.0, policy_version="1", policy_revision="rev-new",
+                            rule_sentences={}, rule_origins={}, cacheable=True)
+
+
+# The full evidence decided (a cached or revisioned allow), a lower tier not (a revision-less answer that is not a
+# refusal): that tier is passed over and the others are still asked (overnight r3, 1). A refusal stands, uncached,
+# at the first tier that refuses; with none, the computation is deferred, never a permissive decision.
+@pytest.mark.parametrize("answers, recorded", [
+    (("allow", "block", "allow"), ("block", 1)),
+    (("quarantine", "block", "allow"), ("block", 1)),
+    (("block", "allow", "allow"), ("block", 0)),
+    (("allow", "allow", "allow"), OpaResponseError),
+    (("allow", "quarantine", "allow"), OpaResponseError),
+    (("allow", "UNUSABLE", "allow"), OpaResponseError),  # an unusable tier still stops the asking, as before
+])
+def test_a_lower_tier_not_a_decision_is_passed_over(monkeypatch, answers, recorded) -> None:
+    from data_governance.risk import config
+
+    monkeypatch.setattr(config, "WRITTEN_POLICIES", True)
+    monkeypatch.setattr(destinations, "current", lambda: CATALOGUE)
+    monkeypatch.setattr(compute, "_get_or_refresh_decision", lambda **_: _revisioned_allow())
+    client = _LegacyTiers(answers)
+    if recorded is OpaResponseError:
+        with pytest.raises(OpaResponseError):
+            compute._decide(interaction_id=_IX, opa_client=client, evidence=_evidence(inherited=ON_CROSS))
+        return
+    decision, tier = compute._decide(interaction_id=_IX, opa_client=client, evidence=_evidence(inherited=ON_CROSS))
+    assert (decision.enforcement_type, tier) == recorded
+    assert decision.triggered_rules == [f"DG-{tier}"]
+    assert not decision.cacheable
+    assert client.calls == 2  # both lower tiers asked
+
+
+@pytest.mark.parametrize("answers, at", [
+    (("allow", "block", "block"), 1),  # the first lower tier that refuses, not the full tier
+    (("allow", "allow", "block"), 2),  # no lower tier refuses: the full tier
+])
+def test_a_revision_less_full_refusal_is_recorded_at_the_first_refusing_tier(monkeypatch, answers, at) -> None:
+    """overnight r3, 1 (the P3 part): the full evidence's revision-less block is decided (uncached); tier 0's
+    revision-less allow is passed over, and tier 1's block is asked, so the refusal is recorded where it was first
+    known."""
+    from data_governance.risk import config
+
+    monkeypatch.setattr(config, "WRITTEN_POLICIES", True)
+    monkeypatch.setattr(destinations, "current", lambda: CATALOGUE)
+    monkeypatch.setattr(compute, "_get_or_refresh_decision", lambda *, interaction_id, opa_client, evidence, catalogue:
+                        compute._ask_inputs(opa_client, interaction_id,
+                                            compute._opa_inputs(evidence, evidence.inherited, catalogue)))
+    decision, tier = compute._decide(interaction_id=_IX, opa_client=_LegacyTiers(answers),
+                                     evidence=_evidence(inherited=ON_CROSS))
+    assert (decision.enforcement_type, tier) == ("block", at)
+    assert not decision.cacheable

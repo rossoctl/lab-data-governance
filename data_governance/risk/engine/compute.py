@@ -536,6 +536,11 @@ def _decide(*, interaction_id: str, opa_client: OpaClient, evidence) -> tuple[oi
     (the highest, unless nothing crossed into the leg). Otherwise it is deferred with
     the error, as before: the missing tier could still be stricter.
 
+    **A lower tier is not decided** (:class:`LegacyAnswerError`; overnight r3, 1): it is passed over
+    and the remaining tiers are still asked, so a higher tier's refusal is never lost; a refusal among
+    the answers (the full evidence counting) stands, uncached, at the first tier that refuses, and
+    otherwise the error is raised (:func:`_tiers_decision`).
+
     **The full evidence is not decided** (:class:`LegacyAnswerError`: in the upgrade window, a
     revision-less answer that is not a refusal; overnight r2, 2): the lower tiers are still asked
     (a tier whose input is the full evidence's is as undecided), and a refusal any of them gives
@@ -551,51 +556,65 @@ def _decide(*, interaction_id: str, opa_client: OpaClient, evidence) -> tuple[oi
             interaction_id=interaction_id, opa_client=opa_client, evidence=evidence, catalogue=catalogue
         )
     except LegacyAnswerError as undecided:
-        return _lower_refusal(opa_client, interaction_id, inputs, undecided)
-    decisions: list[oi.PolicyDecision] = []
-    try:
-        for k, opa_input in enumerate(inputs[:-1]):
-            if opa_input == inputs[-1]:
-                decisions.append(top)
-            elif k and opa_input == inputs[k - 1]:
-                decisions.append(decisions[k - 1])
-            else:
-                decisions.append(_ask_inputs(opa_client, interaction_id, opa_input))
-    except OpaError:
-        decision, tier = _strictest(decisions + [top])
-        if not refusal.refuses(decision):
-            raise
-        full_at = next(k for k in range(len(decisions), len(inputs)) if inputs[k] == inputs[-1])
-        return decision, tier if tier < len(decisions) else full_at
-    return _strictest(decisions + [top])
+        return _tiers_decision(opa_client, interaction_id, inputs, None, undecided)
+    return _tiers_decision(opa_client, interaction_id, inputs, top, None)
 
 
-def _lower_refusal(opa_client: OpaClient, interaction_id: str, inputs: list[_Inputs],
-                   undecided: LegacyAnswerError) -> tuple[oi.PolicyDecision, int]:
-    """With the full evidence undecided (:func:`_decide`; overnight r2, 2), a refusal the lower tiers
-    give: each tier whose input differs from the full evidence's is asked (one the policy cannot
-    answer, an :class:`OpaError`, is passed over: a refusal of another stands), and the refusing
-    answers decide as :func:`_strictest` takes them, the strictest of them at the first refusing
-    tier, not cached. With none, *undecided* is raised."""
+def _tiers_decision(opa_client: OpaClient, interaction_id: str, inputs: list[_Inputs],
+                    top: oi.PolicyDecision | None, undecided: LegacyAnswerError | None
+                    ) -> tuple[oi.PolicyDecision, int]:
+    """:func:`_decide`'s decision from the lower tiers and the full evidence's decision *top* (``None``
+    when the full evidence is *undecided*). Each lower tier whose input differs from the tier below it
+    and from the full evidence's is asked; one whose input is the full evidence's counts as *top*.
+
+    - A lower tier that is not decided (:class:`LegacyAnswerError`, overnight r2, 2) is passed over and
+      the remaining tiers are still asked (overnight r3, 1): a higher tier's refusal is never lost.
+    - A lower tier the policy cannot answer (any other :class:`OpaError`) stops the asking when *top*
+      is known, as before: the full evidence then counts at the first tier past those answered whose
+      input is the full evidence's (the highest, unless nothing crossed into the leg). With *top*
+      undecided it is passed over, as an undecided tier is.
+
+    With every tier answered, the decision and its tier are :func:`_strictest`'s, as before. Otherwise
+    a refusal among the answers (:func:`refusal.refuses`) stands, uncached, the decision and its tier
+    as :func:`_strictest` takes them (the first tier that refuses: a revision-less full evidence's
+    refusal is recorded at the first lower tier that refuses, overnight r3, 1); with none, the error
+    is raised (deferred: a missing tier could still be stricter), never a permissive decision from
+    incomplete tiers."""
     answered: dict[int, oi.PolicyDecision] = {}
+    error: OpaError | None = undecided
     for k, opa_input in enumerate(inputs[:-1]):
-        if opa_input == inputs[-1]:  # this tier and the ones above it are the full evidence: undecided
-            break
-        if k and opa_input == inputs[k - 1]:
+        if opa_input == inputs[-1]:
+            if top is None:  # this tier and the ones above it are the full evidence: undecided
+                break
+            answered[k] = top
+        elif k and opa_input == inputs[k - 1]:
             if k - 1 in answered:
                 answered[k] = answered[k - 1]
-            continue
-        try:
-            answered[k] = _ask_inputs(opa_client, interaction_id, opa_input)
-        except OpaError:
-            continue
-    refusing = [k for k in sorted(answered) if refusal.refuses(answered[k])]
-    if not refusing:
-        raise undecided
-    decision, _ = oi.strictest([answered[k] for k in refusing])
+        else:
+            try:
+                answered[k] = _ask_inputs(opa_client, interaction_id, opa_input)
+            except LegacyAnswerError as skipped:
+                error = error or skipped
+            except OpaError as failed:
+                if top is None:
+                    continue
+                error = failed
+                answered[next(j for j in range(k, len(inputs)) if inputs[j] == inputs[-1])] = top
+                break
+    else:
+        if top is not None:
+            answered[len(inputs) - 1] = top
+    tiers = sorted(answered)
+    if not tiers:
+        raise error
+    decision, at = _strictest([answered[k] for k in tiers])
+    if error is None:
+        return decision, tiers[at]
+    if not refusal.refuses(decision):
+        raise error
     if isinstance(decision, Decision):
         decision = dataclasses.replace(decision, cacheable=False)
-    return decision, refusing[0]
+    return decision, tiers[at]
 
 
 def _strictest(decisions: list[oi.PolicyDecision]) -> tuple[oi.PolicyDecision, int]:
