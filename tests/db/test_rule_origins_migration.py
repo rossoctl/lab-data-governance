@@ -205,3 +205,76 @@ def test_0037_offline_sql_commits_0036_first_and_fills_in_batches(pg_dsn: str, m
         conn.execute(module._OFFLINE.format(size=2, origins=module._ORIGINS))
         got = [r[0] for r in conn.execute("SELECT rule_origins FROM interaction_risk_records").fetchall()]
     assert got == [{"org/R1": "written"}] * 5
+
+
+def test_0037_fills_up_to_the_highest_seq_when_it_starts(pg_dsn: str, monkeypatch) -> None:
+    """#433 review, 3: records written while the backfill runs (with stated origins, or NULL from an older pod) are
+    past the bound taken at its start: the batch count stays that of the records there at the start, and the new
+    records are left as they were written."""
+    from alembic import command
+
+    from data_governance.db.migrate import _alembic_config
+
+    monkeypatch.setenv("DATABASE_URL", pg_dsn)
+    cfg = _alembic_config()
+    command.upgrade(cfg, "0035_decision_sentences")
+    for n in range(3):
+        _insert_0035_record(pg_dsn, f"ix-{n}", "{org/R1}")
+    batches = []
+
+    def on_batch(last_seq: int) -> None:
+        batches.append(last_seq)
+        n = len(batches)
+        assert n <= 10, "the backfill keeps going while records are written"
+        _insert_record(pg_dsn, f"ix-new-null-{n}", "{org/R1}", None)
+        _insert_record(pg_dsn, f"ix-new-stated-{n}", "{DG-001}", '{"DG-001": "operator"}')
+
+    cfg.attributes["rule_origins_batch_size"] = 1
+    cfg.attributes["rule_origins_on_batch"] = on_batch
+    command.upgrade(cfg, "0037_backfill_rule_origins")
+    assert len(batches) == 3
+    with psycopg.connect(pg_dsn) as conn:
+        got = dict(conn.execute("SELECT interaction_id, rule_origins FROM interaction_risk_records").fetchall())
+    assert {k: v for k, v in got.items() if not k.startswith("ix-new")} == {
+        f"ix-{n}": {"org/R1": "written"} for n in range(3)}
+    assert all(got[f"ix-new-null-{n}"] is None for n in (1, 2, 3))
+    assert all(got[f"ix-new-stated-{n}"] == {"DG-001": "operator"} for n in (1, 2, 3))
+
+
+_GROWING = """
+CREATE FUNCTION _grow() RETURNS trigger LANGUAGE plpgsql AS $f$
+BEGIN
+    INSERT INTO interaction_risk_records (interaction_id, trace_id, caller_entity_id, callee_entity_id, version,
+        computed_at, risk_level, policy_event_count, triggered_rule_ids, legs_evidenced)
+    VALUES ('ix-new-' || NEW.seq, 't', 'a', 'b', 1, now(), 'low', 0, '{org/R1}', '{request}');
+    RETURN NULL;
+END $f$;
+CREATE TRIGGER _grow AFTER UPDATE OF rule_origins ON interaction_risk_records FOR EACH ROW
+    WHEN (OLD.rule_origins IS NULL) EXECUTE FUNCTION _grow();
+"""
+
+
+def test_0037_offline_sql_fills_up_to_the_highest_seq_when_it_starts(pg_dsn: str, monkeypatch) -> None:
+    """#433 review, 3: the generated-SQL backfill takes the same bound. Each record it fills writes a new NULL record
+    (a trigger standing in for sustained ingestion): unbounded, the loop would never finish."""
+    from alembic import command
+
+    from data_governance.db.migrate import _alembic_config
+
+    monkeypatch.setenv("DATABASE_URL", pg_dsn)
+    command.upgrade(_alembic_config(), "head")
+    for n in range(3):
+        _insert_record(pg_dsn, f"ix-{n}", "{org/R1}", None)
+    module = _migration_0037()
+    with psycopg.connect(pg_dsn, autocommit=True) as conn:
+        conn.execute(_GROWING)
+        conn.execute("SET statement_timeout = '20s'")
+        try:
+            conn.execute(module._OFFLINE.format(size=1, origins=module._ORIGINS))
+        finally:
+            conn.execute("DROP TRIGGER _grow ON interaction_risk_records; DROP FUNCTION _grow()")
+        got = dict(conn.execute("SELECT interaction_id, rule_origins FROM interaction_risk_records").fetchall())
+    assert {k: got[k] for k in ("ix-0", "ix-1", "ix-2")} == {f"ix-{n}": {"org/R1": "written"} for n in range(3)}
+    new = {k: v for k, v in got.items() if k.startswith("ix-new-")}
+    assert len(new) == 3 and all(v is None for v in new.values())
+

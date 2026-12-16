@@ -18,11 +18,14 @@ transaction would hold it, and block every read of the records, for the whole re
 ``env.py`` runs each migration in its own transaction (``transaction_per_migration``), so
 0036 commits before this runs, and this fills the records in an autocommit block, one
 batch of :data:`BATCH_SIZE` records (in ``seq`` order) per statement, each statement its
-own short transaction holding only its rows' locks. A backfill cut short (a pod killed,
+own short transaction holding only its rows' locks. It fills the records up to the highest
+``seq`` there when it starts (#433 review, 3): each batch would otherwise scan the records
+written since, origins stated or not, and sustained ingestion could keep it, and the
+receiver's migration init container, from finishing. A backfill cut short (a pod killed,
 a failed batch) is safe: the verdict service reads a record with NULL origins the same way
 (``data_governance.risk.refusal.recorded_origins``), and a rerun fills what is left (NULL
-rows only), as it fills the rows an older pod writes during the rollout. A row such a pod
-writes behind the batch the loop is at is read that way too.
+rows only). The reader reads the same way the rows an older pod writes during the rollout,
+behind the batch the loop is at or after the bound.
 
 The decision cache (``interaction_policy_decisions``) is not filled: a cached decision with
 no origins is never reused (the engine asks OPA again), so a decision made after the upgrade
@@ -67,11 +70,14 @@ _ORIGINS = (
     "THEN 'written' ELSE 'operator' END) FROM unnest(r.triggered_rule_ids) AS rule), '{}'::jsonb)"
 )
 
-# One batch: the next records by seq after the last one seen, those with NULL origins filled.
-# Answers the batch's last seq and its size (rows seen, filled or not).
+# The highest seq when the backfill starts: it fills records up to it only (#433 review, 3).
+_UPTO = "SELECT max(seq) FROM interaction_risk_records"
+
+# One batch: the next records by seq after the last one seen and up to the bound, those with NULL
+# origins filled. Answers the batch's last seq and its size (rows seen, filled or not).
 _BATCH = (
     "WITH batch AS ("
-    "  SELECT seq FROM interaction_risk_records WHERE seq > :after ORDER BY seq LIMIT :size"
+    "  SELECT seq FROM interaction_risk_records WHERE seq > :after AND seq <= :upto ORDER BY seq LIMIT :size"
     "), filled AS ("
     "  UPDATE interaction_risk_records r SET rule_origins = " + _ORIGINS + " "
     "  FROM batch WHERE r.seq = batch.seq AND r.rule_origins IS NULL"
@@ -84,12 +90,14 @@ _BATCH = (
 _OFFLINE = """DO $$
 DECLARE
     after bigint := -1;
+    upto bigint;
     last bigint;
     seen integer;
 BEGIN
+    SELECT max(seq) INTO upto FROM interaction_risk_records;
     LOOP
         WITH batch AS (
-            SELECT seq FROM interaction_risk_records WHERE seq > after ORDER BY seq LIMIT {size}
+            SELECT seq FROM interaction_risk_records WHERE seq > after AND seq <= upto ORDER BY seq LIMIT {size}
         ), filled AS (
             UPDATE interaction_risk_records r SET rule_origins = {origins}
             FROM batch WHERE r.seq = batch.seq AND r.rule_origins IS NULL
@@ -113,9 +121,12 @@ def upgrade() -> None:
             op.execute(_OFFLINE.format(size=size, origins=_ORIGINS))
             return
         bind = op.get_bind()
+        upto = bind.execute(sa.text(_UPTO)).scalar()
+        if upto is None:  # no records
+            return
         after = -1
         while True:
-            last, seen = bind.execute(sa.text(_BATCH), {"after": after, "size": size}).one()
+            last, seen = bind.execute(sa.text(_BATCH), {"after": after, "upto": upto, "size": size}).one()
             if not seen:
                 break
             after = last
