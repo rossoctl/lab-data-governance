@@ -367,9 +367,32 @@ Endpoints: `GET /risk/destinations` lists every entry with its source; `PUT /ris
 The operator's source is the file (sentry's shipped `destinations.json`, `sentry/data/`, or
 `RISK_DESTINATIONS_SOURCE`) and is not written through the API. Written entries are stored in `destination_entries`;
 the risk engine reads them within `RISK_DESTINATIONS_TTL_SECONDS` (5) of a write. With `RISK_DESTINATIONS_SOURCE` set,
-an edit of that file (a ConfigMap update, or an in-place edit) reaches `/resolve` and the engine within the same TTL,
-with written policies off or on: the file is read again at a refresh when its identity, size, modification time or
-change time changed (#420 review 5, 11; #433 review, 6). Live edits take that explicit setting: with it unset, the
+an edit of that file reaches `/resolve` and the engine within the same TTL of reaching the file in the pod, with
+written policies off or on: the file is read again at every refresh and its entries checked again when its content
+changed (compared by digest, never by its size or times, which rapid same-size edits can leave unchanged; #420 review
+5, 11; #433 review, 6; #433 review 2, 3). The TTL starts when the process can see the edit (#433 review 2, 12):
+
+- **An in-place edit** of a file the process reads is seen at once, so it reaches `/resolve` within the TTL.
+- **A ConfigMap update** reaches the pod only when the kubelet projects it into the mounted volume: after its sync
+  period and its ConfigMap cache, typically up to a minute or more, before dg's TTL starts. Mount the ConfigMap as a
+  directory (a `configMap` volume, `RISK_DESTINATIONS_SOURCE` naming the file inside it), never with `subPath`: a
+  `subPath` mount never receives updates, so the pod keeps the file it started with until it restarts. The shipped
+  manifests mount no destination file (`deploy/k8s` sets no `RISK_DESTINATIONS_SOURCE`): mount yours on the API
+  (`data-governance-ui`) and the engine (`data-governance-leg-ready`), which both read it, for example:
+
+  ```yaml
+  # in each Deployment's pod spec
+  volumes:
+    - name: destinations
+      configMap: {name: dg-destinations}        # kubectl create configmap dg-destinations --from-file=destinations.json
+  containers:
+    - env:
+        - {name: RISK_DESTINATIONS_SOURCE, value: /etc/dg-destinations/destinations.json}
+      volumeMounts:
+        - {name: destinations, mountPath: /etc/dg-destinations, readOnly: true}   # a directory, no subPath
+  ```
+
+Live edits take that explicit setting: with it unset, the
 operator's entries are sentry's shipped `destinations.json`, part of the installed package, read once, on first use, and
 kept (editing a file inside the installed package is not a supported workflow; #433 review, 11). To change the
 operator's entries, set `RISK_DESTINATIONS_SOURCE` to your own copy of that file.
