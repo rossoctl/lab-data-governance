@@ -445,3 +445,111 @@ def test_0038_corrects_only_what_420s_0037_could_have_labelled(pg_dsn: str, monk
         got = dict(conn.execute("SELECT interaction_id, rule_origins FROM interaction_risk_records").fetchall())
     expected = {"X1": "written", "org/platform/retention": "operator", "org/x/y": "written"}
     assert got == {"ix-online": expected, "ix-offline": expected}
+
+
+# #433's 9f0950f build's 0037 and 0038, as they ran: their qualified agent spelling allowed up to 253 characters
+# after the namespace, so they read written a qualified id whose ns:name is 186 to 253 characters, longer than any
+# sentry's writer produced (185, b7fb6ab's MAX_AGENT_NAME).
+_9F0950F_WRITTEN_ID = (
+    r"^(org/[A-Za-z0-9][A-Za-z0-9._-]{0,63}"
+    r"|agent/([a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?:)?[A-Za-z0-9][A-Za-z0-9._-]{0,252}"
+    r"/[A-Za-z0-9][A-Za-z0-9._-]{0,63})$"
+)
+_9F0950F_0037 = (
+    "UPDATE interaction_risk_records r SET rule_origins = "
+    "COALESCE((SELECT jsonb_object_agg(rule, CASE WHEN rule ~ '" + _9F0950F_WRITTEN_ID + "' "
+    "THEN 'written' ELSE 'operator' END) FROM unnest(r.triggered_rule_ids) AS rule), '{}'::jsonb) "
+    "WHERE r.rule_origins IS NULL"
+)
+_9F0950F_0038 = (
+    "UPDATE interaction_risk_records r SET rule_origins = (SELECT jsonb_object_agg(o.rule, CASE WHEN "
+    "o.origin = '\"written\"'::jsonb AND o.rule !~ '" + _9F0950F_WRITTEN_ID + "' THEN '\"operator\"'::jsonb "
+    "ELSE o.origin END) FROM jsonb_each(r.rule_origins) AS o(rule, origin)) "
+    "WHERE r.rule_origins IS NOT NULL AND EXISTS (SELECT 1 FROM jsonb_each_text(r.rule_origins) AS o(rule, origin) "
+    "WHERE o.origin = 'written' AND o.rule !~ '" + _9F0950F_WRITTEN_ID + "')"
+)
+
+
+def _migration_0039():
+    import importlib.util
+    from pathlib import Path
+
+    import data_governance.db.migrations as migrations
+
+    path = Path(migrations.__file__).parent / "versions" / "2026_12_16_0039_correct_qualified_origins.py"
+    spec = importlib.util.spec_from_file_location("_m0039", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_0039_reads_9f0950fs_format_as_it_ran() -> None:
+    assert _migration_0039()._9F0950F_WRITTEN_ID == _9F0950F_WRITTEN_ID
+
+
+def _qualified(length: int) -> str:
+    """``agent/<ns>:<name>/R1`` whose ``ns:name`` is *length* characters."""
+    return "agent/team1:" + "q" * (length - len("team1:")) + "/R1"
+
+
+_LONG, _BOUND, _BARE = _qualified(186), _qualified(185), "agent/" + "b" * 253 + "/R1"
+
+
+@pytest.mark.parametrize("stamped", ["0037_backfill_rule_origins", "0038_correct_rule_origins"])
+def test_a_database_that_ran_9f0950f_ends_with_the_qualified_bound(pg_dsn: str, monkeypatch, stamped: str) -> None:
+    """#433 review 2, gap 3: a database that ran 9f0950f's 0037 (and its 0038, stamped there) holds written for a
+    qualified id whose ns:name is 186 characters, which no written rule had; at head it is the operator's, in
+    batches, and the 185-character one, a bare 253-character one and an origin OPA stated stay written."""
+    from alembic import command
+
+    from data_governance.db.migrate import _alembic_config
+
+    monkeypatch.setenv("DATABASE_URL", pg_dsn)
+    cfg = _alembic_config()
+    command.upgrade(cfg, "0035_decision_sentences")
+    _insert_0035_record(pg_dsn, "ix-long", "{" + _LONG + ",DG-001}")
+    _insert_0035_record(pg_dsn, "ix-bound", "{" + _BOUND + "}")
+    _insert_0035_record(pg_dsn, "ix-bare", "{" + _BARE + "}")
+    command.upgrade(cfg, "0036_rule_origins")
+    with psycopg.connect(pg_dsn) as conn:
+        conn.execute(_9F0950F_0037)
+        if stamped == "0038_correct_rule_origins":
+            conn.execute(_9F0950F_0038)
+        (left,) = conn.execute("SELECT rule_origins FROM interaction_risk_records "
+                               "WHERE interaction_id = 'ix-long'").fetchone()
+    assert left[_LONG] == "written"  # what 9f0950f left
+    command.stamp(cfg, stamped)
+    _insert_record(pg_dsn, "ix-stated", "{agent/team1:qa-bot/R3}", '{"agent/team1:qa-bot/R3": "written"}')
+    cfg.attributes["rule_origins_batch_size"] = 1
+    batches = []
+    cfg.attributes["rule_origins_correct_qualified_on_batch"] = batches.append
+    command.upgrade(cfg, "head")
+    assert len(batches) == 4
+    with psycopg.connect(pg_dsn) as conn:
+        got = dict(conn.execute("SELECT interaction_id, rule_origins FROM interaction_risk_records").fetchall())
+    assert got == {"ix-long": {_LONG: "operator", "DG-001": "operator"}, "ix-bound": {_BOUND: "written"},
+                   "ix-bare": {_BARE: "written"}, "ix-stated": {"agent/team1:qa-bot/R3": "written"}}
+
+
+def test_0039_changes_only_an_overlong_qualified_written_origin(pg_dsn: str, monkeypatch) -> None:
+    """0039 alone (0038 already run), online and in the generated SQL: a written origin on a fired agent/ id with a
+    ':' in its agent part and ns:name over 185 becomes the operator's; the rest are kept: a 185 one, one not fired,
+    an org/ id, and an overlong one outside the agent/ prefix."""
+    from alembic import command
+
+    from data_governance.db.migrate import _alembic_config
+
+    monkeypatch.setenv("DATABASE_URL", pg_dsn)
+    cfg = _alembic_config()
+    command.upgrade(cfg, "0038_correct_rule_origins")
+    origins = ('{"' + _LONG + '": "written", "' + _BOUND + '": "written", "' + _qualified(187) + '": "written", '
+               '"org/R1": "written"}')
+    _insert_record(pg_dsn, "ix-online", "{" + _LONG + "," + _BOUND + ",org/R1}", origins)
+    command.upgrade(cfg, "head")
+    _insert_record(pg_dsn, "ix-offline", "{" + _LONG + "," + _BOUND + ",org/R1}", origins)
+    module = _migration_0039()
+    with psycopg.connect(pg_dsn, autocommit=True) as conn:
+        conn.execute(module._OFFLINE.format(size=1, corrected=module._CORRECTED, misread=module._MISREAD))
+        got = dict(conn.execute("SELECT interaction_id, rule_origins FROM interaction_risk_records").fetchall())
+    expected = {_LONG: "operator", _BOUND: "written", _qualified(187): "written", "org/R1": "written"}
+    assert got == {"ix-online": expected, "ix-offline": expected}

@@ -232,7 +232,12 @@ the agent named `namespace/name`, the displayed form, or `namespace:name`, sentr
   upgrade never keeps it running; #433 review, 3), and migration 0038 corrects an installation that ran #420's first
   0037, which read every `org/` or `agent/` id as written: a `written` origin it could have set (a fired rule's, its
   id beginning `org/` or `agent/`) on an id outside the format above becomes `operator`, and every other origin is
-  kept, `X1` stated `written` included (#433 review, 2; #433 review 2, 2). A database that ran the intermediate
+  kept, `X1` stated `written` included (#433 review, 2; #433 review 2, 2). Migration 0039 corrects a database that
+  ran #433's build `9f0950f`, whose 0037 and 0038 read a qualified agent with up to 253 characters after the
+  namespace as written: a `written` origin on a fired rule whose id begins `agent/`, has a `:` in its agent part and
+  that build's qualified shape, and whose `<namespace>:<name>` exceeds 185 characters (no written rule had one; that
+  database is stamped at 0038, so 0038 does not run there again) becomes `operator`, in batches up to the highest
+  record when it starts; a 185-character one stays written (#433 review 2, gap 3). A database that ran the intermediate
   #433 build `e53f09a` is outside the supported upgrade set: see "A database that ran #433's build e53f09a" below. A decision cached before
   0036 is not reused (the engine asks OPA again). Right after an upgrade, OPA can still serve
   the policy the previous sentry compiled, which states no origins and no `policy_revision`, until the API

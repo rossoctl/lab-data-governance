@@ -60,7 +60,7 @@ __all__ = [
 #: (sentry's ``MAX_AGENT_NAME`` at b7fb6ab, which the 0035 writer applied to the whole name; the
 #: lookahead ``(?=[^/]{1,185}/)``). An id of any other form (``org/platform/retention``,
 #: ``agent/a/b/c``) could only be an operator's. A POSIX regular expression, the same in Python and
-#: PostgreSQL: migrations 0037 and 0038 hold their own copies (a migration never imports the
+#: PostgreSQL: migrations 0037 and 0038 hold their own copies (0039 holds 9f0950f's wider one, frozen) (a migration never imports the
 #: application), and a test keeps them equal.
 LEGACY_WRITTEN_ID_PATTERN = (
     r"^(org/[A-Za-z0-9][A-Za-z0-9._-]{0,63}"
