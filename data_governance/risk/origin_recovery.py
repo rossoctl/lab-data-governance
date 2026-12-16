@@ -34,6 +34,15 @@ own). Either may be a written rule, but an operator's catalogue rule with that i
 same: possible, unconfirmed, and only reclassified when the operator asks for it too. ``9f0950f``'s loss of
 a rule with no sentence and no cached decision leaves no evidence at all (docs/policy-text-rules.md).
 
+Neither set counts an origin OPA itself stated ``operator`` (overnight r1, 3): one the interaction's latest
+cached decision at or before the record states ``operator`` for the rule. A record written from 0036 on
+holds what OPA stated, and the decision it came from is cached unless it could not be (a held call's partial
+answer, two revisions, an answer from a policy compiled before origins): a clean installation's operator
+rule with such an id is then never counted. One whose decision was not cached is still counted as possible,
+indistinguishable from a misclassified one: records store no revision of the policy that answered, and an
+operator's catalogue rule with such an id (and, outside the written format, a ``source_text``) looks the
+same. ``--include-possible`` must only be used once the operator has checked that none is theirs.
+
 Run in dg's API pod (it holds ``DATABASE_URL``)::
 
     python -m data_governance.risk.origin_recovery check
@@ -93,16 +102,16 @@ _STATED = (
 def _suspect(origin: str) -> str:
     """The test of one origin ``o.rule``/*origin* (its text) of record ``r`` (module docstring)."""
     return (
-        f"{_fired_operator(origin)} AND (({_QUALIFIED_FORMAT} AND {_SENTENCE}) "
+        f"{_fired_operator(origin)} AND coalesce({_STATED}, '') <> 'operator' AND (({_QUALIFIED_FORMAT} AND {_SENTENCE}) "
         f"OR coalesce({_STATED}, '') = 'written')"
     )
 
 
 def _possible(origin: str) -> str:
     """The weaker test (module docstring): a qualified written-format id with no sentence stored, or an id outside
-    every written format with one; never a suspect one."""
+    every written format with one, no cached decision stating the rule's origin; never a suspect one."""
     return (
-        f"{_fired_operator(origin)} AND coalesce({_STATED}, '') <> 'written' "
+        f"{_fired_operator(origin)} AND {_STATED} IS NULL "
         f"AND (({_QUALIFIED_FORMAT} AND {_NO_SENTENCE}) OR ({_OUTSIDE_FORMAT} AND {_SENTENCE}))"
     )
 
@@ -184,8 +193,10 @@ _WHAT = ("record(s) hold a namespace-qualified written rule (agent/<namespace>:<
 
 _WHAT_POSSIBLE = ("record(s) hold a rule recorded as an operator's that may be written: a namespace-qualified "
                   "written-format rule with no stored sentence, or a rule outside every written format with one: "
-                  "possible, unconfirmed misclassified written rules (an operator's rule with such an id and "
-                  "sentence looks the same); reclassified only with --include-possible")
+                  "possible, unconfirmed misclassified written rules. An operator's rule with such an id (and "
+                  "sentence) looks the same: records written after the upgrade whose decision was not cached are "
+                  "counted too, so on a clean installation this count may be only operator rules. Use "
+                  "--include-possible only after checking that none is an operator's rule")
 
 
 def main(argv: list[str] | None = None) -> int:

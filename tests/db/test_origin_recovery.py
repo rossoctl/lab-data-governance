@@ -196,3 +196,37 @@ def test_a_stated_written_origin_9f0950f_made_the_operators_is_found_and_on_conf
         assert (origin_recovery.count_suspects(conn), origin_recovery.count_possible(conn)) == (0, 0)
     assert _origins(pg_dsn) == {"ix-cached": {"X1": "written"}, "ix-sentence": {"X2": "written"},
                                 "ix-bare": {"X3": "operator"}}
+
+
+def test_an_origin_opa_stated_operator_is_never_counted(pg_dsn: str, monkeypatch, capsys) -> None:
+    """overnight r1, 3 (round-1 repro test_r1_possible_false_alarm): on a clean installation at head, an operator's
+    rule with a qualified written-format id, its decision cached stating it operator, is neither suspect nor
+    possible, with a sentence or without. One whose decision was not cached is still possible, and the warning says
+    plainly that it may be an operator's rule."""
+    from alembic import command
+
+    from data_governance.db.migrate import _alembic_config
+    from data_governance.risk import origin_recovery
+
+    monkeypatch.setenv("DATABASE_URL", pg_dsn)
+    command.upgrade(_alembic_config(), "head")
+    _insert_stated(pg_dsn, "ix-op", "agent/team1:bot/R1", "operator", None, cached="operator")
+    _insert_stated(pg_dsn, "ix-op-said", "agent/team1:bot/R2", "operator", "Its own source_text.", cached="operator")
+    _insert_stated(pg_dsn, "ix-op-outside", "DG-900", "operator", "Its own source_text.", cached="operator")
+    with psycopg.connect(pg_dsn, autocommit=True) as conn:
+        assert (origin_recovery.count_suspects(conn), origin_recovery.count_possible(conn)) == (0, 0)
+        assert origin_recovery.reclassify(conn, include_possible=True) == 0
+    # A cached decision made after the record is not the one it came from.
+    _insert_stated(pg_dsn, "ix-later", "agent/team1:bot/R3", "operator", None)
+    with psycopg.connect(pg_dsn) as conn:
+        conn.execute("INSERT INTO interaction_policy_decisions (interaction_id, version, evaluated_at, risk_level, "
+                     "triggered_rules, evidence_fingerprint, rule_origins) VALUES ('ix-later', 1, now() + interval "
+                     "'1 hour', 'low', '{agent/team1:bot/R3}', 'f', '{\"agent/team1:bot/R3\": \"operator\"}')")
+    _insert_stated(pg_dsn, "ix-uncached", "agent/team1:bot/R4", "operator", None)
+    with psycopg.connect(pg_dsn, autocommit=True) as conn:
+        assert (origin_recovery.count_suspects(conn), origin_recovery.count_possible(conn)) == (0, 2)
+    assert origin_recovery.main(["check"]) == 0
+    out = capsys.readouterr().out
+    assert "MISCLASSIFIED_WRITTEN_POSSIBLE=2" in out
+    assert "records written after the upgrade whose decision was not cached are counted too" in out
+    assert "Use --include-possible only after checking that none is an operator's rule" in out

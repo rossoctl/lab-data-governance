@@ -407,6 +407,9 @@ def test_status_reports_possible_unconfirmed_misclassifications_apart(sandbox):
     assert result.returncode == 0, result.stdout + result.stderr
     assert "possible, unconfirmed misclassified written rules: 2 record(s)" in result.stdout
     assert "this database may hold misclassified written rules" not in result.stdout
+    # overnight r1, 3: it says plainly that operator rules written after the upgrade may be all it counts.
+    assert "on a clean installation these may all be operator rules" in result.stdout
+    assert "Use --include-possible only after checking that none is an operator's rule" in result.stdout
     assert ("kubectl --context test-registry -n data-governance exec deployment/data-governance-ui -- "
             "python -m data_governance.risk.origin_recovery reclassify --yes --include-possible") in result.stdout
     both = sandbox.run("component", "status", FAKE_ORIGIN_SUSPECTS="3", FAKE_ORIGIN_POSSIBLE="2")

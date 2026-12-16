@@ -500,8 +500,13 @@ which records these are on its own; it finds them, and recovers them when the op
   (a sentence that was never stored); it may be a misclassified written rule, but an operator's catalogue rule
   with that id looks the same. `check` prints that count apart, `MISCLASSIFIED_WRITTEN_SUSPECTS=N` for the evidenced
   set and `MISCLASSIFIED_WRITTEN_POSSIBLE=M` for this one, and status warns of it as "possible, unconfirmed".
-  `reclassify --yes` changes only the evidenced set; once you have confirmed that none of the possible ones is an
-  operator's rule either, add `--include-possible` to record those as written too:
+  Neither count includes a rule OPA itself stated `operator` for: one the interaction's latest cached decision at
+  or before the record states `operator` (overnight r1, 3), so a clean installation's operator rule with such an id
+  is not counted when its decision was cached. One whose decision was not cached (a held call's partial answer, two
+  revisions, a policy compiled before origins) is still counted as possible: records store no revision of the
+  policy that answered, so nothing tells it from a misclassified one, and on a clean installation the possible count
+  may be only operator rules. `reclassify --yes` changes only the evidenced set; use `--include-possible` only once
+  you have checked that none of the possible ones is an operator's rule, to record those as written too:
 
   ```sh
   kubectl --context "$DG_KUBE_CONTEXT" -n <ns> exec deployment/data-governance-ui -- \
