@@ -15,7 +15,7 @@ import time
 from urllib.error import HTTPError
 from uuid import uuid4
 
-from smoke import diagnostics, read, run_kube
+from smoke import diagnostics, producer_identity, read, run_kube
 
 
 def document(origin, link):
@@ -71,8 +71,8 @@ def tool_evidence(origin, reporter, proposal, call, marker, output):
 
 
 def turn(origin, pod, barrier):
-    instance = run_kube(['exec', pod, '-c', 'codex', '--', 'cat', '/run/pilot/instance']).strip()
-    before = diagnostics(origin, instance)
+    source, instance = producer_identity(pod)
+    before = diagnostics(origin, instance, source_id=source)
     marker = 'dg-cohort-' + uuid4().hex[:12]
     prompt = (f"Use the functions.exec JavaScript tool exactly once to execute text('{marker}'). "
               "Use only the built-in text function, with no shell or other tool. "
@@ -89,7 +89,7 @@ def turn(origin, pod, barrier):
     assert any(event.get('item', {}).get('text') == marker for event in events)
     snapshot = {}
     for _ in range(60):
-        snapshot = {k: x for k, x in diagnostics(origin, instance).items() if k not in before}
+        snapshot = {k: x for k, x in diagnostics(origin, instance, source_id=source).items() if k not in before}
         if len(snapshot) >= 4 and all(x['processing']['state'] == 'complete' for x in snapshot.values()):
             break
         time.sleep(0.5)
@@ -100,7 +100,7 @@ def turn(origin, pod, barrier):
     receipts = []
     sessions = set()
     for entry in sorted(snapshot.values(), key=lambda x: x['created_at']):
-        assert entry['source_id'] == 'cortex' and entry['producer_instance_id'] == instance
+        assert entry['source_id'] == source and entry['producer_instance_id'] == instance
         assert entry['permission']['action'] == 'allow' and entry['cancelled_at'] is None
         assert entry['paired_capture_id'] in snapshot and snapshot[entry['paired_capture_id']]['paired_capture_id'] == entry['id']
         if entry['affected_leg'] == 'response':
@@ -117,7 +117,7 @@ def turn(origin, pod, barrier):
     session, = sessions
     first_request = next(x for x, _ in rows if x['affected_leg'] == 'request')
     paired = snapshot[first_request['paired_capture_id']]
-    return {'pod': pod, 'instance': instance, 'session': session, 'thread': thread,
+    return {'pod': pod, 'source_id': source, 'instance': instance, 'session': session, 'thread': thread,
             'cli_started': started, 'cli_completed': completed, 'tool': inspect_tool(origin, rows, marker),
             'captures': receipts, 'first_exchange': [first_request['created_at'], paired['completed_at']],
             'phase_id': first_request['reported_phase_id']}
@@ -166,13 +166,17 @@ def main():
         measurement.result()
     for key in ('instance', 'session', 'thread'):
         assert len({row[key] for row in runs}) == 3
-    assert len({row['tool']['tool_entity'] for row in runs}) == 1
+    assert len({row['tool']['tool_name'] for row in runs}) == 1
+    sources = {row['source_id'] for row in runs}
+    tool_ids = {row['tool']['tool_entity'] for row in runs}
+    source_tools = {(row['source_id'], row['tool']['tool_entity']) for row in runs}
+    assert len(sources) == len(tool_ids) == len(source_tools)
     overlap_start = max(row['first_exchange'][0] for row in runs)
     overlap_end = min(row['first_exchange'][1] for row in runs)
     overlap = (datetime.fromisoformat(overlap_end) - datetime.fromisoformat(overlap_start)).total_seconds()
     assert overlap > 0
     wrong_instance = runs[1]['instance']
-    unknown = f"/api/v1/sources/cortex/instances/{wrong_instance}/reviews/{runs[0]['phase_id']}/decision"
+    unknown = f"/api/v1/sources/{runs[0]['source_id']}/instances/{wrong_instance}/reviews/{runs[0]['phase_id']}/decision"
     try:
         read(args.origin, unknown)
     except HTTPError as exc:
@@ -182,7 +186,8 @@ def main():
     log = kube('-n', 'data-governance', 'logs', 'deployment/dg399-preview-api', '-c', 'ui', '--since-time=' + start)
     stats = {}
     for run in runs:
-        pattern = rf'"(GET|POST|PATCH) /api/v1/sources/cortex/instances/{run["instance"]}/reviews([^ ]*) (HTTP/1\.1)" (\d+)'
+        pattern = (rf'"(GET|POST|PATCH) /api/v1/sources/{run["source_id"]}/instances/{run["instance"]}'
+                   r'/reviews([^ ]*) (HTTP/1\.1)" (\d+)')
         controls = Counter()
         for method, path, protocol, status in re.findall(pattern, log):
             last = path.split('?')[0].rsplit('/', 1)[-1] or 'create'

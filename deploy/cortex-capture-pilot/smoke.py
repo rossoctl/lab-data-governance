@@ -28,6 +28,25 @@ def run_kube(args: list[str], timeout: int = 10) -> str:
     return result.stdout
 
 
+def producer_identity(pod: str, expected_source: str | None = None) -> tuple[str, str]:
+    raw = run_kube([
+        "exec", pod, "-c", "codex", "--", "sh", "-ec",
+        "test -s /run/pilot/instance; "
+        "if test -s /run/pilot/producer.json; then cat /run/pilot/producer.json; "
+        "else cat /run/pilot/instance; fi",
+    ]).strip()
+    if raw.startswith("{"):
+        producer = json.loads(raw)
+        source_id, instance = producer["source_id"], producer["instance_id"]
+        if expected_source is not None and source_id != expected_source:
+            raise RuntimeError(f"pod registered with source {source_id}, expected {expected_source}")
+    else:
+        # Older launchers publish only the instance ID.
+        source_id, instance = expected_source or "cortex", raw
+    UUID(hex=instance)
+    return source_id, instance
+
+
 def diagnostics(origin: str, instance: str, *, source_id: str = "cortex") -> dict[str, dict]:
     base = f"/api/sources/{source_id}/diagnostics?limit=100"
     for _ in range(3):
@@ -59,17 +78,18 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("pod")
     parser.add_argument("--origin", default="http://127.0.0.1:8080")
-    parser.add_argument("--source-id", default="cortex", help="DG Source ID selected when rendering the pod")
+    parser.add_argument("--source-id", help="expected DG Source ID (required for custom IDs on older launchers)")
     parser.add_argument("--resume", type=UUID, metavar="THREAD_ID")
     args = parser.parse_args()
     if not re.fullmatch(r"codex-cortex-pilot-[a-z0-9-]+", args.pod):
         parser.error("use a disposable codex-cortex-pilot-* pod")
-    if not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", args.source_id) or args.source_id == "events":
-        parser.error("--source-id must be a configured DG Source ID")
+    if args.source_id is not None and (
+        not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", args.source_id) or args.source_id == "events"
+    ):
+        parser.error("--source-id must be a DNS label other than 'events'")
 
-    instance = run_kube(["exec", args.pod, "-c", "codex", "--", "cat", "/run/pilot/instance"]).strip()
-    UUID(hex=instance)
-    before = diagnostics(args.origin, instance, source_id=args.source_id)
+    source_id, instance = producer_identity(args.pod, args.source_id)
+    before = diagnostics(args.origin, instance, source_id=source_id)
     marker = "dg-pilot-" + uuid4().hex[:12]
     started = time.monotonic()
     events = run_kube([
@@ -96,7 +116,7 @@ test "$(cat "$output")" = "$1"
     if len(thread_ids) != 1 or (args.resume and thread_ids[0] != str(args.resume)):
         raise RuntimeError("Codex did not report a single expected thread ID")
 
-    snapshots = diagnostics(args.origin, instance, source_id=args.source_id)
+    snapshots = diagnostics(args.origin, instance, source_id=source_id)
     phases = [item for capture_id, item in snapshots.items() if capture_id not in before]
     by_id = {item["id"]: item for item in phases}
     if len(phases) != 2 or {item["affected_leg"] for item in phases} != {"request", "response"}:
@@ -124,7 +144,7 @@ test "$(cat "$output")" = "$1"
             "public_http_version": f"HTTP/{version // 10}.{version % 10}",
         })
     print(json.dumps({
-        "checked_at_unix": int(time.time()), "pod": args.pod, "source_id": args.source_id, "instance": instance,
+        "checked_at_unix": int(time.time()), "pod": args.pod, "source_id": source_id, "instance": instance,
         "thread": thread_ids[0], "marker": marker, "turn_seconds": round(elapsed, 3),
         "reported_exchange": phases[0]["reported_exchange_id"], "captures": evidence,
     }, indent=2))

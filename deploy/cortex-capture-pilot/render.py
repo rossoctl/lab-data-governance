@@ -17,7 +17,8 @@ def main() -> None:
     parser.add_argument("--codex-home", default="/var/lib/codex-pilot",
                         help="container home directory compatible with the selected image")
     parser.add_argument("--dg-service", default="data-governance-ui")
-    parser.add_argument("--source-id", default="cortex", help="configured DG Source ID for captures")
+    parser.add_argument("--source-id", help="stable DG Source ID (defaults to the pod hostname)")
+    parser.add_argument("--display-name", help="Source display name (defaults to the pod name)")
     args = parser.parse_args()
     if not re.fullmatch(r"codex-cortex-pilot-[a-z0-9](?:[-a-z0-9]{0,41}[a-z0-9])?", args.name):
         parser.error("--name must start with codex-cortex-pilot- and end with a DNS label")
@@ -27,8 +28,12 @@ def main() -> None:
         parser.error("--codex-home must be an absolute container path")
     if not re.fullmatch(r"[a-z](?:[-a-z0-9]{0,36}[a-z0-9])?", args.dg_service):
         parser.error("--dg-service must be a DG Service DNS label of at most 38 characters")
-    if not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", args.source_id) or args.source_id == "events":
-        parser.error("--source-id must be a configured DG Source ID")
+    if args.source_id is not None and (
+        not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", args.source_id) or args.source_id == "events"
+    ):
+        parser.error("--source-id must be a DNS label other than 'events'")
+    if args.display_name is not None and not 1 <= len(args.display_name.strip()) <= 256:
+        parser.error("--display-name must contain 1 to 256 characters")
     ingress = "cortex-capture-pilot-ingress"
     if args.dg_service != "data-governance-ui":
         ingress = f"{args.dg_service}-cortex-pilot-ingress"
@@ -93,8 +98,13 @@ exec sleep infinity
             {"name": "pilot-trust", "mountPath": "/run/pilot"},
         ],
     }
-    if args.source_id != "cortex":
-        cortex["args"] = ["--source-id", args.source_id]
+    cortex_args = []
+    if args.source_id is not None:
+        cortex_args.extend(["--source-id", args.source_id])
+    if args.display_name is not None:
+        cortex_args.append(f"--display-name={args.display_name}")
+    if cortex_args:
+        cortex["args"] = cortex_args
     pod = {
         "apiVersion": "v1", "kind": "Pod",
         "metadata": {"name": args.name, "namespace": "harnesses", "labels": label},
