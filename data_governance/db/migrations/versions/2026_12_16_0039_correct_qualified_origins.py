@@ -12,8 +12,13 @@ shape 9f0950f read as written, and whose ``<namespace>:<name>`` exceeds 185 char
 becomes ``operator``. Every other origin is kept.
 
 On every other route it finds nothing: today's 0038 already made such an origin the operator's (it matches
-no format a written rule's id ever had), and OPA never states ``written`` for it (sentry keys a written rule
-within that format).
+no format a written rule's id ever had), and OPA never states ``written`` for it: sentry keys a written rule
+within that format, and the sentry dg pins from overnight r1 on refuses an operator's catalogue that states a
+rule's origin (overnight r1, 1), so a written origin is only ever a written rule's. A build before that compiled
+such a catalogue's ``rule_origin: "written"``: a record OPA stated ``written`` for such a rule (an id with
+9f0950f's qualified shape over 185) on such a build is made ``operator`` here too, a residual found and
+recovered on the operator's word as 9f0950f's own loss is (``data_governance.risk.origin_recovery``;
+docs/policy-text-rules.md, "A database that ran #433's build 9f0950f").
 
 As 0037 and 0038 do, it runs in an autocommit block, one batch of :data:`BATCH_SIZE` records (in ``seq``
 order) per statement, up to the highest ``seq`` there when it starts; ``alembic upgrade --sql`` emits a DO

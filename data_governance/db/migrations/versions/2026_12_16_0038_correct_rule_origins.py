@@ -21,7 +21,11 @@ database, and ``python -m data_governance.risk.origin_recovery`` recovers it on 
 
 The correction is safe for records whose origins OPA stated (after 0036): sentry keys every
 written rule ``org/<rule>`` or ``agent/<agent>/<rule>`` (``Write.keyed_rules``), within that
-format, so OPA never states ``written`` for an id outside it. On an installation upgraded from
+format, and the sentry dg pins from overnight r1 on refuses an operator's catalogue that states a rule's
+origin (overnight r1, 1), so OPA never states ``written`` for an id outside it. A build before that compiled
+such a catalogue's ``rule_origin: "written"``: a record OPA stated ``written`` for such a rule on it is made
+``operator`` here, a residual (docs/policy-text-rules.md, "A database that ran #433's build 9f0950f").
+On an installation upgraded from
 0035 or earlier with today's 0037, it finds nothing to correct.
 
 As 0037 does (#420 review 5, 2; #433 review, 3), it runs in an autocommit block, one batch of
