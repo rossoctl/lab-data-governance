@@ -230,8 +230,7 @@ class Browse:
         self.publications = _SOURCE_SCOPE if session_id is None else _SESSION_SCOPE
 
     def state(self) -> tuple[bool, str]:
-        exists = ("SELECT FROM capture_inputs WHERE source_id = %(source)s"
-                  if self.session_id is None else "SELECT FROM session_exchanges")
+        exists = store.SOURCE_MEMBERSHIP if self.session_id is None else "SELECT FROM session_exchanges"
         return self.tx.fetch_one(
             f"""
             WITH {self.publications}, message_state AS ({_MESSAGE_STATE}), members AS ({_MEMBERS}), scoped_rows AS (

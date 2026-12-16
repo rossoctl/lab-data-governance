@@ -6,6 +6,7 @@ import re
 
 CORTEX_SOURCE_TYPE = "cortex"
 DEFAULT_SOURCE_ID = "cortex"
+DEFAULT_SOURCE_NAME = "Cortex"
 _SETTING = "DG_CORTEX_SOURCE_NAMES"
 _SLUG = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
 
@@ -26,6 +27,6 @@ def configured_source_names() -> dict[str, str]:
         for source_id, name in names.items()
     ):
         raise ValueError(error)
-    return {DEFAULT_SOURCE_ID: "Cortex"} | {
+    return {
         source_id: name.strip() for source_id, name in names.items()
     }

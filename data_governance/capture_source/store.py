@@ -170,6 +170,38 @@ def _envelope_fingerprint(tx: db.Transaction, source_id: str, instance_id: str, 
     return row[0] if row else None
 
 
+def register_instance(source_id: str, instance_id: str, display_name: str) -> bool:
+    """Record a producer once and let it renew the display name it reported."""
+    params = {"source": source_id, "instance": instance_id, "name": display_name}
+    with db.transaction() as tx:
+        created = tx.fetch_one(
+            """
+            INSERT INTO capture_source_instances (source_id, instance_id, display_name)
+            VALUES (%(source)s, %(instance)s, %(name)s)
+            ON CONFLICT DO NOTHING RETURNING 1
+            """,
+            params,
+        )
+        if created:
+            return True
+        tx.execute(
+            """
+            UPDATE capture_source_instances SET display_name = %(name)s
+            WHERE source_id = %(source)s AND instance_id = %(instance)s
+              AND display_name IS DISTINCT FROM %(name)s
+            """,
+            params,
+        )
+        return False
+
+
+def _registered_instance(tx: db.Transaction, source_id: str, instance_id: str) -> bool:
+    return tx.fetch_one(
+        "SELECT 1 FROM capture_source_instances WHERE (source_id, instance_id) = (%s, %s)",
+        (source_id, instance_id),
+    ) is not None
+
+
 def create(source_id: str, instance_id: str, envelope: CreateEnvelope, *, allow_new_exchange: bool) -> bool:
     """Commit the input, original body, independent permission and eligible work."""
     metadata = envelope.metadata
@@ -183,7 +215,7 @@ def create(source_id: str, instance_id: str, envelope: CreateEnvelope, *, allow_
         lock_exchange(tx, exchange)
         # Existing exchanges can finish even after the capture Source is
         # removed from the API configuration.
-        if not allow_new_exchange and tx.fetch_one(
+        if not (allow_new_exchange or _registered_instance(tx, source_id, instance_id)) and tx.fetch_one(
             "SELECT 1 FROM capture_inputs WHERE (source_id, instance_id, exchange_id) = (%s, %s, %s) LIMIT 1",
             exchange.parts(),
         ) is None:
@@ -394,11 +426,16 @@ def _capture_record(row: tuple) -> CaptureInput:
     )
 
 
+SOURCE_MEMBERSHIP = """
+    SELECT 1 FROM capture_inputs WHERE source_id = %(source)s
+    UNION ALL
+    SELECT 1 FROM capture_source_instances WHERE source_id = %(source)s
+"""
+
+
 def source_exists(source_id: str) -> bool:
     with read_snapshot() as tx:
-        exists, = tx.fetch_one(
-            "SELECT EXISTS (SELECT 1 FROM capture_inputs WHERE source_id = %s)", (source_id,),
-        )
+        exists, = tx.fetch_one(f"SELECT EXISTS ({SOURCE_MEMBERSHIP})", {"source": source_id})
         return exists
 
 

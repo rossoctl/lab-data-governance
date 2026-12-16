@@ -28,13 +28,14 @@ from data_governance.processors.classification import attempts
 from . import (
     content_view, live, native_analysis, native_detail, navigation, observations, protocol, session_interactions, store,
 )
-from .config import CORTEX_SOURCE_TYPE, valid_source_id
+from .config import CORTEX_SOURCE_TYPE, DEFAULT_SOURCE_ID, DEFAULT_SOURCE_NAME, valid_source_id
 from .location import Location
 from .native_identity import ExchangeIdentity
 from .protocol import CaptureError
 
 _LOG = logging.getLogger(__name__)
-_PRODUCER = "/api/v1/sources/{source_id}/instances/{instance_id}/reviews"
+_PRODUCER = "/api/v1/sources/{source_id}/instances/{instance_id}"
+_REVIEWS = _PRODUCER + "/reviews"
 _SOURCE = "/api/sources/{source_id}"
 _SESSIONS = _SOURCE + "/sessions"
 _SESSION = _SESSIONS + "/{session_id}"
@@ -53,6 +54,8 @@ _CREATE_WIRE_LIMIT = (
     protocol.base64_wire_bytes(protocol.REQUEST_BYTES) + 6 * protocol.METADATA_BYTES + 32
 )
 _APPEND_WIRE_LIMIT = protocol.base64_wire_bytes(protocol.RESPONSE_BYTES) + 32
+# An escaped supplementary Unicode code point takes two six-byte escapes.
+_REGISTRATION_WIRE_LIMIT = 12 * protocol.SOURCE_DISPLAY_NAME_CHARS + 32
 
 
 class _ReadJSON(JSONResponse):
@@ -118,6 +121,18 @@ async def _read_envelope(request: Request, limit: int) -> dict:
 
 
 @_capture_endpoint
+async def _register(request: Request) -> Response:
+    source, instance_id, _ = _producer_ids(request)
+    envelope = await _read_envelope(request, _REGISTRATION_WIRE_LIMIT)
+    display_name = protocol.registration_display_name(envelope)
+    created = await asyncio.to_thread(store.register_instance, source, instance_id, display_name)
+    return JSONResponse(
+        {"source_id": source, "instance_id": instance_id},
+        status_code=201 if created else 200,
+    )
+
+
+@_capture_endpoint
 async def _create(request: Request) -> Response:
     source, instance_id, _ = _producer_ids(request)
     envelope = await asyncio.to_thread(
@@ -125,7 +140,7 @@ async def _create(request: Request) -> Response:
     )
     created = await asyncio.to_thread(
         store.create, source, instance_id, envelope,
-        allow_new_exchange=source in request.app.state.cortex_source_names,
+        allow_new_exchange=_configured_source(request, source),
     )
     return JSONResponse({"id": envelope.metadata["id"]}, status_code=201 if created else 200)
 
@@ -204,9 +219,16 @@ def _source_links(source_id: str) -> dict:
     }
 
 
-def _source_fields(request: Request, source_id: str) -> dict:
+def _configured_source(request: Request, source: str) -> bool:
+    return source == DEFAULT_SOURCE_ID or source in request.app.state.cortex_source_names
+
+
+def _source_fields(request: Request, item: dict) -> dict:
+    source = item["id"]
+    registered_name = item.pop("registered_name")
+    default_name = DEFAULT_SOURCE_NAME if source == DEFAULT_SOURCE_ID else source
     return {
-        "display_name": request.app.state.cortex_source_names.get(source_id, source_id),
+        "display_name": request.app.state.cortex_source_names.get(source, registered_name or default_name),
         "source_type": CORTEX_SOURCE_TYPE,
         "capture_mode": "capture_only",
     }
@@ -214,14 +236,13 @@ def _source_fields(request: Request, source_id: str) -> dict:
 
 def _source_names_state(request: Request, source: str | None):
     names = request.app.state.cortex_source_names
-    return names.get(source, source) if source else sorted(names.items())
+    return names.get(source) if source else sorted(names.items())
 
 
 async def _available_source_id(request: Request) -> str:
     source = _source_id(request)
-    if source not in request.app.state.cortex_source_names:
-        if not await asyncio.to_thread(store.source_exists, source):
-            raise CaptureError("source_not_found", 404)
+    if not _configured_source(request, source) and not await asyncio.to_thread(store.source_exists, source):
+        raise CaptureError("source_not_found", 404)
     return source
 
 
@@ -438,11 +459,15 @@ def _catalogue(request: Request, kind: str, *, detail=False) -> Response:
     try:
         with navigation.read_catalogue(source, session, thread) as browse:
             state = browse.state()
+            registration = (
+                browse.registration_state()
+                if kind == "sources" or (source and session is None and not state[0]) else (0, 0)
+            )
             token = (
-                _token(scope_key, state, _source_names_state(request, source))
+                _token(scope_key, state, registration, _source_names_state(request, source))
                 if kind == "sources" else _token(scope_key, state)
             )
-            if source and not state[0]:
+            if source and not (state[0] or registration[0]):
                 return _metadata_error(scope, links, "not_found", 404, token=token)
             if detail:
                 item, = browse.groups(kind, 1, 0)
@@ -457,7 +482,7 @@ def _catalogue(request: Request, kind: str, *, detail=False) -> Response:
                         "claims": {"items": claims, "count": count, "page": _page(limit, len(claims), next_cursor)},
                     }
                     item["counts"] |= browse.native_counts()
-                    item |= _source_fields(request, source)
+                    item |= _source_fields(request, item)
                     links |= _source_links(source)
                     if next_cursor:
                         links["harness_next"] = links["self"] + "?" + urlencode(
@@ -495,7 +520,7 @@ def _catalogue(request: Request, kind: str, *, detail=False) -> Response:
         return _metadata_error(scope, links, exc.code, exc.status, token=token)
     for item in items:
         if kind == "sources":
-            item |= _source_fields(request, item["id"])
+            item |= _source_fields(request, item)
             item["links"] = _source_links(item["id"])
         elif kind == "sessions":
             item["links"] = _session_links(source, item["id"])
@@ -699,7 +724,7 @@ def _diagnostic_catalogue(request: Request) -> Response:
     with navigation.read_catalogue(source_id) as browse:
         state = browse.state()
         token = _token(scope_key, state)
-        if not state[0]:
+        if not (state[0] or browse.registration_state()[0]):
             return _metadata_error(scope, links, "not_found", 404, token=token)
         try:
             limit, offset = _paging(request, scope_key, token)
@@ -1439,15 +1464,15 @@ async def _catalogue_events(request: Request) -> Response:
     names_state = _source_names_state(request, source)
 
     def read(native: bool, analysis: bool) -> tuple[dict, str]:
-        (count, metadata, transition), native_state, analysis_state = live.catalogue_state(
+        (count, metadata, transition), registration, native_state, analysis_state = live.catalogue_state(
             source, native=native, analysis=analysis,
         )
-        tokens["metadata"] = _token(count, metadata, names_state)
+        tokens["metadata"] = _token(count, metadata, registration, names_state)
         if native_state is not None:
             tokens["native"] = _token(*native_state)
         if analysis_state is not None:
             tokens["analysis"] = _token(analysis_state)
-        priority = _token(count, transition, tokens.get("native"), tokens.get("analysis"))
+        priority = _token(count, transition, registration, tokens.get("native"), tokens.get("analysis"))
         return _invalidation(scope, links, tokens), priority
 
     return live.response(request.app.state.change_hub, read)
@@ -1492,11 +1517,12 @@ async def _exchange_events(request: Request) -> Response:
 
 def routes() -> list[Route]:
     return [
-        Route(_PRODUCER, _create, methods=["POST"]),
-        Route(_PRODUCER + "/{phase_id}/capture", _append, methods=["PATCH"]),
-        Route(_PRODUCER + "/{phase_id}/ready", _ready, methods=["POST"]),
-        Route(_PRODUCER + "/{phase_id}/decision", _decision, methods=["GET"]),
-        Route(_PRODUCER + "/{phase_id}/cancel", _cancel, methods=["POST"]),
+        Route(_PRODUCER, _register, methods=["PUT"]),
+        Route(_REVIEWS, _create, methods=["POST"]),
+        Route(_REVIEWS + "/{phase_id}/capture", _append, methods=["PATCH"]),
+        Route(_REVIEWS + "/{phase_id}/ready", _ready, methods=["POST"]),
+        Route(_REVIEWS + "/{phase_id}/decision", _decision, methods=["GET"]),
+        Route(_REVIEWS + "/{phase_id}/cancel", _cancel, methods=["POST"]),
         Route("/api/sources/events", _catalogue_events, methods=["GET"]),
         Route("/api/sources", _catalogue_endpoint("sources"), methods=["GET"]),
         Route(_SOURCE + "/events", _catalogue_events, methods=["GET"]),
