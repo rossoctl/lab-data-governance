@@ -413,7 +413,7 @@ Where it is tested:
 
 - `RISK_WRITTEN_POLICIES` is read from ConfigMap `dg-risk-settings` (`deploy/k8s/38-risk-settings.yaml`) by the API,
   the engine and the alerts. If it was set on the API with `kubectl set env`, remove it before applying
-  (`kubectl -n data-governance set env deploy/data-governance-ui RISK_WRITTEN_POLICIES-`), then set it in the
+  (`kubectl --context "$DG_KUBE_CONTEXT" -n data-governance set env deploy/data-governance-ui RISK_WRITTEN_POLICIES-`), then set it in the
   ConfigMap.
 - `dg.sh component install` (a reinstall too) applies the shipped `dg-risk-settings`, written policies off: set the
   switch, and any whitelist change, again after it.
@@ -472,21 +472,30 @@ the operator's actual file, never sentry's shipped JSON in its place:
   without the option compiles the same file again (edit it, then reinstall), and fails if it is gone;
   `--rules-source shipped` restores sentry's catalogue. Without `--rules-source` ever given, the installer publishes
   sentry's shipped catalogue, replacing any edit made to the ConfigMap by hand.
+- **By hand.** Publish and restart in one cluster and namespace (#433 review 2, 9): name the context once, in
+  `DG_KUBE_CONTEXT` (the variable the helper honours, as `--context` does), and pass it, with the namespace, to the
+  helper and to every `kubectl` below. Without it the helper and `kubectl` each use kubectl's current context, which
+  another shell can change between the two steps.
+
+  ```sh
+  export DG_KUBE_CONTEXT=<context> DG_NAMESPACE=<ns>
+  ```
 - **By hand, written policies off.** OPA loads `/policies` once, at start, so the ConfigMap update needs OPA's
   restart, and the API's and the alerts' to read the same file:
 
   ```sh
-  ./deploy/create-opa-configmap.sh --namespace <ns> <catalog.json>
-  kubectl -n <ns> rollout restart deployment/opa deployment/data-governance-ui \
-      deployment/data-governance-risk-alerts
+  ./deploy/create-opa-configmap.sh --context "$DG_KUBE_CONTEXT" --namespace "$DG_NAMESPACE" <catalog.json>
+  kubectl --context "$DG_KUBE_CONTEXT" -n "$DG_NAMESPACE" rollout restart deployment/opa \
+      deployment/data-governance-ui deployment/data-governance-risk-alerts
   ```
 - **By hand, written policies on.** OPA loads no policy from disk: the API publishes the catalogue composed with the
   written rules at start, so restart the API, which composes and publishes the edited catalogue, and the alerts,
   which read it too; OPA needs no restart.
 
   ```sh
-  ./deploy/create-opa-configmap.sh --namespace <ns> <catalog.json>
-  kubectl -n <ns> rollout restart deployment/data-governance-ui deployment/data-governance-risk-alerts
+  ./deploy/create-opa-configmap.sh --context "$DG_KUBE_CONTEXT" --namespace "$DG_NAMESPACE" <catalog.json>
+  kubectl --context "$DG_KUBE_CONTEXT" -n "$DG_NAMESPACE" rollout restart deployment/data-governance-ui \
+      deployment/data-governance-risk-alerts
   ```
 
 `component status` compares the `opa-policy` ConfigMap with the catalogue the installer last recorded, so after a
@@ -609,7 +618,7 @@ them hold two modes (a rollout under way).
 written policies on, OPA must stop loading `/policies` and its NetworkPolicy (`data-governance-opa-ingress`, or the
 additive `data-governance-opa-ingress-written-policies`) must admit the API; turning them off, OPA must load
 `/policies` again and drop the written policy the API pushed, which it keeps in memory, and no NetworkPolicy may admit
-the API (`kubectl -n <ns> delete networkpolicy data-governance-opa-ingress-written-policies` if you applied it). The installer renders both for the mode its manifests say, and a reinstall restarts the API, the
+the API (`kubectl --context "$DG_KUBE_CONTEXT" -n <ns> delete networkpolicy data-governance-opa-ingress-written-policies` if you applied it). The installer renders both for the mode its manifests say, and a reinstall restarts the API, the
 engine, the alerts processor and OPA. A reinstall applies the manifests' `dg-risk-settings`, so set the value there,
 not only in the live ConfigMap:
 
@@ -622,7 +631,7 @@ not only in the live ConfigMap:
 ```
 
 When OPA is already rendered for the mode and only a consumer runs the old one, status prints its restart instead,
-with OPA's when switching off (`kubectl -n <ns> rollout restart deployment/<consumer> ... deployment/opa`). With a
+with OPA's when switching off (`kubectl --context <context> -n <ns> rollout restart deployment/<consumer> ... deployment/opa`; status names the context it read, so every command it prints runs in that cluster). With a
 plain `kubectl apply`, drop OPA's `/policies` argument and its `policy` volume yourself. Until the API's first publish OPA has no policy and the
 engine's decisions are deferred (never an allow); the API must be allowed
 to reach OPA: OPA's ingress admits only leg-ready by default, so apply `deploy/k8s/written-policies/opa-ingress-api.yaml`

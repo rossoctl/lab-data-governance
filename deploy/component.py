@@ -574,6 +574,9 @@ class Installation:
     def __init__(self, args):
         self.args = args
         self.kube = Kubernetes(args.context)
+        # Every command status prints names the context it read, so a step never runs in another cluster
+        # than the one reported (#433 review 2, 9).
+        args.context = self.kube.context
         existing = self.kube.get("configmap", RECORD, args.namespace)
         self.saved = json.loads(existing["data"]["installation.json"]) if existing else {}
         if self.saved and (self.saved.get("schema_version") != 1 or self.saved.get("namespace") != args.namespace):

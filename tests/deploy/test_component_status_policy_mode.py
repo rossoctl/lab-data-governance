@@ -183,7 +183,8 @@ def test_a_configmap_edit_is_pending_until_all_three_consumers_and_opa_follow(sa
     assert sandbox.probes()[before:] == [probe]
     assert {p.removeprefix("pod/") for p in sandbox.mode_reads()} == {f"{n}-pod" for n in CONSUMERS}
     steps = _printed_steps(result.stdout)
-    assert steps[-1] == "2. ./deploy/dg.sh component reinstall --namespace data-governance --no-build", steps
+    assert steps[-1] == ("2. ./deploy/dg.sh component reinstall --namespace data-governance --context test-registry "
+                         "--no-build"), steps
     assert f'RISK_WRITTEN_POLICIES: "{edited}"' in steps[0]
     if edited == "on":
         assert "stop loading /policies" in result.stdout and "admit the API" in result.stdout
@@ -221,7 +222,9 @@ def test_a_consumer_left_on_the_old_mode_is_named_with_its_restart(sandbox, tmp_
     result = sandbox.run("component", "status")
     assert result.returncode != 0 and "restart pending" in result.stdout, result.stdout
     restart = "deployment/data-governance-leg-ready" + ("" if mode == "on" else " deployment/opa")
-    assert _printed_steps(result.stdout) == [f"kubectl -n data-governance rollout restart {restart}"], result.stdout
+    # #433 review 2, 9: in the context status read, as the catalogue's publication is.
+    assert _printed_steps(result.stdout) == [
+        f"kubectl --context test-registry -n data-governance rollout restart {restart}"], result.stdout
     _restart(sandbox, "data-governance-leg-ready")
     result = sandbox.run("component", "status")
     assert result.returncode == 0 and f"written policies: {mode}" in result.stdout, result.stdout + result.stderr
@@ -280,7 +283,8 @@ def test_the_mode_steps_are_printed_when_the_opa_probe_fails(sandbox, tmp_path):
     assert "OPA has no compiled policy or decision" in result.stdout + result.stderr, "the probe failed"
     assert "restart pending" in result.stdout and "OPA is rendered for off" in result.stdout, result.stdout
     steps = _printed_steps(result.stdout)
-    assert steps[-1] == "2. ./deploy/dg.sh component reinstall --namespace data-governance --no-build", steps
+    assert steps[-1] == ("2. ./deploy/dg.sh component reinstall --namespace data-governance --context test-registry "
+                         "--no-build"), steps
 
 
 EXTRA = "NetworkPolicy/data-governance/data-governance-opa-ingress-written-policies"
@@ -330,8 +334,8 @@ def test_switching_off_names_the_additive_grant_left_behind(sandbox, tmp_path):
     assert result.returncode != 0 and "restart pending" in result.stdout, result.stdout
     assert "data-governance-opa-ingress-written-policies still admits the API" in result.stdout
     steps = _printed_steps(result.stdout)
-    assert ("kubectl -n data-governance delete networkpolicy data-governance-opa-ingress-written-policies"
-            in steps), steps
+    assert ("kubectl --context test-registry -n data-governance delete networkpolicy "
+            "data-governance-opa-ingress-written-policies" in steps), steps
     sandbox.kubectl("-n", "data-governance", "delete", "networkpolicy", "data-governance-opa-ingress-written-policies")
     result = sandbox.run("component", "status")
     assert result.returncode == 0 and "written policies: off" in result.stdout, result.stdout + result.stderr
