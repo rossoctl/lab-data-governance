@@ -175,6 +175,23 @@ def test_a_configmap_edit_before_the_restart_is_reported_as_a_pending_restart(sa
                                     else "deployment/data-governance-leg-ready")
 
 
+def test_a_switch_value_with_a_trailing_newline_is_read_as_the_api_reads_it(sandbox, tmp_path):
+    """#420 review 5, 5: a YAML block scalar can leave "on\\n". The API's check is exact (``== "on"``), so the API
+    runs written policies off; status reads the pods by the same check, so it agrees with them, and with the
+    ConfigMap read the same way: off, probed as off, nothing pending."""
+    overlay = _overlay(tmp_path, "on")
+    path = overlay / "38-risk-settings.yaml"
+    settings = yaml.safe_load(path.read_text())
+    settings["data"]["RISK_WRITTEN_POLICIES"] = "on\n"
+    path.write_text(yaml.safe_dump(settings))
+    _install(sandbox, DG_K8S_DIR=str(overlay))
+    assert sandbox.state()[SETTINGS]["data"]["RISK_WRITTEN_POLICIES"] == "on\n"
+    result = sandbox.run("component", "status", DG_K8S_DIR=str(overlay))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "written policies: off" in result.stdout and "restart pending" not in result.stdout
+    assert sandbox.probes()[-1] == "deployment/data-governance-leg-ready"
+
+
 def test_a_rollout_with_ready_pods_of_two_modes_fails_status_clearly(sandbox):
     _install(sandbox)
     state = sandbox.state()

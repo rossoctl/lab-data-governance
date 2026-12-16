@@ -247,15 +247,20 @@ def installed_written_policies(kube: Kubernetes, namespace: str) -> bool:
     return False  # unset: the API's default, off
 
 
-# Run in a ready API pod: the RISK_WRITTEN_POLICIES the running process got, which Kubernetes
+# Run in a ready API pod: whether the running process's RISK_WRITTEN_POLICIES, which Kubernetes
 # resolved from dg-risk-settings when the pod was created (a later ConfigMap edit reaches it
-# only on a restart).
-RUNNING_MODE_CHECK = "import os; print('RISK_WRITTEN_POLICIES=' + os.environ.get('RISK_WRITTEN_POLICIES', ''))"
+# only on a restart), turns written policies on, by dg's own check
+# (data_governance.risk.config.WRITTEN_POLICIES, evaluated in the pod: no stripping, so a value
+# with a trailing newline is off there and here; #420 review 5, 5).
+RUNNING_MODE_CHECK = (
+    "from data_governance.risk import config; "
+    "print('RISK_WRITTEN_POLICIES_ON=' + ('1' if config.WRITTEN_POLICIES is True else '0'))"
+)
 
 
 def running_written_policies(kube: Kubernetes, namespace: str) -> bool:
-    """Whether the RUNNING API runs written policies: ``RISK_WRITTEN_POLICIES`` as each ready
-    API pod's process holds it (read in the pod, :data:`RUNNING_MODE_CHECK`), compared as the
+    """Whether the RUNNING API runs written policies: dg's own check of ``RISK_WRITTEN_POLICIES``
+    in each ready API pod (:data:`RUNNING_MODE_CHECK`), compared as the
     API compares it (``== "on"``). Kubernetes snapshots a pod's environment when it creates
     the pod, so after a ConfigMap edit and before the restart this is the old mode, the one
     that decides what OPA serves (#420 review 4, 4). Fails (never guesses) when no API pod is
@@ -287,10 +292,11 @@ def running_written_policies(kube: Kubernetes, namespace: str) -> bool:
         name = pod["metadata"]["name"]
         argv = ["-n", namespace, "exec", f"pod/{name}"] + (["-c", container] if container else [])
         output = kube.call(argv + ["--", "python", "-c", RUNNING_MODE_CHECK])
-        line = next((line for line in output.splitlines() if line.startswith("RISK_WRITTEN_POLICIES=")), None)
-        if line is None:
+        said = {line.removeprefix("RISK_WRITTEN_POLICIES_ON=") for line in output.splitlines()
+                if line.startswith("RISK_WRITTEN_POLICIES_ON=")}
+        if len(said) != 1 or not said <= {"0", "1"}:
             raise unreadable(f"pod/{name} did not state it")
-        modes[name] = line.removeprefix("RISK_WRITTEN_POLICIES=").strip() == "on"
+        modes[name] = said == {"1"}
     if len(set(modes.values())) > 1:
         on = sorted(name for name, mode in modes.items() if mode)
         raise unreadable(f"the ready API pods disagree (on in {', '.join(on)}, off in the others): a rollout is under way")

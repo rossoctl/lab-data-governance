@@ -29,6 +29,7 @@ aliases = {
     "deployment": "Deployment", "deployments": "Deployment",
     "statefulset": "StatefulSet", "service": "Service", "gateway": "Gateway",
     "pod": "Pod", "pods": "Pod",
+    "networkpolicy": "NetworkPolicy", "networkpolicies": "NetworkPolicy",
 }
 
 
@@ -150,11 +151,13 @@ elif args[0] == "patch":
 elif args[0] == "delete":
     state.pop(key(args[1], args[2]), None)
     save()
-elif args[0] == "exec" and "RISK_WRITTEN_POLICIES=" in args[-1]:
+elif args[0] == "exec" and "RISK_WRITTEN_POLICIES_ON=" in args[-1]:
+    # dg's own check, run in the pod: data_governance.risk.config.WRITTEN_POLICIES, the value exactly
+    # (unset or empty is "off"), never stripped.
     pod = state.get(key("Pod", args[1].removeprefix("pod/")))
     if pod is None:
         fail("pod not found: " + args[1])
-    print("RISK_WRITTEN_POLICIES=" + pod["fakeEnv"].get("RISK_WRITTEN_POLICIES", ""))
+    print("RISK_WRITTEN_POLICIES_ON=" + ("1" if (pod["fakeEnv"].get("RISK_WRITTEN_POLICIES") or "off") == "on" else "0"))
 elif args[0] == "exec":
     if os.environ.get("FAIL_POLICY") == "1":
         fail("OPA has no compiled policy or decision")
