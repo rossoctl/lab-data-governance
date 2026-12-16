@@ -55,14 +55,17 @@ __all__ = [
 #: (``agent/qa-bot/R1``, ``data_governance/risk/rules/written.py`` at a2b00cf), or qualified by its
 #: Kubernetes namespace, ``<namespace>:<name>`` (``agent/team1:qa-bot/R1``, from 8b03cf3 on, at
 #: schema 0035: ``data_governance/risk/rules/agents.py``), neither part holding a ``/`` nor a
-#: second ``:``. The name's length bound is the bare name's (a little more than a qualified name
-#: could have: it fails closed). An id of any other form (``org/platform/retention``,
+#: second ``:``. Each spelling keeps the bound its writer held it to (#433 review 2, 10): a bare name
+#: at most 253 characters (a2b00cf), a qualified one at most 185 in all, ``<namespace>:<name>``
+#: (sentry's ``MAX_AGENT_NAME`` at b7fb6ab, which the 0035 writer applied to the whole name; the
+#: lookahead ``(?=[^/]{1,185}/)``). An id of any other form (``org/platform/retention``,
 #: ``agent/a/b/c``) could only be an operator's. A POSIX regular expression, the same in Python and
 #: PostgreSQL: migrations 0037 and 0038 hold their own copies (a migration never imports the
 #: application), and a test keeps them equal.
 LEGACY_WRITTEN_ID_PATTERN = (
     r"^(org/[A-Za-z0-9][A-Za-z0-9._-]{0,63}"
-    r"|agent/([a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?:)?[A-Za-z0-9][A-Za-z0-9._-]{0,252}"
+    r"|agent/([A-Za-z0-9][A-Za-z0-9._-]{0,252}"
+    r"|(?=[^/]{1,185}/)[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?:[A-Za-z0-9][A-Za-z0-9._-]*)"
     r"/[A-Za-z0-9][A-Za-z0-9._-]{0,63})$"
 )
 _LEGACY_WRITTEN_ID = re.compile(LEGACY_WRITTEN_ID_PATTERN.replace("$", r"\Z"))

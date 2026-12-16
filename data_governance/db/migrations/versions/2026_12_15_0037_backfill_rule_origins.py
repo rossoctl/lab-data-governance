@@ -58,7 +58,8 @@ depends_on: Union[str, Sequence[str], None] = None
 #: A copy of ``data_governance.risk.refusal.LEGACY_WRITTEN_ID_PATTERN`` (module docstring).
 _WRITTEN_ID = (
     r"^(org/[A-Za-z0-9][A-Za-z0-9._-]{0,63}"
-    r"|agent/([a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?:)?[A-Za-z0-9][A-Za-z0-9._-]{0,252}"
+    r"|agent/([A-Za-z0-9][A-Za-z0-9._-]{0,252}"
+    r"|(?=[^/]{1,185}/)[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?:[A-Za-z0-9][A-Za-z0-9._-]*)"
     r"/[A-Za-z0-9][A-Za-z0-9._-]{0,63})$"
 )
 

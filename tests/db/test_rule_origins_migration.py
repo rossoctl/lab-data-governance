@@ -118,6 +118,10 @@ def test_0037_reads_a_written_id_by_the_readers_own_format() -> None:
     ("agent/Team1:bot/R2", False), ("agent/-team1:bot/R2", False), ("agent/team1-:bot/R2", False),
     ("agent/team1::bot/R2", False), ("agent/a:b:c/R2", False), ("agent/:bot/R2", False), ("agent/team1:/R2", False),
     ("org/team1:R1", False),
+    # #433 review 2, 10: the bare name's bound (253, a2b00cf), and the qualified name's, 185 in all (b7fb6ab).
+    ("agent/" + "b" * 253 + "/R1", True), ("agent/" + "b" * 254 + "/R1", False),
+    ("agent/team1:" + "b" * 179 + "/R1", True), ("agent/team1:" + "b" * 180 + "/R1", False),
+    ("agent/" + "n" * 63 + ":" + "b" * 121 + "/R1", True), ("agent/" + "n" * 63 + ":" + "b" * 122 + "/R1", False),
     ("org/platform/retention", False), ("agent/team1/bot/R2", False),
     ("org/", False), ("org/-x", False), ("agent/bot/", False), ("agent//R1", False), ("org/R1\n", False),
     ("DG-001", False), ("Org/R1", False), ("organisation/R1", False),
