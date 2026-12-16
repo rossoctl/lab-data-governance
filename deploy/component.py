@@ -231,7 +231,7 @@ def policy(root: Path, installation: str, namespace: str, source: str | None = N
     catalogue, never sentry's in its place (#433 review, 10)."""
     from importlib import resources
 
-    from sentry.data_rules.rego import compile_policy
+    from sentry.data_rules.compile import compile_catalogue
     # The shipped catalogue is sentry's package data (s-and-p-team/sentry#13); *root*
     # is kept for the callers.
     path = Path(source) if source else Path(str(resources.files("sentry.data") / "rules_source.json"))
@@ -239,10 +239,11 @@ def policy(root: Path, installation: str, namespace: str, source: str | None = N
         raise InstallError(f"--rules-source {path} is not a readable file (pass the operator's catalogue JSON, "
                            "or 'shipped' for sentry's)")
     # One read (#433 review 2, 4): the module compiled and the rules_source.json published are the same bytes,
-    # compiled as sentry's compile_bundle compiles a file, so an edit between the two never splits them.
+    # compiled as sentry's compile_bundle compiles a file (compile_catalogue: the schema, and no rule stating an
+    # origin but the operator's; overnight r1, 1), so an edit between the two never splits them.
     try:
         text = path.read_bytes().decode("utf-8")
-        rego = compile_policy(json.loads(text), validate=True)
+        rego = compile_catalogue(json.loads(text))
     except Exception as exc:
         raise InstallError(f"the rule catalogue {path} does not compile: {exc}") from exc
     digest = hashlib.sha256(rego.strip().encode()).hexdigest()
@@ -906,11 +907,11 @@ class Installation:
                         print(f"  Secret/{item['name']}: required credentials MISSING")
                         ready = False
                 elif item["kind"] == "ConfigMap" and item["name"] == "opa-policy":
-                    from sentry.data_rules.rego import compile_policy
+                    from sentry.data_rules.compile import compile_catalogue
                     data = exists.get("data", {})
                     rego_hash = hashlib.sha256(data.get("data_governance.rego", "").strip().encode()).hexdigest()
                     try:
-                        catalog_hash = hashlib.sha256(compile_policy(json.loads(data["rules_source.json"]), validate=True).strip().encode()).hexdigest()
+                        catalog_hash = hashlib.sha256(compile_catalogue(json.loads(data["rules_source.json"])).strip().encode()).hexdigest()
                     except Exception:
                         catalog_hash = None
                     if rego_hash != self.saved["policy_sha256"] or catalog_hash != rego_hash:

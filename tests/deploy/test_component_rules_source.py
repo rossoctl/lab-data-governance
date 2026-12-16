@@ -94,3 +94,24 @@ def test_the_configmap_compiles_and_carries_one_read_of_the_catalogue(tmp_path, 
     assert compile_policy(json.loads(data["rules_source.json"]), validate=True).strip() == data["data_governance.rego"].strip()
     assert hashlib.sha256(data["data_governance.rego"].strip().encode()).hexdigest() == digest
     assert len(opened) == 1
+
+
+def test_a_catalogue_stating_a_written_origin_is_refused_before_any_change(tmp_path, monkeypatch):
+    """overnight r1, 1: an operator's catalogue cannot state a rule's origin; one stating rule_origin "written"
+    (here on a qualified id over 185, the one 0039 would take as 9f0950f's) does not compile into opa-policy."""
+    import importlib
+
+    import pytest
+
+    monkeypatch.syspath_prepend(str(ROOT / "deploy"))
+    component = importlib.import_module("component")
+    catalogue = json.loads(SHIPPED.read_text())
+    catalogue["rules"][0]["rule_id"] = "agent/team1:" + "q" * 180 + "/R1"
+    catalogue["rules"][0]["rule_origin"] = "written"
+    stating = tmp_path / "stating.json"
+    stating.write_text(json.dumps(catalogue))
+    with pytest.raises(component.InstallError, match=r"does not compile: rules/0/rule_origin: an operator's catalogue"):
+        component.policy(ROOT, "inst", "data-governance", str(stating))
+    catalogue["rules"][0]["rule_origin"] = "operator"
+    stating.write_text(json.dumps(catalogue))
+    assert component.policy(ROOT, "inst", "data-governance", str(stating))[0]["data"]["rules_source.json"]
