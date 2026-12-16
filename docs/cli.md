@@ -208,6 +208,12 @@ forwarding without modifying any shared Gateway listener. `--ui-access gateway`
 requires the Rossoctl integration and port 8080. Each custom component namespace
 gets its own collector exporter/pipeline and route, preserving other users.
 
+`--rules-source <catalog.json>` (or `DG_RULES_SOURCE`) compiles the operator's rule
+catalogue into the `opa-policy` ConfigMap in place of sentry's shipped one. The
+installer records the path, so a later reinstall compiles that file again;
+`--rules-source shipped` restores sentry's. See docs/policy-text-rules.md,
+"Publishing an edited operator catalogue".
+
 Standalone workloads send OTLP to
 `dg-otel-collector.<component-namespace>.svc.cluster.local:4317` (gRPC) or
 `http://dg-otel-collector.<component-namespace>.svc.cluster.local:4318` (HTTP).

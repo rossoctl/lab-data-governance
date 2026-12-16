@@ -107,6 +107,8 @@ Component options (before or after the verb):
   --ui-access auto|forward|gateway --ui-hostname <name>
   --collector-namespace <ns> --collector-configmap <name> --collector-deployment <name>
   --gateway-namespace <ns> --gateway-name <name> --timeout <seconds>
+  --rules-source <file>  the operator's rule catalogue for opa-policy (default: sentry's
+                         shipped one; recorded for reinstalls; 'shipped' restores it)
   --adopt-existing       explicitly take ownership of a legacy DG install
   uninstall --keep-data  retain Postgres PVC and credentials
 
@@ -1772,7 +1774,7 @@ main() {
             --context)
                 [[ $# -ge 2 && -n "$2" ]] || usage_error "--context needs a Kubernetes context"
                 DG_KUBE_CONTEXT="$2"; export DG_KUBE_CONTEXT; shift 2 ;;
-            --bind-address|--otlp-grpc-port|--otlp-http-port|--ui-access|--telemetry-namespace|--storage-class|--storage-size|--image-repo|--image-tag|--config|--kind-cluster|--container-tool|--timeout|--collector-namespace|--collector-configmap|--collector-deployment|--gateway-namespace|--gateway-name|--ui-hostname)
+            --bind-address|--otlp-grpc-port|--otlp-http-port|--ui-access|--telemetry-namespace|--storage-class|--storage-size|--image-repo|--image-tag|--config|--kind-cluster|--container-tool|--timeout|--collector-namespace|--collector-configmap|--collector-deployment|--gateway-namespace|--gateway-name|--ui-hostname|--rules-source)
                 [[ $# -ge 2 ]] || usage_error "$1 needs a value"
                 DG_COMPONENT_OPTIONS+=("$1" "$2"); shift 2 ;;
             --push|--adopt-existing)

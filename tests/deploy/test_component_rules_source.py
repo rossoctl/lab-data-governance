@@ -1,0 +1,66 @@
+"""The installer publishes the operator's edited catalogue (``--rules-source``), never sentry's shipped one in its
+place (#433 review, 10). Drives the real dg.sh against the fake kubectl; binds 127.0.0.1, so it runs on macOS."""
+from __future__ import annotations
+
+import hashlib
+import json
+from importlib import resources
+from pathlib import Path
+
+from sentry.data_rules.compile import compile_bundle
+
+from .test_component_status_policy_mode import _install, sandbox  # noqa: F401  (a fixture)
+
+ROOT = Path(__file__).resolve().parents[2]
+OPA_POLICY = "ConfigMap/data-governance/opa-policy"
+SHIPPED = Path(str(resources.files("sentry.data") / "rules_source.json"))
+
+
+def _edited(tmp_path: Path) -> Path:
+    """The operator's copy of the shipped catalogue, one rule's explanation edited."""
+    catalogue = json.loads(SHIPPED.read_text())
+    catalogue["rules"][0]["rule_decision"]["explanation"] = "The operator's edited explanation."
+    path = tmp_path / "operator-catalogue.json"
+    path.write_text(json.dumps(catalogue, indent=2))
+    return path
+
+
+def _published(sandbox) -> tuple[str, str]:
+    data = sandbox.state()[OPA_POLICY]["data"]
+    return data["rules_source.json"], data["data_governance.rego"]
+
+
+def test_an_install_with_the_operators_catalogue_publishes_it_and_a_reinstall_keeps_it(sandbox, tmp_path):
+    edited = _edited(tmp_path)
+    _install(sandbox, DG_RULES_SOURCE=str(edited))
+    source, rego = _published(sandbox)
+    assert source == edited.read_text() and rego.strip() == compile_bundle(edited).strip()
+    status = sandbox.run("component", "status")
+    assert status.returncode == 0 and "drift" not in status.stdout, status.stdout + status.stderr
+
+    # A reinstall with no option keeps the recorded catalogue, never sentry's shipped one in its place, and a
+    # further edit of the operator's file is what it publishes.
+    catalogue = json.loads(edited.read_text())
+    catalogue["rules"][0]["rule_decision"]["explanation"] = "Edited again."
+    edited.write_text(json.dumps(catalogue))
+    result = sandbox.run("component", "reinstall", "--no-build")
+    assert result.returncode == 0, result.stdout + result.stderr
+    source, rego = _published(sandbox)
+    assert source == edited.read_text() and "Edited again." in rego
+    assert hashlib.sha256(rego.strip().encode()).hexdigest() == json.loads(
+        sandbox.state()["ConfigMap/data-governance/dg-installation"]["data"]["installation.json"]
+    )["policy_sha256"]
+
+    # 'shipped' restores sentry's.
+    result = sandbox.run("component", "reinstall", "--no-build", "--rules-source", "shipped")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _published(sandbox)[0] == SHIPPED.read_text()
+
+
+def test_a_missing_or_invalid_catalogue_fails_before_any_change(sandbox, tmp_path):
+    for bad, said in ((tmp_path / "gone.json", "is not a readable file"), (tmp_path / "bad.json", "does not compile")):
+        if bad.name == "bad.json":
+            bad.write_text('{"rules": "not rules"}')
+        result = sandbox.run("component", "install", "--no-build", DG_RULES_SOURCE=str(bad))
+        assert result.returncode != 0 and said in result.stdout + result.stderr, result.stdout + result.stderr
+        assert OPA_POLICY not in sandbox.state()

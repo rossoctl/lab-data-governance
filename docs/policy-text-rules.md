@@ -420,10 +420,41 @@ Where it is tested:
   bare (`"processing_agents": [{"agent_name": "qa-bot"}]`, or `"unless": {"processing_agents": ["qa-bot"]}`) still
   compiles, but those conditions silently match no agent: a positive one stops firing, an exemption stops exempting.
   In the raw catalogue JSON spell each agent `namespace:name` (`{"agent_name": "team1:qa-bot"}`,
-  `["team1:qa-bot"]`; the `/` form the write API takes is not read here), then recompile and publish it
-  (`deploy/create-opa-configmap.sh <catalog.json>`, or the component installer) and restart the API so it serves
-  the same file. The API logs every bare agent name of the configured catalogue at start (`rule catalogue (...): N
+  `["team1:qa-bot"]`; the `/` form the write API takes is not read here), then publish the edited file as
+  "Publishing an edited operator catalogue" below says. The API logs every bare agent name of the configured catalogue at start (`rule catalogue (...): N
   agent name(s) in processing_agents have no namespace`).
+
+### Publishing an edited operator catalogue (#433 review, 10)
+
+The catalogue the API and the alerts read (`RISK_RULES_SOURCE`) is the `rules_source.json` key of the
+`opa-policy` ConfigMap, and with written policies off OPA's policy is that ConfigMap's `data_governance.rego`. Publish
+the operator's actual file, never sentry's shipped JSON in its place:
+
+- **With the component installer (either mode).** `./deploy/dg.sh component reinstall --namespace <ns> --no-build
+  --rules-source <catalog.json>` (or `DG_RULES_SOURCE=<catalog.json>`) compiles that file into `opa-policy` and
+  restarts the API, the engine, the alerts processor and OPA. The installer records the path: a later reinstall
+  without the option compiles the same file again (edit it, then reinstall), and fails if it is gone;
+  `--rules-source shipped` restores sentry's catalogue. Without `--rules-source` ever given, the installer publishes
+  sentry's shipped catalogue, replacing any edit made to the ConfigMap by hand.
+- **By hand, written policies off.** OPA loads `/policies` once, at start, so the ConfigMap update needs OPA's
+  restart, and the API's and the alerts' to read the same file:
+
+  ```sh
+  ./deploy/create-opa-configmap.sh --namespace <ns> <catalog.json>
+  kubectl -n <ns> rollout restart deployment/opa deployment/data-governance-ui \
+      deployment/data-governance-risk-alerts
+  ```
+- **By hand, written policies on.** OPA loads no policy from disk: the API publishes the catalogue composed with the
+  written rules at start, so restart the API, which composes and publishes the edited catalogue, and the alerts,
+  which read it too; OPA needs no restart.
+
+  ```sh
+  ./deploy/create-opa-configmap.sh --namespace <ns> <catalog.json>
+  kubectl -n <ns> rollout restart deployment/data-governance-ui deployment/data-governance-risk-alerts
+  ```
+
+`component status` compares the `opa-policy` ConfigMap with the catalogue the installer last recorded, so after a
+publication by hand it reports `drift` until a reinstall with `--rules-source` records the same file.
 
 ## 5. The scenario fixtures
 

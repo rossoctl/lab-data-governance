@@ -104,6 +104,9 @@ def parser() -> argparse.ArgumentParser:
     result.add_argument("--gateway-namespace", type=namespace_name)
     result.add_argument("--gateway-name")
     result.add_argument("--ui-hostname")
+    result.add_argument("--rules-source", default=os.environ.get("DG_RULES_SOURCE"),
+                        help="the operator's rule catalogue (JSON) to compile into opa-policy in place of sentry's "
+                             "shipped one; recorded, so a reinstall keeps it; 'shipped' restores sentry's")
     return result
 
 
@@ -149,6 +152,8 @@ DEFAULTS = {
     "collector_namespace": "rossoctl-system", "collector_configmap": "otel-collector-config",
     "collector_deployment": "otel-collector", "gateway_namespace": "rossoctl-system",
     "gateway_name": "http", "ui_hostname": None, "storage_class": None,
+    # The operator's catalogue file (--rules-source), None for sentry's shipped one (#433 review, 10).
+    "rules_source": None,
 }
 
 
@@ -166,6 +171,10 @@ def settings(args, saved: dict) -> None:
         if changed:
             raise InstallError("changing recorded shared targets (" + ", ".join(changed) +
                                ") requires component uninstall --for-rossoctl --keep-data before reinstalling with the new target options")
+    if args.rules_source == "shipped":
+        args.rules_source = None
+    elif args.rules_source is not None:
+        args.rules_source = os.path.abspath(args.rules_source)
     try:
         ipaddress.ip_address(args.bind_address)
     except ValueError as exc:
@@ -188,14 +197,25 @@ def settings(args, saved: dict) -> None:
         raise InstallError("--ui-hostname must be a DNS hostname")
 
 
-def policy(root: Path, installation: str, namespace: str) -> tuple[dict, str]:
+def policy(root: Path, installation: str, namespace: str, source: str | None = None) -> tuple[dict, str]:
+    """The ``opa-policy`` ConfigMap and its compiled policy's hash: the catalogue *source* (the
+    operator's file, ``--rules-source``), else sentry's shipped one, compiled into
+    ``data_governance.rego`` and carried as ``rules_source.json``, the file the API, the engine
+    and the alerts read (``RISK_RULES_SOURCE``), so a reinstall publishes the operator's edited
+    catalogue, never sentry's in its place (#433 review, 10)."""
     from importlib import resources
 
     from sentry.data_rules.compile import compile_bundle
     # The shipped catalogue is sentry's package data (s-and-p-team/sentry#13); *root*
     # is kept for the callers.
-    path = Path(str(resources.files("sentry.data") / "rules_source.json"))
-    rego = compile_bundle(path)
+    path = Path(source) if source else Path(str(resources.files("sentry.data") / "rules_source.json"))
+    if not path.is_file():
+        raise InstallError(f"--rules-source {path} is not a readable file (pass the operator's catalogue JSON, "
+                           "or 'shipped' for sentry's)")
+    try:
+        rego = compile_bundle(path)
+    except Exception as exc:
+        raise InstallError(f"the rule catalogue {path} does not compile: {exc}") from exc
     digest = hashlib.sha256(rego.strip().encode()).hexdigest()
     return {
         "apiVersion": "v1", "kind": "ConfigMap",
@@ -476,7 +496,9 @@ class Installation:
         self.config = load_config(args.config) if args.config else self.saved.get("config", {})
         self.docs, self.images = render(ROOT, args, self.id, self.config,
                                        registry_delivery=kind_cluster_name(self.kube.context) is None)
-        self.policy, self.policy_hash = policy(ROOT, self.id, args.namespace)
+        # The catalogue file is read only by an install: status and uninstall never need it.
+        source = args.rules_source if args.action in {"install", "reinstall"} else None
+        self.policy, self.policy_hash = policy(ROOT, self.id, args.namespace, source)
         self.docs.insert(0, self.policy)
         self.access = Access(self.kube, args)
         self.record = self.saved.copy()

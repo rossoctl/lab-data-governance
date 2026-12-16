@@ -16,9 +16,13 @@
 #   production route, not a side door. Re-run with no argument to restore.
 # Uses the installer Python environment (which installs sentry), or a PYTHON=...
 # override able to import sentry. Idempotent; refresh patches data and preserves object ownership.
-# After a catalog change: re-run this script, then restart the opa pod
-# (`kubectl -n data-governance rollout restart deploy/opa`) — OPA loads
-# /policies once at startup.
+# After a catalog change, re-run this script with the operator's file, then
+# restart what reads it (docs/policy-text-rules.md, "Publishing an edited
+# operator catalogue"): with written policies off, OPA (it loads /policies once
+# at startup) and the API and alerts (they read rules_source.json); with
+# them on, the API and alerts only (the API publishes OPA's policy at start). Or use `dg.sh component reinstall --rules-source <file>`,
+# which does both and records the file for later reinstalls; without that
+# option a reinstall publishes the shipped catalog in place of this one.
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
