@@ -69,6 +69,47 @@ def test_registration_persists_empty_sources_and_only_admits_registered_pairs(co
         assert api.get(captures["links"]["next"]).json()["page"]["total"] == 2
 
 
+def test_source_collection_tokens_distinguish_registration_from_an_unknown_source(configured_db):
+    root = "/api/sources/token-scope"
+    paths = {name: f"{root}/{name}" for name in ("sessions", "captures", "diagnostics")}
+
+    with _api(configured_db) as api:
+        missing = {}
+        for view, path in paths.items():
+            reply = api.get(path)
+            assert reply.status_code == 404
+            missing[view] = reply.json()["change_token"]
+
+        assert _register(api, "token-scope", "sender", "New Source").status_code == 201
+        assert "flow" not in api.get(root).json()["links"]
+        assert "flow" not in api.get("/api/sources").json()["items"][0]["links"]
+        assert "flow" not in _live_notice(api, root + "/events")["links"]
+        empty = {}
+        for view, path in paths.items():
+            stale = api.get(path, params={"expected_change_token": missing[view]})
+            assert stale.status_code == 409
+            reply = api.get(path)
+            assert reply.status_code == 200
+            empty[view] = reply.json()["change_token"]
+            assert empty[view] != missing[view]
+
+        assert _register(api, "other-source", "sender", "Other Source").status_code == 201
+        for view, path in paths.items():
+            assert api.get(path, params={"expected_change_token": empty[view]}).status_code == 200
+
+        collection = _reviews("token-scope", "sender")
+        assert api.post(collection, json=_request()).status_code == 201
+        another = _request() | {"id": "request-2", "exchange_id": "exchange-2"}
+        assert api.post(collection, json=another).status_code == 201
+        pages = {view: api.get(paths[view], params={"limit": 1}).json() for view in ("captures", "diagnostics")}
+        assert _register(api, "other-source", "another-sender", "Another Pod").status_code == 201
+        for page in pages.values():
+            continuation = api.get(page["links"]["next"])
+            assert continuation.status_code == 200
+            assert continuation.json()["change_token"] == page["change_token"]
+            assert continuation.json()["page"]["returned"] == 1
+
+
 def test_catalogue_stream_and_cursor_change_when_a_sender_registers(configured_db, monkeypatch):
     monkeypatch.delenv("DG_CORTEX_SOURCE_NAMES", raising=False)
     with _api(configured_db) as api:

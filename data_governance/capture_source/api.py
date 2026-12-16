@@ -215,7 +215,7 @@ def _source_links(source_id: str) -> dict:
     url = _source_link(source_id)
     return {
         "self": url, "sessions": f"{url}/sessions", "diagnostics": f"{url}/diagnostics",
-        "interactions": f"{url}/interactions", "entities": f"{url}/entities", "flow": f"{url}/flow", "captures": f"{url}/captures",
+        "interactions": f"{url}/interactions", "entities": f"{url}/entities", "captures": f"{url}/captures",
     }
 
 
@@ -244,6 +244,12 @@ async def _available_source_id(request: Request) -> str:
     if not _configured_source(request, source) and not await asyncio.to_thread(store.source_exists, source):
         raise CaptureError("source_not_found", 404)
     return source
+
+
+def _source_collection_token(scope_key: str, state: tuple[int, int], registered: bool) -> str:
+    if not state[0] and registered:
+        return _token(scope_key, state, registered)
+    return _token(scope_key, state)
 
 
 def _page(limit: int, returned: int, next_cursor: str | None = None) -> dict:
@@ -465,7 +471,7 @@ def _catalogue(request: Request, kind: str, *, detail=False) -> Response:
             )
             token = (
                 _token(scope_key, state, registration, _source_names_state(request, source))
-                if kind == "sources" else _token(scope_key, state)
+                if kind == "sources" else _source_collection_token(scope_key, state, bool(registration[0]))
             )
             if source and not (state[0] or registration[0]):
                 return _metadata_error(scope, links, "not_found", 404, token=token)
@@ -723,8 +729,9 @@ def _diagnostic_catalogue(request: Request) -> Response:
     scope_key = _token(scope, request.url.path)
     with navigation.read_catalogue(source_id) as browse:
         state = browse.state()
-        token = _token(scope_key, state)
-        if not (state[0] or browse.registration_state()[0]):
+        registered = not state[0] and bool(browse.registration_state()[0])
+        token = _source_collection_token(scope_key, state, registered)
+        if not (state[0] or registered):
             return _metadata_error(scope, links, "not_found", 404, token=token)
         try:
             limit, offset = _paging(request, scope_key, token)
