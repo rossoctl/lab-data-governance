@@ -1,25 +1,51 @@
 import { useCallback } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useLocation, useSearchParams } from 'react-router-dom';
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
 
 export type Links = Record<string, string>;
-export type Page = { next_cursor: string | null };
+export type Page = { next_cursor: string | null; total?: number };
 export type ReadError = { status: number; code?: string; message: string; links?: Links };
 export type Envelope<T> = { data?: T; items?: T[]; links: Links; page?: Page; etag?: string };
 
+export type CatalogueItem = {
+  id: string;
+  reported_id?: string;
+  display_name?: string;
+  agent_name?: string;
+  parent_thread_id?: string;
+  source_type?: string;
+  first_observed_at?: string | null;
+  last_observed_at?: string | null;
+  counts?: Record<string, number>;
+  harness?: {
+    name?: string | null;
+    version?: string | null;
+    claims?: { items: { name: string; version?: string | null }[] };
+  };
+  links?: Links;
+};
+
+export function sourceName(item: CatalogueItem) {
+  return item.display_name ?? item.reported_id ?? item.id;
+}
+
 export function sourceUiPath(link: string, search = ''): string {
   const path = link.replace(/^\/api\//, '/');
-  const phase = /\/(request|response)(\/content(?:\/items\/[^?]+)?|\/values\/[^?]+)?(?:\?.*)?$/.exec(path);
+  const catalogue = /^(\/sources\/[^/?]+)(\/sessions\/[^/?]+)?\/?$/.exec(path);
+  if (catalogue) return catalogue[1] + (catalogue[2] ? catalogue[2] + '/threads' : '/sessions') + search;
+  const phase = /^(\/sources\/[^/]+\/sessions\/[^/]+\/threads\/[^/]+\/exchanges\/[^/?]+)\/(request|response)(\/content(?:\/items\/[^?]+)?|\/values\/[^?]+)?(?:\?.*)?$/.exec(path);
   if (!phase) return path + search;
+  const [, exchange, leg, value] = phase;
   const query = new URLSearchParams(search);
-  query.set('phase', phase[1]);
-  if (phase[2]?.startsWith('/content/items/') || phase[2]?.startsWith('/values/')) {
-    query.set(`${phase[1]}_source_value`, link);
+  query.set('phase', leg);
+  if (value?.startsWith('/content/items/') || value?.startsWith('/values/')) {
+    query.set(`${leg}_source_value`, link);
   }
-  return `${path.slice(0, phase.index)}?${query.toString()}`;
+  return `${exchange}?${query.toString()}`;
 }
 
 export function useSourcePage(url: string, parameter: string) {
+  const { state } = useLocation();
   const [search, setSearch] = useSearchParams();
   const candidate = search.get(parameter);
   const prefix = url.split('?', 1)[0] + '?';
@@ -28,7 +54,7 @@ export function useSourcePage(url: string, parameter: string) {
     const parameters = new URLSearchParams(search);
     if (next?.startsWith(prefix)) parameters.set(parameter, next);
     else parameters.delete(parameter);
-    setSearch(parameters);
+    setSearch(parameters, { state });
   }
   return [page, setPage] as const;
 }

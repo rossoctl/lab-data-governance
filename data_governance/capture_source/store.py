@@ -37,11 +37,31 @@ _INPUT_COLUMNS = """
     capture.completed_at, capture.cancelled_at, capture.permission, paired.capture_id,
     capture.observation_history
 """
-_INPUT_WITH_PAIR = """
+CAPTURE_PAIR = """
     FROM capture_inputs AS capture
     LEFT JOIN capture_inputs AS paired
         ON paired.source_id = capture.source_id AND paired.instance_id = capture.instance_id
         AND paired.exchange_id = capture.exchange_id AND paired.phase <> capture.phase
+"""
+# A current request interpretation establishes the location, even when it
+# reports no usable session. Only in its absence may the response supply it.
+INTERPRETATION_CONTEXT = """
+    LEFT JOIN capture_interpretations AS interpretation
+        ON interpretation.capture_id = capture.capture_id AND interpretation.input_revision = capture.input_revision
+    LEFT JOIN capture_interpretations AS paired_request
+        ON capture.phase = 'response' AND paired_request.capture_id = paired.capture_id
+        AND paired_request.input_revision = paired.input_revision
+    CROSS JOIN LATERAL (
+        SELECT COALESCE(paired_request.capture_id, interpretation.capture_id) AS capture_id,
+               CASE WHEN paired_request.capture_id IS NULL THEN interpretation.session_key
+                    ELSE paired_request.session_key END AS session_key,
+               CASE WHEN paired_request.capture_id IS NULL THEN interpretation.thread_key
+                    ELSE paired_request.thread_key END AS thread_key,
+               CASE WHEN paired_request.capture_id IS NULL THEN interpretation.exchange_key
+                    ELSE paired_request.exchange_key END AS exchange_key
+    ) AS context
+"""
+_INPUT_WITH_PAIR = CAPTURE_PAIR + """
     LEFT JOIN capture_work work
         ON work.capture_id = capture.capture_id AND work.input_revision = capture.input_revision
     LEFT JOIN LATERAL (
@@ -49,11 +69,7 @@ _INPUT_WITH_PAIR = """
         WHERE a.capture_id = capture.capture_id AND a.input_revision = capture.input_revision AND a.failure_code IS NOT NULL
         ORDER BY a.completed_at DESC, a.attempt_id LIMIT 1
     ) AS last_failure ON TRUE
-    LEFT JOIN capture_interpretations AS interpretation
-        ON interpretation.capture_id = capture.capture_id AND interpretation.input_revision = capture.input_revision
-    LEFT JOIN capture_interpretations AS paired_request
-        ON capture.phase = 'response' AND paired_request.capture_id = paired.capture_id
-        AND paired_request.input_revision = paired.input_revision
+""" + INTERPRETATION_CONTEXT + """
     LEFT JOIN capture_publications AS publication
         ON publication.kind = 'llm' AND publication.source_id = capture.source_id AND publication.instance_id = capture.instance_id
         AND publication.exchange_id = capture.exchange_id
@@ -66,15 +82,6 @@ _INPUT_WITH_PAIR = """
         ON native_classification.content_hash = native_leg.payload_hash
     LEFT JOIN payload_classification_failures AS native_failure
         ON native_failure.content_hash = native_leg.payload_hash
-    CROSS JOIN LATERAL (
-        SELECT COALESCE(paired_request.capture_id, interpretation.capture_id) AS capture_id,
-               CASE WHEN paired_request.capture_id IS NULL THEN interpretation.session_key
-                    ELSE paired_request.session_key END AS session_key,
-               CASE WHEN paired_request.capture_id IS NULL THEN interpretation.thread_key
-                    ELSE paired_request.thread_key END AS thread_key,
-               CASE WHEN paired_request.capture_id IS NULL THEN interpretation.exchange_key
-                    ELSE paired_request.exchange_key END AS exchange_key
-    ) AS context
 """
 # A capture can establish a declaration or proposal while its LLM leg
 # remains unavailable. Keep the exchange publication reachable in that case.
@@ -151,16 +158,70 @@ def _queue_work(tx: db.Transaction, capture_id: UUID, input_revision: int, endin
     tx.execute("SELECT pg_notify('capture_work', '')")
 
 
-def create(source_id: str, instance_id: str, envelope: CreateEnvelope) -> bool:
+def _envelope_fingerprint(tx: db.Transaction, source_id: str, instance_id: str, phase_id: str) -> str | None:
+    row = tx.fetch_one(
+        """
+        SELECT envelope_fingerprint
+        FROM capture_inputs
+        WHERE source_id = %s AND instance_id = %s AND phase_id = %s
+        """,
+        (source_id, instance_id, phase_id),
+    )
+    return row[0] if row else None
+
+
+def register_instance(source_id: str, instance_id: str, display_name: str) -> bool:
+    """Record a producer once and let it renew the display name it reported."""
+    params = {"source": source_id, "instance": instance_id, "name": display_name}
+    with db.transaction() as tx:
+        created = tx.fetch_one(
+            """
+            INSERT INTO capture_source_instances (source_id, instance_id, display_name)
+            VALUES (%(source)s, %(instance)s, %(name)s)
+            ON CONFLICT DO NOTHING RETURNING 1
+            """,
+            params,
+        )
+        if created:
+            return True
+        tx.execute(
+            """
+            UPDATE capture_source_instances SET display_name = %(name)s
+            WHERE source_id = %(source)s AND instance_id = %(instance)s
+              AND display_name IS DISTINCT FROM %(name)s
+            """,
+            params,
+        )
+        return False
+
+
+def _registered_instance(tx: db.Transaction, source_id: str, instance_id: str) -> bool:
+    return tx.fetch_one(
+        "SELECT 1 FROM capture_source_instances WHERE (source_id, instance_id) = (%s, %s)",
+        (source_id, instance_id),
+    ) is not None
+
+
+def create(source_id: str, instance_id: str, envelope: CreateEnvelope, *, allow_new_exchange: bool) -> bool:
     """Commit the input, original body, independent permission and eligible work."""
     metadata = envelope.metadata
     phase_id = metadata["id"]
     complete = metadata["phase"] == "request"
     capture_id = uuid4()
     with db.transaction() as tx:
-        lock_exchange(tx, ExchangeIdentity(
+        exchange = ExchangeIdentity(
             source_id=source_id, instance_id=instance_id, exchange_id=metadata["exchange_id"],
-        ))
+        )
+        lock_exchange(tx, exchange)
+        # Existing exchanges can finish even after the capture Source is
+        # removed from the API configuration.
+        if not (allow_new_exchange or _registered_instance(tx, source_id, instance_id)) and tx.fetch_one(
+            "SELECT 1 FROM capture_inputs WHERE (source_id, instance_id, exchange_id) = (%s, %s, %s) LIMIT 1",
+            exchange.parts(),
+        ) is None:
+            if _envelope_fingerprint(tx, source_id, instance_id, phase_id) is not None:
+                raise CaptureError("conflicting_create", 409)
+            raise CaptureError("source_not_found", 404)
         accepted_at = observations.now(tx)
         history = [] if complete else _late_response(
             tx, source_id, instance_id, metadata["exchange_id"], accepted_at,
@@ -186,15 +247,8 @@ def create(source_id: str, instance_id: str, envelope: CreateEnvelope) -> bool:
         if row is None:
             # The unique constraints also arbitrate overlapping Creates. A new
             # statement sees the committed winner under READ COMMITTED.
-            original = tx.fetch_one(
-                """
-                SELECT envelope_fingerprint
-                FROM capture_inputs
-                WHERE source_id = %s AND instance_id = %s AND phase_id = %s
-                """,
-                (source_id, instance_id, phase_id),
-            )
-            if original is None or original[0] != envelope.fingerprint:
+            original = _envelope_fingerprint(tx, source_id, instance_id, phase_id)
+            if original != envelope.fingerprint:
                 raise CaptureError("conflicting_create", 409)
             return False
         tx.execute(
@@ -372,6 +426,19 @@ def _capture_record(row: tuple) -> CaptureInput:
     )
 
 
+SOURCE_MEMBERSHIP = """
+    SELECT 1 FROM capture_inputs WHERE source_id = %(source)s
+    UNION ALL
+    SELECT 1 FROM capture_source_instances WHERE source_id = %(source)s
+"""
+
+
+def source_exists(source_id: str) -> bool:
+    with read_snapshot() as tx:
+        exists, = tx.fetch_one(f"SELECT EXISTS ({SOURCE_MEMBERSHIP})", {"source": source_id})
+        return exists
+
+
 def list_diagnostics(tx: db.Transaction, source_id: str, limit: int, offset: int) -> list[CaptureInput]:
     rows = tx.fetch_all(
         f"""
@@ -451,6 +518,9 @@ class CaptureRead:
     def body(self, capture: CaptureInput, start: int, stop: int) -> bytes:
         return raw_bytes(self._tx, capture.capture_id, start, stop)
 
+    def interpretation_content(self, capture: CaptureInput) -> tuple | None:
+        return _interpretation_content(self._tx, capture)
+
 
 @contextmanager
 def read_diagnostic(source_id: str, capture_id: UUID) -> Iterator[CaptureRead]:
@@ -462,6 +532,34 @@ def read_diagnostic(source_id: str, capture_id: UUID) -> Iterator[CaptureRead]:
 def read_exchange(source_id: str, exchange_id: UUID) -> Iterator[CaptureRead]:
     with read_snapshot() as tx:
         yield CaptureRead(tuple(exchange_inputs(tx, source_id, exchange_id)), tx)
+
+
+@contextmanager
+def read_source_capture(identity: ExchangeIdentity) -> Iterator[CaptureRead]:
+    with read_snapshot() as tx:
+        rows = tx.fetch_all(
+            f"""
+            SELECT {_INPUT_COLUMNS}, capture.metadata, {_INTERPRETATION_COLUMNS}
+            {_INPUT_WITH_PAIR}
+            WHERE capture.source_id = %s AND capture.instance_id = %s AND capture.exchange_id = %s
+            ORDER BY capture.phase
+            """,
+            identity.parts(),
+        )
+        yield CaptureRead(tuple(_capture_record(row) for row in rows), tx)
+
+
+def source_capture_content(identity: ExchangeIdentity, phase: str) -> tuple[UUID, dict]:
+    with read_source_capture(identity) as read:
+        if not read.captures:
+            raise CaptureError("capture_not_found", 404)
+        capture = next((record for record in read.captures if record.phase == phase), None)
+        if capture is None:
+            raise CaptureError(f"{phase}_not_observed", 404)
+        if not capture.raw_available:
+            raise CaptureError("content_removed", 410)
+        row = read.interpretation_content(capture)
+    return capture.capture_id, _readable_content(capture, row)
 
 
 def diagnostic(source_id: str, capture_id: UUID) -> tuple[CaptureInput, dict, datetime]:
@@ -532,23 +630,31 @@ def content(source_id: str, location: Location, phase: str) -> tuple[UUID, dict,
             if current != location:
                 raise ContextChanged(current)
             raise CaptureError("content_removed", 410)
-        row = tx.fetch_one(
-            """
-            SELECT c.content FROM capture_interpretations AS c
-            WHERE c.capture_id = %s AND c.input_revision = %s
-            """,
-            (capture.capture_id, capture.input_revision),
-        )
-    if row is None:
-        if current != location:
-            raise ContextChanged(current)
-        from .interpretation import interpret
+        row = _interpretation_content(tx, capture)
+    if row is None and current != location:
+        raise ContextChanged(current)
+    return capture.capture_id, _readable_content(capture, row), current
 
-        content = interpret(capture, "pending", None, {}).data
-        eligible = bool(capture.completed_at or capture.cancelled_at)
-        content.update(status="pending" if eligible else "not_eligible", parsing_eligible=eligible)
-        return capture.capture_id, content, current
-    return capture.capture_id, json_numbers.loads(row[0]), current
+
+def _interpretation_content(tx: db.Transaction, capture: CaptureInput) -> tuple | None:
+    return tx.fetch_one(
+        """
+        SELECT c.content FROM capture_interpretations AS c
+        WHERE c.capture_id = %s AND c.input_revision = %s
+        """,
+        (capture.capture_id, capture.input_revision),
+    )
+
+
+def _readable_content(capture: CaptureInput, row: tuple | None) -> dict:
+    if row is not None:
+        return json_numbers.loads(row[0])
+    from .interpretation import interpret
+
+    content = interpret(capture, "pending", None, {}).data
+    eligible = bool(capture.completed_at or capture.cancelled_at)
+    content.update(status="pending" if eligible else "not_eligible", parsing_eligible=eligible)
+    return content
 
 
 class ContextChanged(Exception):

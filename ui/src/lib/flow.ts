@@ -117,6 +117,7 @@ export interface Entity {
    * for a user, an anonymous client, an LLM endpoint or a peer.host fallback,
    * and absent on servers older than 0016. Optional so older fixtures type. */
   namespace?: string | null;
+  declared_only?: boolean;
 }
 
 /** One temporal half of an interaction (ADR-0025): a request or a response. */

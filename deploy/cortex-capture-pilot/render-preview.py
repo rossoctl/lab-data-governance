@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import copy
 import json
+import os
 from pathlib import Path
 
 import yaml
@@ -42,6 +43,10 @@ def main() -> None:
 
     postgres_service, postgres = source("20-postgres.yaml")
     api_service, ui = source("40-ui.yaml")
+    source_names = os.environ.get("DG_CORTEX_SOURCE_NAMES")
+    api_env = ui["spec"]["template"]["spec"]["containers"][0]["env"]
+    if source_names is not None:
+        api_env.append({"name": "DG_CORTEX_SOURCE_NAMES", "value": source_names})
     capture, = source("75-capture.yaml")
     postgres["spec"]["volumeClaimTemplates"][0]["spec"]["resources"]["requests"]["storage"] = "1Gi"
     ui["spec"]["template"]["spec"]["initContainers"] = copy.deepcopy(
@@ -63,9 +68,7 @@ def main() -> None:
         ))
         analysis = [resource for filename in processors for resource in source(filename)]
         extra_ingress = [f"{prefix}-{name}" for name in processors.values()]
-        ui["spec"]["template"]["spec"]["containers"][0]["env"].append(
-            {"name": "RISK_INHERITED_LABELS", "value": "on"}
-        )
+        api_env.append({"name": "RISK_INHERITED_LABELS", "value": "on"})
         leg_ready = next(resource for resource in analysis if resource["metadata"]["name"] == prefix + "-leg-ready")
         for var in leg_ready["spec"]["template"]["spec"]["containers"][0]["env"]:
             if var["name"] == "RISK_INHERITED_LABELS":

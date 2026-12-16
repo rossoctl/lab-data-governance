@@ -46,7 +46,7 @@ test('Source graph keeps its coherent endpoints and selected interaction during 
     }
   });
 
-  await page.goto('/ui/sources/cortex');
+  await page.goto('/ui/sources/cortex/interactions');
   const matching = page.getByRole('grid', { name: 'Interactions' });
   await expect(matching.getByText('Captured model')).toBeVisible();
   await matching.getByText('Captured model').click();
@@ -70,6 +70,13 @@ test('Source graph keeps its coherent endpoints and selected interaction during 
   await page.getByRole('tab', { name: 'Diagram' }).click();
   await expect(page.getByRole('img', { name: /Interaction sequence diagram: 2 participants/ })).toBeVisible();
   await page.getByRole('tab', { name: 'Graph' }).click();
+  await expect(page.getByRole('group', { name: 'Entity shape legend' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Selected exchange' })).toBeVisible();
+
+  const bookmark = new URL(selectedUrl);
+  bookmark.pathname = '/ui/sources/cortex';
+  bookmark.searchParams.set('native_view', 'graph');
+  await page.goto(bookmark.href);
   await expect(page.getByRole('group', { name: 'Entity shape legend' })).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Selected exchange' })).toBeVisible();
 });
@@ -109,15 +116,25 @@ test('Source entity catalogue opens a declaration-only tool and its original ite
   }).toBe(true);
 
   await page.goto('/ui/sources/cortex');
-  await page.getByRole('tab', { name: 'Entities' }).click();
+  const sourceNav = page.getByRole('navigation', { name: 'Source views' });
+  await expect(sourceNav).toBeVisible();
+  await expect(sourceNav.getByRole('link', { name: 'Native interactions', exact: true })).toHaveCount(0);
+  await sourceNav.getByRole('link', { name: 'Entities', exact: true }).click();
+  await expect(page).toHaveURL('/ui/sources/cortex/entities');
   const grid = page.getByRole('grid', { name: 'Entities' });
+  await expect(grid).toBeVisible();
+  for (const tab of ['Interactions', 'Graph', 'Diagram']) {
+    await expect(page.getByRole('tab', { name: tab, exact: true })).toHaveCount(0);
+  }
   for (let number = 1; number < targetPage; number++) {
     const previous = page.url();
     await page.getByRole('button', { name: 'Next page', exact: true }).click();
     await expect(page).not.toHaveURL(previous);
     await expect(grid).toBeVisible();
   }
-  await grid.getByText(tool, { exact: true }).click();
+  const toolRow = grid.getByRole('row').filter({ has: page.getByText(tool, { exact: true }) });
+  await expect(toolRow.getByText('Declared only', { exact: true })).toBeVisible();
+  await toolRow.click();
   await expect(page.getByRole('heading', { name: tool, exact: true })).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Source evidence (1)' })).toBeVisible();
   await page.getByRole('link', { name: 'Captured item' }).click();

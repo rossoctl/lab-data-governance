@@ -130,12 +130,12 @@ def analysis_state(tx: db.Transaction, source: str, interaction: str | None = No
 
 def catalogue_state(
     source: str | None, *, native: bool, analysis: bool,
-) -> tuple[tuple[int, int, int], tuple[bool, str] | None, tuple | None]:
+) -> tuple[tuple[int, int, int], tuple[int, int], tuple[bool, str] | None, tuple | None]:
     with store.read_snapshot() as tx:
-        metadata = navigation.Browse(tx, source).live_state()
+        browse = navigation.Browse(tx, source)
         native_state = native_detail.Browse(tx, source).state() if source and native else None
         analysis_summary = analysis_state(tx, source) if source and analysis else None
-        return metadata, native_state, analysis_summary
+        return browse.live_state(), browse.registration_state(), native_state, analysis_summary
 
 
 def exchange_state(

@@ -25,12 +25,17 @@ from data_governance import json_numbers
 
 from data_governance.processors.classification import attempts
 
-from . import content_view, live, native_analysis, native_detail, navigation, observations, protocol, store
+from . import (
+    content_view, live, native_analysis, native_detail, navigation, observations, protocol, session_interactions, store,
+)
+from .config import CORTEX_SOURCE_TYPE, DEFAULT_SOURCE_ID, DEFAULT_SOURCE_NAME, valid_source_id
 from .location import Location
+from .native_identity import ExchangeIdentity
 from .protocol import CaptureError
 
 _LOG = logging.getLogger(__name__)
-_PRODUCER = "/api/v1/sources/cortex/instances/{instance_id}/reviews"
+_PRODUCER = "/api/v1/sources/{source_id}/instances/{instance_id}"
+_REVIEWS = _PRODUCER + "/reviews"
 _SOURCE = "/api/sources/{source_id}"
 _SESSIONS = _SOURCE + "/sessions"
 _SESSION = _SESSIONS + "/{session_id}"
@@ -38,6 +43,9 @@ _THREADS = _SESSION + "/threads"
 _THREAD = _THREADS + "/{thread_id}"
 _EXCHANGE = _THREAD + "/exchanges/{exchange_id}"
 _LEG = _EXCHANGE + "/{phase}"
+_CAPTURES = _SOURCE + "/captures"
+_SOURCE_CAPTURE = _CAPTURES + "/{capture_key}"
+_SOURCE_CAPTURE_LEG = _SOURCE_CAPTURE + "/{phase}"
 _METADATA_REPLY_LIMIT = 4 << 20
 
 
@@ -46,6 +54,8 @@ _CREATE_WIRE_LIMIT = (
     protocol.base64_wire_bytes(protocol.REQUEST_BYTES) + 6 * protocol.METADATA_BYTES + 32
 )
 _APPEND_WIRE_LIMIT = protocol.base64_wire_bytes(protocol.RESPONSE_BYTES) + 32
+# An escaped supplementary Unicode code point takes two six-byte escapes.
+_REGISTRATION_WIRE_LIMIT = 12 * protocol.SOURCE_DISPLAY_NAME_CHARS + 32
 
 
 class _ReadJSON(JSONResponse):
@@ -81,14 +91,15 @@ def _source_read(view: str):
     return partial(_capture_endpoint, read_view=view)
 
 
-def _producer_ids(request: Request) -> tuple[str, str]:
+def _producer_ids(request: Request) -> tuple[str, str, str]:
+    source = _source_id(request)
     instance_id = request.path_params["instance_id"]
     if not protocol.IDENTIFIER.fullmatch(instance_id):
         raise CaptureError("invalid_instance_id")
     phase_id = request.path_params.get("phase_id", "")
     if phase_id and not protocol.IDENTIFIER.fullmatch(phase_id):
         raise CaptureError("capture_not_found", 404)
-    return instance_id, phase_id
+    return source, instance_id, phase_id
 
 
 async def _read_envelope(request: Request, limit: int) -> dict:
@@ -110,40 +121,55 @@ async def _read_envelope(request: Request, limit: int) -> dict:
 
 
 @_capture_endpoint
+async def _register(request: Request) -> Response:
+    source, instance_id, _ = _producer_ids(request)
+    envelope = await _read_envelope(request, _REGISTRATION_WIRE_LIMIT)
+    display_name = protocol.registration_display_name(envelope)
+    created = await asyncio.to_thread(store.register_instance, source, instance_id, display_name)
+    return JSONResponse(
+        {"source_id": source, "instance_id": instance_id},
+        status_code=201 if created else 200,
+    )
+
+
+@_capture_endpoint
 async def _create(request: Request) -> Response:
-    instance_id, _ = _producer_ids(request)
+    source, instance_id, _ = _producer_ids(request)
     envelope = await asyncio.to_thread(
         protocol.validate_create, await _read_envelope(request, _CREATE_WIRE_LIMIT),
     )
-    created = await asyncio.to_thread(store.create, protocol.SOURCE_ID, instance_id, envelope)
+    created = await asyncio.to_thread(
+        store.create, source, instance_id, envelope,
+        allow_new_exchange=_configured_source(request, source),
+    )
     return JSONResponse({"id": envelope.metadata["id"]}, status_code=201 if created else 200)
 
 
 @_capture_endpoint
 async def _append(request: Request) -> Response:
-    instance_id, phase_id = _producer_ids(request)
+    source, instance_id, phase_id = _producer_ids(request)
     payload = await _read_envelope(request, _APPEND_WIRE_LIMIT)
     if payload.keys() != {"chunk_base64"}:
         raise CaptureError("invalid_envelope")
     body = await asyncio.to_thread(
         protocol.decode_body, payload["chunk_base64"], protocol.RESPONSE_BYTES,
     )
-    await asyncio.to_thread(store.append, protocol.SOURCE_ID, instance_id, phase_id, body)
+    await asyncio.to_thread(store.append, source, instance_id, phase_id, body)
     return JSONResponse({"id": phase_id})
 
 
 @_capture_endpoint
 async def _ready(request: Request) -> Response:
-    instance_id, phase_id = _producer_ids(request)
+    source, instance_id, phase_id = _producer_ids(request)
     if await _read_envelope(request, 32):
         raise CaptureError("invalid_envelope")
-    await asyncio.to_thread(store.ready, protocol.SOURCE_ID, instance_id, phase_id)
+    await asyncio.to_thread(store.ready, source, instance_id, phase_id)
     return JSONResponse({"id": phase_id})
 
 
 @_capture_endpoint
 async def _decision(request: Request) -> Response:
-    instance_id, phase_id = _producer_ids(request)
+    source, instance_id, phase_id = _producer_ids(request)
     try:
         seconds = int(request.query_params.get("wait_seconds", "0"))
     except ValueError:
@@ -152,7 +178,7 @@ async def _decision(request: Request) -> Response:
         raise CaptureError("invalid_wait_seconds")
     deadline = time.monotonic() + seconds
     while True:
-        permission = await asyncio.to_thread(store.decision, protocol.SOURCE_ID, instance_id, phase_id)
+        permission = await asyncio.to_thread(store.decision, source, instance_id, phase_id)
         if permission is not None:
             return JSONResponse(permission)
         remaining = deadline - time.monotonic()
@@ -163,10 +189,10 @@ async def _decision(request: Request) -> Response:
 
 @_capture_endpoint
 async def _cancel(request: Request) -> Response:
-    instance_id, phase_id = _producer_ids(request)
+    source, instance_id, phase_id = _producer_ids(request)
     payload = await _read_envelope(request, protocol.CANCEL_REASON_CHARS * 6 + 32)
     fingerprint = protocol.cancel_fingerprint(payload)
-    await asyncio.to_thread(store.cancel, protocol.SOURCE_ID, instance_id, phase_id, fingerprint)
+    await asyncio.to_thread(store.cancel, source, instance_id, phase_id, fingerprint)
     return JSONResponse({"id": phase_id})
 
 
@@ -176,7 +202,7 @@ def _read_token(payload: dict) -> str:
 
 def _source_id(request: Request) -> str:
     source_id = request.path_params["source_id"]
-    if source_id != protocol.SOURCE_ID:
+    if not valid_source_id(source_id):
         raise CaptureError("source_not_found", 404)
     return source_id
 
@@ -189,8 +215,41 @@ def _source_links(source_id: str) -> dict:
     url = _source_link(source_id)
     return {
         "self": url, "sessions": f"{url}/sessions", "diagnostics": f"{url}/diagnostics",
-        "interactions": f"{url}/interactions", "entities": f"{url}/entities",
+        "interactions": f"{url}/interactions", "entities": f"{url}/entities", "captures": f"{url}/captures",
     }
+
+
+def _configured_source(request: Request, source: str) -> bool:
+    return source == DEFAULT_SOURCE_ID or source in request.app.state.cortex_source_names
+
+
+def _source_fields(request: Request, item: dict) -> dict:
+    source = item["id"]
+    registered_name = item.pop("registered_name")
+    default_name = DEFAULT_SOURCE_NAME if source == DEFAULT_SOURCE_ID else source
+    return {
+        "display_name": request.app.state.cortex_source_names.get(source, registered_name or default_name),
+        "source_type": CORTEX_SOURCE_TYPE,
+        "capture_mode": "capture_only",
+    }
+
+
+def _source_names_state(request: Request, source: str | None):
+    names = request.app.state.cortex_source_names
+    return names.get(source) if source else sorted(names.items())
+
+
+async def _available_source_id(request: Request) -> str:
+    source = _source_id(request)
+    if not _configured_source(request, source) and not await asyncio.to_thread(store.source_exists, source):
+        raise CaptureError("source_not_found", 404)
+    return source
+
+
+def _source_collection_token(scope_key: str, state: tuple[int, int], registered: bool) -> str:
+    if not state[0] and registered:
+        return _token(scope_key, state, registered)
+    return _token(scope_key, state)
 
 
 def _page(limit: int, returned: int, next_cursor: str | None = None) -> dict:
@@ -300,7 +359,78 @@ def _history_reply(
 def _session_links(source: str, session: str) -> dict:
     parent = _source_link(source)
     url = f"{parent}/sessions/{session}"
-    return {"self": url, "source": parent, "threads": f"{url}/threads", "exchanges": f"{url}/exchanges"}
+    return {
+        "self": url, "source": parent, "threads": f"{url}/threads", "exchanges": f"{url}/exchanges",
+        "interactions": f"{url}/interactions", "entities": f"{url}/entities", "flow": f"{url}/flow",
+    }
+
+
+def _session_interactions_read(request: Request) -> Response:
+    source = _source_id(request)
+    path = request.url.path
+    scope = dict(request.path_params) | {"view": "session_interactions"}
+    links = {"self": path, "current": path, "source": _source_link(source)}
+    try:
+        session = UUID(scope["session_id"])
+    except ValueError:
+        return _metadata_error(scope, links, "not_found", 404)
+    links["session"] = _session_links(source, session.hex)["self"]
+
+    scope_key = _token(scope, path, "observation")
+    token = None
+    try:
+        limit, offset, previous = _page_request(request, scope_key, default=50, maximum=200)
+        records = session_interactions.read(source, session)
+        if records is None:
+            return _metadata_error(scope, links, "not_found", 404)
+        token = _token(scope_key, session_interactions.change_state(records))
+        if offset and previous != token:
+            return _metadata_error(scope, links, "read_changed", 409, token=token)
+    except CaptureError as exc:
+        return _metadata_error(scope, links, exc.code, exc.status, token=token)
+
+    if request.query_params.get("expected_change_token", token) != token:
+        return _metadata_error(scope, links, "read_changed", 409, token=token)
+    items = []
+    for row in records[offset:offset + limit]:
+        item = {
+            "id": row.id, "summary": row.summary,
+            "first_observed_at": row.first_observed_at.isoformat() if row.first_observed_at else None,
+            "caller": {"id": row.caller_id, "display_name": row.caller_name},
+            "callee": {"id": row.callee_id, "display_name": row.callee_name},
+            "depth": row.depth, "display_parent_id": row.display_parent_id, "relationship": row.relationship,
+            "links": {"detail": native_detail.interaction_link(source, row.id, session)},
+        }
+        if row.spawned_agent_name is not None:
+            item["spawned_agent_name"] = row.spawned_agent_name
+        items.append(item)
+    continuation = None
+    if offset + limit < len(records):
+        continuation = _cursor(scope_key, token, offset + limit)
+        links["next"] = path + "?" + urlencode({"limit": limit, "cursor": continuation})
+    return _metadata_reply(request, {
+        "items": items, "page": _page(limit, len(items), continuation), "scope": scope, "links": links,
+    }, token)
+
+
+@_source_read("session_interactions")
+async def _session_interactions(request: Request) -> Response:
+    return await asyncio.to_thread(_session_interactions_read, request)
+
+
+def _session_flow_read(request: Request) -> Response:
+    scope, links, session = _native_scope(request)
+    scope["view"] = "session_flow"
+    with native_detail.read_native(scope["source_id"], session) as browse:
+        data = browse.session_flow()
+    if data is None:
+        return _metadata_error(scope, links, "not_found", 404)
+    return _metadata_reply(request, {"data": data, "scope": scope, "links": links}, _token(scope, data))
+
+
+@_source_read("session_flow")
+async def _session_flow(request: Request) -> Response:
+    return await asyncio.to_thread(_session_flow_read, request)
 
 
 def _thread_links(source: str, session: str, thread: str) -> dict:
@@ -321,7 +451,7 @@ def _exchange_links(source: str, session: str, thread: str, exchange: str) -> di
 
 def _catalogue(request: Request, kind: str, *, detail=False) -> Response:
     scope = dict(request.path_params) | {"view": "catalogue" if kind == "sources" else kind}
-    source = scope.get("source_id")
+    source = _source_id(request) if "source_id" in scope else None
     links = {"self": request.url.path}
     scope_key = _token(scope, request.url.path)
     try:
@@ -330,11 +460,20 @@ def _catalogue(request: Request, kind: str, *, detail=False) -> Response:
     except ValueError:
         return _metadata_error(scope, links, "not_found", 404)
     token = None
+    cursor_token = None
+    total = None
     try:
         with navigation.read_catalogue(source, session, thread) as browse:
             state = browse.state()
-            token = _token(scope_key, state)
-            if source and not state[0]:
+            registration = (
+                browse.registration_state()
+                if kind == "sources" or (source and session is None and not state[0]) else (0, 0)
+            )
+            token = (
+                _token(scope_key, state, registration, _source_names_state(request, source))
+                if kind == "sources" else _source_collection_token(scope_key, state, bool(registration[0]))
+            )
+            if source and not (state[0] or registration[0]):
                 return _metadata_error(scope, links, "not_found", 404, token=token)
             if detail:
                 item, = browse.groups(kind, 1, 0)
@@ -349,7 +488,7 @@ def _catalogue(request: Request, kind: str, *, detail=False) -> Response:
                         "claims": {"items": claims, "count": count, "page": _page(limit, len(claims), next_cursor)},
                     }
                     item["counts"] |= browse.native_counts()
-                    item["capture_mode"] = "capture_only"
+                    item |= _source_fields(request, item)
                     links |= _source_links(source)
                     if next_cursor:
                         links["harness_next"] = links["self"] + "?" + urlencode(
@@ -360,8 +499,26 @@ def _catalogue(request: Request, kind: str, *, detail=False) -> Response:
                 else:
                     links |= _thread_links(source, session.hex, thread.hex)
                 return _metadata_reply(request, {"data": item, "scope": scope, "links": links}, token)
-            limit, offset = _paging(request, scope_key, token)
-            if kind == "exchanges":
+            cursor_token = _token(scope_key, browse.captures_page_state()) if kind == "captures" else token
+            limit, offset, previous = _page_request(request, scope_key)
+            restoring = request.query_params.get("restore")
+            if restoring is not None and kind in ("sources", "sessions", "threads"):
+                if kind == "sources" and valid_source_id(restoring):
+                    selected = restoring
+                elif kind != "sources" and re.fullmatch(r"[a-f0-9]{32}", restoring):
+                    selected = UUID(restoring)
+                else:
+                    raise CaptureError("invalid_page", 400)
+                offset = browse.restore_group_offset(kind, selected, offset, limit)
+                params = {"limit": limit}
+                if offset:
+                    params["cursor"] = _cursor(scope_key, cursor_token, offset)
+                links["current"] = links["self"] + "?" + urlencode(params)
+            elif offset and previous != cursor_token:
+                raise CaptureError("read_changed", 409)
+            if kind == "captures":
+                items, total = browse.captures(limit + 1, offset)
+            elif kind == "exchanges":
                 items = browse.exchanges(limit + 1, offset)
             else:
                 items = browse.groups(kind, limit + 1, offset)
@@ -369,24 +526,31 @@ def _catalogue(request: Request, kind: str, *, detail=False) -> Response:
         return _metadata_error(scope, links, exc.code, exc.status, token=token)
     for item in items:
         if kind == "sources":
-            item["capture_mode"] = "capture_only"
+            item |= _source_fields(request, item)
             item["links"] = _source_links(item["id"])
         elif kind == "sessions":
             item["links"] = _session_links(source, item["id"])
         elif kind == "threads":
             item["links"] = _thread_links(source, session.hex, item["id"])
+        elif kind == "captures":
+            identity = ExchangeIdentity(source, item["producer_instance_id"], item["reported_id"])
+            item["id"] = _capture_key(identity)
+            item["links"] = {"self": _source_capture_link(identity)}
         else:
             item["links"] = _exchange_links(source, item["session_id"], item["thread_id"], item["id"])
             if interaction_id := item.pop("native_interaction_id"):
                 item["links"]["interaction"] = native_detail.interaction_link(source, interaction_id)
     shown = min(limit, len(items))
     while True:
-        continuation = _cursor(scope_key, token, offset + shown) if shown < len(items) else None
+        continuation = _cursor(scope_key, cursor_token, offset + shown) if shown < len(items) else None
         page_links = links
         if continuation:
             page_links = links | {"next": links["self"] + "?" + urlencode({"limit": limit, "cursor": continuation})}
+        page = _page(limit, shown, continuation)
+        if total is not None:
+            page["total"] = total
         response = _metadata_reply(request, {
-            "items": items[:shown], "page": _page(limit, shown, continuation),
+            "items": items[:shown], "page": page,
             "scope": scope, "links": page_links,
         }, token)
         if response.status_code != 422 or shown <= 1:
@@ -399,6 +563,98 @@ def _catalogue_endpoint(kind: str, *, detail=False):
     async def endpoint(request: Request) -> Response:
         return await asyncio.to_thread(_catalogue, request, kind, detail=detail)
     return endpoint
+
+
+def _capture_key(identity: ExchangeIdentity) -> str:
+    # Reported exchange IDs may contain Unicode and path delimiters.
+    exchange = base64.urlsafe_b64encode(identity.exchange_id.encode()).decode().rstrip("=")
+    return f"{identity.instance_id}:{exchange}"
+
+
+def _capture_identity(request: Request) -> ExchangeIdentity:
+    source = _source_id(request)
+    key = request.path_params["capture_key"]
+    instance, _, encoded = key.partition(":")
+    if not protocol.IDENTIFIER.fullmatch(instance) or not re.fullmatch(r"[A-Za-z0-9_-]{1,683}", encoded):
+        raise CaptureError("capture_not_found", 404)
+    try:
+        exchange = base64.b64decode(encoded + "=" * (-len(encoded) % 4), altchars=b"-_").decode()
+    except (UnicodeError, binascii.Error):
+        raise CaptureError("capture_not_found", 404) from None
+    identity = ExchangeIdentity(source, instance, exchange)
+    if not 1 <= len(exchange) <= 128 or "\x00" in exchange or _capture_key(identity) != key:
+        raise CaptureError("capture_not_found", 404)
+    return identity
+
+
+def _source_capture_link(identity: ExchangeIdentity) -> str:
+    return f"{_source_link(identity.source_id)}/captures/{_capture_key(identity)}"
+
+
+def _source_capture_metadata(request: Request) -> Response:
+    identity = _capture_identity(request)
+    phase = request.path_params.get("phase")
+    if phase not in {None, "request", "response"}:
+        raise CaptureError("capture_not_found", 404)
+    source = identity.source_id
+    exchange_url = _source_capture_link(identity)
+    scope = dict(request.path_params) | {"view": "captures"}
+    links = {
+        "self": exchange_url, "source": _source_link(source), "captures": f"{_source_link(source)}/captures",
+        "request": f"{exchange_url}/request", "response": f"{exchange_url}/response",
+    }
+    with store.read_source_capture(identity) as read:
+        captures = read.captures
+        if not captures:
+            return _metadata_error(scope, links, "not_found", 404)
+        by_phase = {capture.phase: capture for capture in captures}
+        observed_at = read.observed_at()
+        if phase is not None:
+            links |= {"self": links[phase], "exchange": exchange_url}
+            capture = by_phase.get(phase)
+            if capture is None:
+                return _metadata_error(scope, links, f"{phase}_not_observed", 404)
+            data = _diagnostic_entry(capture, observed_at, detail=True, reported=read.reported_context(capture))
+            diagnostic_links = data.pop("links")
+            links["diagnostic"] = diagnostic_links["self"]
+            if "raw" in diagnostic_links:
+                links |= {"raw": diagnostic_links["raw"], "content": f"{links['self']}/content"}
+            if "interaction" in diagnostic_links:
+                links["interaction"] = diagnostic_links["interaction"]
+            if "phase" in diagnostic_links:
+                links["context_phase"] = diagnostic_links["phase"]
+            data |= {"saved": True, "capture_mode": "capture_only"}
+            history = navigation.capture_history(capture, observed_at)
+        else:
+            response = by_phase.get("response")
+            observed_response = response or by_phase["request"]
+            data = {
+                "id": request.path_params["capture_key"], "producer_instance_id": identity.instance_id,
+                "reported_id": identity.exchange_id,
+                "phases": {name: {"saved": name in by_phase, "native_leg": name in by_phase and by_phase[name].native_leg}
+                           for name in ("request", "response")},
+                "response_state": navigation.response_state(observed_response, observed_at),
+                "first_observed_at": min(capture.created_at for capture in captures).isoformat(),
+                "last_observed_at": max(capture.updated_at for capture in captures).isoformat(),
+            }
+            if response is None:
+                data["response_due_at"] = observations.missing_deadline(observed_response.created_at).isoformat()
+            location = next((capture.location for capture in captures if capture.location), None)
+            if location:
+                context_links = _exchange_links(source, location.session_key.hex, location.thread_key.hex,
+                                                location.exchange_key.hex)
+                links |= {"context_exchange": context_links["self"], "session": context_links["session"],
+                          "thread": context_links["thread"]}
+            interaction = next((capture.native_interaction_id for capture in captures if capture.native_interaction_id), None)
+            if interaction:
+                links["interaction"] = native_detail.interaction_link(source, interaction)
+            history = [item for capture in captures for item in navigation.capture_history(capture, observed_at)]
+    return _history_reply(request, scope, links, data, history)
+
+
+@_source_read("captures")
+async def _source_capture(request: Request) -> Response:
+    return await asyncio.to_thread(_source_capture_metadata, request)
 
 
 def _diagnostic_entry(
@@ -467,14 +723,15 @@ def _diagnostic_entry(
 
 
 def _diagnostic_catalogue(request: Request) -> Response:
-    source_id = request.path_params["source_id"]
+    source_id = _source_id(request)
     scope = {"source_id": source_id, "view": "diagnostics"}
     links = {"self": request.url.path, "source": _source_link(source_id)}
     scope_key = _token(scope, request.url.path)
     with navigation.read_catalogue(source_id) as browse:
         state = browse.state()
-        token = _token(scope_key, state)
-        if not state[0]:
+        registered = not state[0] and bool(browse.registration_state()[0])
+        token = _source_collection_token(scope_key, state, registered)
+        if not (state[0] or registered):
             return _metadata_error(scope, links, "not_found", 404, token=token)
         try:
             limit, offset = _paging(request, scope_key, token)
@@ -513,7 +770,7 @@ async def _diagnostic(request: Request) -> Response:
 
 @_capture_endpoint
 async def _capture_reprocess(request: Request) -> Response:
-    source, capture_id = _source_id(request), _diagnostic_id(request)
+    source, capture_id = await _available_source_id(request), _diagnostic_id(request)
     payload = await _read_envelope(request, 1024)
     revision = payload.get("input_revision")
     if set(payload) != {"attempt_id", "input_revision"} or type(revision) is not int or revision <= 0:
@@ -599,7 +856,7 @@ def _raw_reply(
 
 
 def _leg_location(request: Request) -> tuple[str, Location, str | None]:
-    source_id = request.path_params["source_id"]
+    source_id = _source_id(request)
     phase = request.path_params.get("phase")
     if phase not in {None, "request", "response"}:
         raise CaptureError("capture_not_found", 404)
@@ -758,12 +1015,20 @@ def _content_page(
 def _content_read(request: Request, view_kind: str) -> Response:
     scope = dict(request.path_params) | {"view": "content"}
     try:
-        source_id, location, phase = _leg_location(request)
+        if "capture_key" in request.path_params:
+            identity = _capture_identity(request)
+            source_id, location = identity.source_id, None
+            phase = request.path_params["phase"]
+            if phase not in {"request", "response"}:
+                raise CaptureError("capture_not_found", 404)
+            requested_leg = f"{_source_capture_link(identity)}/{phase}"
+        else:
+            source_id, location, phase = _leg_location(request)
+            assert phase is not None
+            scope = _nested_scope(source_id, location, phase, "content")
+            requested_leg = location.leg(source_id, phase)
     except CaptureError:
         return _metadata_error(scope, {"self": request.url.path}, "not_found", 404)
-    assert phase is not None
-    scope = _nested_scope(source_id, location, phase, "content")
-    requested_leg = location.leg(source_id, phase)
     if view_kind in {"value", "download"}:
         identifier = request.path_params["value_id"]
         if not re.fullmatch(r"[0-9a-f]{64}", identifier):
@@ -782,7 +1047,11 @@ def _content_read(request: Request, view_kind: str) -> Response:
             suffix += "/" + identifier
     links = {"self": request.url.path, "restart": f"{requested_leg}/content"}
     try:
-        capture_id, content, current = store.content(source_id, location, phase)
+        if location is not None:
+            capture_id, content, current = store.content(source_id, location, phase)
+        else:
+            capture_id, content = store.source_capture_content(identity, phase)
+            current = None
     except store.ContextChanged as exc:
         leg = exc.location.leg(source_id, phase)
         current_target = leg + suffix
@@ -793,7 +1062,7 @@ def _content_read(request: Request, view_kind: str) -> Response:
         known = {"content_removed", "request_not_observed", "response_not_observed"}
         return _metadata_error(scope, links, exc.code if exc.code in known else "not_found", exc.status)
 
-    leg = current.leg(source_id, phase)
+    leg = current.leg(source_id, phase) if current else requested_leg
     token = _read_token(content)
     if current != location:
         current_target = leg + suffix
@@ -881,16 +1150,30 @@ def _endpoints(items: list[dict]) -> set[str]:
     }
 
 
-def _native_list(request: Request, plural: str) -> Response:
-    source = request.path_params["source_id"]
-    root = _source_link(source)
-    scope = {"source_id": source, "view": "native"}
+def _native_scope(request: Request) -> tuple[dict, dict, UUID | None]:
+    source = _source_id(request)
     path = request.url.path
-    links = {"self": path, "source": root, "current": path}
+    scope = {"source_id": source, "view": "native"}
+    links = {"self": path, "source": _source_link(source), "current": path}
+    session = None
+    if session_id := request.path_params.get("session_id"):
+        try:
+            session = UUID(session_id)
+        except ValueError:
+            raise CaptureError("not_found", 404) from None
+        scope["session_id"] = session.hex
+        links["session"] = _session_links(source, session.hex)["self"]
+    return scope, links, session
+
+
+def _native_list(request: Request, plural: str) -> Response:
+    scope, links, session = _native_scope(request)
+    root = links["source"]
+    path = links["self"]
     window_scope = _token(scope, f"{root}/interactions", "first_observed_at_desc,id")
     is_interactions = plural == "interactions"
     scope_key = window_scope if is_interactions else _token(scope, path, "kind,display_name,id")
-    with native_detail.read_native(source) as browse:
+    with native_detail.read_native(scope["source_id"], session) as browse:
         exists, state = browse.state()
         token = _token(scope, state)
         if not exists:
@@ -917,7 +1200,7 @@ def _native_list(request: Request, plural: str) -> Response:
 
         try:
             if supplied_window is not None:
-                if is_interactions or any(key in request.query_params for key in ("limit", "cursor")):
+                if session is not None or is_interactions or any(key in request.query_params for key in ("limit", "cursor")):
                     raise CaptureError("invalid_page", 400)
                 offset, count = _window_selection(supplied_window, window_scope, token)
                 items = browse.interactions(count, offset)
@@ -972,17 +1255,40 @@ def _native_list_endpoint(plural: str):
     return endpoint
 
 
+def _evidence_key(scope: dict, path: str) -> str:
+    return _token(scope, path, "origin_leg,ordinal,interaction_id,evidence_id")
+
+
+def _legacy_interaction_page(request: Request, browse: native_detail.Browse, interaction_id: str) -> tuple[int, int]:
+    # Validate the exact Source, record and captured state from the old URL.
+    # Translate using evidence identities within the same read snapshot.
+    previous = native_detail.Browse(browse.tx, browse.source_id)
+    source_scope = {"source_id": browse.source_id, "view": "native"}
+    path = native_detail.interaction_link(browse.source_id, interaction_id)
+    key = _evidence_key(source_scope | {"interaction_id": interaction_id}, path)
+    _, state = previous.state()
+    token = _token(source_scope, state)
+    expected = request.query_params.get("legacy_expected_change_token")
+    if expected is not None and expected != token:
+        raise CaptureError("read_changed", 409)
+    limit, previous_offset = _paging(request, key, token, parameter="legacy_evidence_")
+    offset = browse.scoped_evidence_offset(previous, interaction_id, previous_offset)
+    if offset is None:
+        raise CaptureError("read_changed", 409)
+    return limit, offset
+
+
 def _native_detail_read(request: Request, kind: str) -> Response:
-    source = request.path_params["source_id"]
+    source_scope, links, session = _native_scope(request)
+    source = source_scope["source_id"]
     record_id = request.path_params[f"{kind}_id"]
-    source_scope = {"source_id": source, "view": "native"}
     scope = source_scope | {f"{kind}_id": record_id}
-    path = request.url.path
-    links = {"self": path, "source": _source_link(source), "current": path}
+    path = links["self"]
     if not re.fullmatch(r"[0-9a-f]{32}", record_id):
         return _metadata_error(scope, links, "not_found", 404)
-    key = _token(scope, path, "origin_leg,ordinal,interaction_id,evidence_id")
-    with native_detail.read_native(source) as browse:
+    key = _evidence_key(scope, path)
+    legacy = request.query_params.get("legacy_evidence_cursor") is not None
+    with native_detail.read_native(source, session) as browse:
         exists, state = browse.state()
         if not exists:
             return _metadata_error(scope, links, "not_found", 404)
@@ -991,12 +1297,22 @@ def _native_detail_read(request: Request, kind: str) -> Response:
         if expected is not None and expected != token:
             return _metadata_error(scope, links, "read_changed", 409, token=token)
         try:
-            limit, offset = _paging(request, key, token, parameter="evidence_")
+            if legacy:
+                if session is None or kind != "interaction" or "evidence_cursor" in request.query_params:
+                    raise CaptureError("invalid_page", 400)
+            else:
+                limit, offset = _paging(request, key, token, parameter="evidence_")
+            detail = browse.detail(kind, record_id)
+            if detail is None:
+                return _metadata_error(scope, links, "not_found", 404, token=token)
+            if legacy:
+                limit, offset = _legacy_interaction_page(request, browse, record_id)
+                canonical = {"evidence_limit": limit, "expected_change_token": token}
+                if offset:
+                    canonical["evidence_cursor"] = _cursor(key, token, offset)
+                links["current"] = path + "?" + urlencode(canonical)
         except CaptureError as exc:
             return _metadata_error(scope, links, exc.code, exc.status, token=token)
-        detail = browse.detail(kind, record_id)
-        if detail is None:
-            return _metadata_error(scope, links, "not_found", 404, token=token)
         data, facts = detail
         count, items = browse.evidence(kind, record_id, limit, offset)
 
@@ -1038,7 +1354,7 @@ def _native_detail_endpoint(kind: str):
 
 @_source_read("interaction_analysis")
 async def _native_analysis(request: Request) -> Response:
-    source_id = _source_id(request)
+    source_id = await _available_source_id(request)
     object_id = request.path_params["interaction_id"]
     kind = request.path_params["analysis_kind"]
     history = request.url.path.endswith("/history")
@@ -1096,7 +1412,7 @@ def _reprocess_id(payload: dict) -> UUID:
 
 @_capture_endpoint
 async def _native_reprocess(request: Request) -> Response:
-    source = _source_id(request)
+    source = await _available_source_id(request)
     interaction_id, phase = (request.path_params[key] for key in ("interaction_id", "phase"))
     if not re.fullmatch(r"[0-9a-f]{32}", interaction_id) or phase not in {"request", "response"}:
         raise CaptureError("not_found", 404)
@@ -1120,7 +1436,7 @@ async def _native_reprocess(request: Request) -> Response:
 
 @_source_read("entity_analysis")
 async def _native_entity_analysis(request: Request) -> Response:
-    source_id = _source_id(request)
+    source_id = await _available_source_id(request)
     entity_id = request.path_params["entity_id"]
     scope = dict(request.path_params) | {"view": "entity_analysis"}
     analysis_scope = request.query_params.get("analysis_scope", "")
@@ -1146,23 +1462,24 @@ async def _native_entity_analysis(request: Request) -> Response:
 
 @_source_read("source")
 async def _catalogue_events(request: Request) -> Response:
-    source = _source_id(request) if "source_id" in request.path_params else None
+    source = await _available_source_id(request) if "source_id" in request.path_params else None
     scope = {"view": "source", "source_id": source} if source else {"view": "sources"}
     links = _source_links(source) if source else {"self": "/api/sources"}
     if source:
         links["analysis"] = links["interactions"]
     tokens = {}
+    names_state = _source_names_state(request, source)
 
     def read(native: bool, analysis: bool) -> tuple[dict, str]:
-        (count, metadata, transition), native_state, analysis_state = live.catalogue_state(
+        (count, metadata, transition), registration, native_state, analysis_state = live.catalogue_state(
             source, native=native, analysis=analysis,
         )
-        tokens["metadata"] = _token(count, metadata)
+        tokens["metadata"] = _token(count, metadata, registration, names_state)
         if native_state is not None:
             tokens["native"] = _token(*native_state)
         if analysis_state is not None:
             tokens["analysis"] = _token(analysis_state)
-        priority = _token(count, transition, tokens.get("native"), tokens.get("analysis"))
+        priority = _token(count, transition, registration, tokens.get("native"), tokens.get("analysis"))
         return _invalidation(scope, links, tokens), priority
 
     return live.response(request.app.state.change_hub, read)
@@ -1178,7 +1495,7 @@ def _invalidation(scope: dict, links: dict, tokens: dict) -> dict:
 
 @_source_read("exchange")
 async def _exchange_events(request: Request) -> Response:
-    source = _source_id(request)
+    source = await _available_source_id(request)
     _, location, _ = _leg_location(request)
     tokens = {}
 
@@ -1207,11 +1524,12 @@ async def _exchange_events(request: Request) -> Response:
 
 def routes() -> list[Route]:
     return [
-        Route(_PRODUCER, _create, methods=["POST"]),
-        Route(_PRODUCER + "/{phase_id}/capture", _append, methods=["PATCH"]),
-        Route(_PRODUCER + "/{phase_id}/ready", _ready, methods=["POST"]),
-        Route(_PRODUCER + "/{phase_id}/decision", _decision, methods=["GET"]),
-        Route(_PRODUCER + "/{phase_id}/cancel", _cancel, methods=["POST"]),
+        Route(_PRODUCER, _register, methods=["PUT"]),
+        Route(_REVIEWS, _create, methods=["POST"]),
+        Route(_REVIEWS + "/{phase_id}/capture", _append, methods=["PATCH"]),
+        Route(_REVIEWS + "/{phase_id}/ready", _ready, methods=["POST"]),
+        Route(_REVIEWS + "/{phase_id}/decision", _decision, methods=["GET"]),
+        Route(_REVIEWS + "/{phase_id}/cancel", _cancel, methods=["POST"]),
         Route("/api/sources/events", _catalogue_events, methods=["GET"]),
         Route("/api/sources", _catalogue_endpoint("sources"), methods=["GET"]),
         Route(_SOURCE + "/events", _catalogue_events, methods=["GET"]),
@@ -1228,6 +1546,11 @@ def routes() -> list[Route]:
         Route(_SESSION, _catalogue_endpoint("sessions", detail=True), methods=["GET"]),
         Route(_THREADS, _catalogue_endpoint("threads"), methods=["GET"]),
         Route(_THREAD, _catalogue_endpoint("threads", detail=True), methods=["GET"]),
+        Route(_SESSION + "/interactions", _session_interactions, methods=["GET"]),
+        Route(_SESSION + "/interactions/{interaction_id}", _native_detail_endpoint("interaction"), methods=["GET"]),
+        Route(_SESSION + "/flow", _session_flow, methods=["GET"]),
+        Route(_SESSION + "/entities", _native_list_endpoint("entities"), methods=["GET"]),
+        Route(_SESSION + "/entities/{entity_id}", _native_detail_endpoint("entity"), methods=["GET"]),
         Route(_SESSION + "/exchanges", _catalogue_endpoint("exchanges"), methods=["GET"]),
         Route(_THREAD + "/exchanges", _catalogue_endpoint("exchanges"), methods=["GET"]),
         Route(_EXCHANGE + "/events", _exchange_events, methods=["GET"]),
@@ -1239,6 +1562,14 @@ def routes() -> list[Route]:
         Route(_LEG + "/values/{value_id}", _content_endpoint("value"), methods=["GET"]),
         Route(_LEG + "/values/{value_id}/download", _content_endpoint("download"), methods=["GET"]),
         Route(_LEG + "/raw", _exchange_raw, methods=["GET"]),
+        Route(_CAPTURES, _catalogue_endpoint("captures"), methods=["GET"]),
+        Route(_SOURCE_CAPTURE, _source_capture, methods=["GET"]),
+        Route(_SOURCE_CAPTURE_LEG, _source_capture, methods=["GET"]),
+        Route(_SOURCE_CAPTURE_LEG + "/content", _content_endpoint("overview"), methods=["GET"]),
+        Route(_SOURCE_CAPTURE_LEG + "/content/items", _content_endpoint("items"), methods=["GET"]),
+        Route(_SOURCE_CAPTURE_LEG + "/content/items/{item_id}", _content_endpoint("item"), methods=["GET"]),
+        Route(_SOURCE_CAPTURE_LEG + "/values/{value_id}", _content_endpoint("value"), methods=["GET"]),
+        Route(_SOURCE_CAPTURE_LEG + "/values/{value_id}/download", _content_endpoint("download"), methods=["GET"]),
         Route(_SOURCE + "/diagnostics", _diagnostics, methods=["GET"]),
         Route(_SOURCE + "/diagnostics/{diagnostic_id}/reprocess", _capture_reprocess, methods=["POST"]),
         Route(_SOURCE + "/diagnostics/{diagnostic_id}", _diagnostic, methods=["GET"]),

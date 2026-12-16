@@ -42,26 +42,42 @@ _INPUTS = f"""
 _TIME = """
     min(created_at), max(updated_at)
 """
-_COUNTS = """
-    count(*), count(DISTINCT instance_id), count(DISTINCT (instance_id, exchange_id)),
+_CAPTURE_COUNTS = """
+    count(capture_id), count(DISTINCT (instance_id, exchange_id)) FILTER (WHERE capture_id IS NOT NULL),
     count(DISTINCT session_key), count(DISTINCT thread_key),
-    count(*) FILTER (WHERE completed_at IS NULL AND cancelled_at IS NULL),
-    count(*) FILTER (WHERE completed_at IS NOT NULL),
-    count(*) FILTER (WHERE cancelled_at IS NOT NULL),
-    count(*) FILTER (WHERE observation = 'stalled'),
-    count(*) FILTER (WHERE observation = 'timed_out'),
-    count(*) FILTER (WHERE status IS NULL),
-    count(*) FILTER (WHERE status = 'complete'),
-    count(*) FILTER (WHERE status IS NOT NULL AND status <> 'complete'),
-    count(*) FILTER (WHERE analysis = 'pending'),
-    count(*) FILTER (WHERE analysis = 'failed'),
-    count(*) FILTER (WHERE analysis = 'current')
+    count(capture_id) FILTER (WHERE completed_at IS NULL AND cancelled_at IS NULL),
+    count(capture_id) FILTER (WHERE completed_at IS NOT NULL),
+    count(capture_id) FILTER (WHERE cancelled_at IS NOT NULL),
+    count(capture_id) FILTER (WHERE observation = 'stalled'),
+    count(capture_id) FILTER (WHERE observation = 'timed_out'),
+    count(capture_id) FILTER (WHERE status IS NULL),
+    count(capture_id) FILTER (WHERE status = 'complete'),
+    count(capture_id) FILTER (WHERE status IS NOT NULL AND status <> 'complete'),
+    count(capture_id) FILTER (WHERE analysis = 'pending'),
+    count(capture_id) FILTER (WHERE analysis = 'failed'),
+    count(capture_id) FILTER (WHERE analysis = 'current')
 """
 _GROUPS = {
-    "sources": "source_id",
     "sessions": "session_key",
     "threads": "thread_key",
 }
+_GROUP_ORDER = "latest DESC, id"
+_SOURCE_GROUP_ORDER = "latest DESC NULLS LAST, id"
+_SOURCE_GROUPS = f"""
+    inputs AS ({_INPUTS}), members AS (
+        SELECT source_id, instance_id FROM inputs
+        UNION
+        SELECT source_id, instance_id FROM capture_source_instances
+        WHERE (%(source)s::text IS NULL OR source_id = %(source)s)
+    ), activity AS (
+        SELECT source_id, max(updated_at) AS latest FROM inputs GROUP BY source_id
+    ), grouped AS (
+        SELECT members.source_id AS id, activity.latest, count(*) AS instances
+        FROM members LEFT JOIN activity USING (source_id)
+        GROUP BY members.source_id, activity.latest
+    )
+"""
+
 _HARNESS_CLAIMS = """
     WITH claims AS (
         SELECT CASE WHEN lower(matches[1]) LIKE 'codex%%' THEN 'codex'
@@ -83,11 +99,11 @@ _HARNESS_CLAIMS = """
 
 
 def _summary(row: tuple) -> dict:
-    first, last, captures, instances, exchanges, sessions, threads, opened, complete, cancelled, stalled, timed_out, *status = row
+    first, last, instances, captures, exchanges, sessions, threads, opened, complete, cancelled, stalled, timed_out, *status = row
     parsing_pending, parsed, parsing_other, analysis_pending, analysis_failed, analysis_current = status
     return {
-        "first_observed_at": first.isoformat(),
-        "last_observed_at": last.isoformat(),
+        "first_observed_at": first.isoformat() if first is not None else None,
+        "last_observed_at": last.isoformat() if last is not None else None,
         "counts": {
             "captures": captures, "producer_instances": instances, "exchanges": exchanges,
             "sessions": sessions, "threads": threads,
@@ -150,28 +166,65 @@ class Browse:
             self.params,
         )
 
+    def registration_state(self) -> tuple[int, int]:
+        return self.tx.fetch_one(
+            """
+            SELECT count(*), COALESCE(bit_xor(hashtextextended(row_to_json(registration)::text, 0)), 0)
+            FROM capture_source_instances registration
+            WHERE (%(source)s::text IS NULL OR source_id = %(source)s)
+            """,
+            self.params,
+        )
+
+    def _source_groups(self, limit: int, offset: int) -> list[dict]:
+        rows = self.tx.fetch_all(
+            f"""
+            WITH {_SOURCE_GROUPS}, page AS (
+                SELECT * FROM grouped
+                ORDER BY {_SOURCE_GROUP_ORDER} LIMIT %(limit)s OFFSET %(offset)s
+            )
+            SELECT page.id, registration.display_name, {_TIME},
+                   page.instances, {_CAPTURE_COUNTS}
+            FROM page
+            LEFT JOIN inputs ON inputs.source_id = page.id
+            LEFT JOIN LATERAL (
+                SELECT display_name FROM capture_source_instances
+                WHERE source_id = page.id
+                ORDER BY registered_at DESC, instance_id LIMIT 1
+            ) registration ON true
+            GROUP BY page.id, page.latest, page.instances, registration.display_name
+            ORDER BY {_SOURCE_GROUP_ORDER}
+            """,
+            self.params | {"limit": limit, "offset": offset},
+        )
+        return [
+            {"id": identifier, "reported_id": identifier, "registered_name": display_name} | _summary(tuple(values))
+            for identifier, display_name, *values in rows
+        ]
+
     def groups(self, kind: str, limit: int, offset: int) -> list[dict]:
+        if kind == "sources":
+            return self._source_groups(limit, offset)
         key = _GROUPS[kind]
-        field = {"sessions": "session_id", "threads": "thread_id"}.get(kind)
+        field = {"sessions": "session_id", "threads": "thread_id"}[kind]
         params = self.params | {"limit": limit, "offset": offset, "field": field}
         # Only pre-publication rows need decoding after grouping and paging.
-        label = "page.id" if field is None else "label.reported_context->'reported_identity'->>%(field)s"
-        legacy = "NULL" if field is None else "CASE WHEN label.reported_context IS NULL THEN label.content END"
-        labels_join = "" if field is None else "LEFT JOIN capture_interpretations label ON label.capture_id = page.representative"
         rows = self.tx.fetch_all(
             f"""
             WITH inputs AS ({_INPUTS}), page AS (
                 SELECT {key} AS id, max(updated_at) AS latest, min(context_id::text)::uuid AS representative,
-                       {_TIME}, {_COUNTS}
+                       {_TIME}, count(DISTINCT instance_id), {_CAPTURE_COUNTS}
                 FROM inputs WHERE {key} IS NOT NULL GROUP BY {key}
-                ORDER BY latest DESC, id LIMIT %(limit)s OFFSET %(offset)s
+                ORDER BY {_GROUP_ORDER} LIMIT %(limit)s OFFSET %(offset)s
             )
-            SELECT page.*, {label}, {legacy}
-            FROM page {labels_join} ORDER BY latest DESC, id
+            SELECT page.*, label.reported_context->'reported_identity'->>%(field)s,
+                   CASE WHEN label.reported_context IS NULL THEN label.content END
+            FROM page LEFT JOIN capture_interpretations label ON label.capture_id = page.representative
+            ORDER BY {_GROUP_ORDER}
             """,
             params,
         )
-        return [
+        items = [
             {
                 "id": identifier.hex if isinstance(identifier, UUID) else identifier,
                 "reported_id": json.loads(legacy_content)["reported_identity"].get(field)
@@ -179,6 +232,114 @@ class Browse:
             } | _summary(tuple(values))
             for identifier, _, _, *values, reported, legacy_content in rows
         ]
+        if kind == "threads" and items:
+            self._add_thread_labels(items)
+        return items
+
+    def restore_group_offset(self, kind: str, selected: str | UUID, offset: int, limit: int) -> int:
+        ordering = _SOURCE_GROUP_ORDER if kind == "sources" else _GROUP_ORDER
+        ctes = _SOURCE_GROUPS
+        if kind != "sources":
+            key = _GROUPS[kind]
+            ctes = f"""
+                inputs AS ({_INPUTS}), grouped AS (
+                    SELECT {key} AS id, max(updated_at) AS latest
+                    FROM inputs WHERE {key} IS NOT NULL GROUP BY {key}
+                )
+            """
+        row = self.tx.fetch_one(
+            f"""
+            WITH {ctes}, ranked AS (
+                SELECT id, row_number() OVER (ORDER BY {ordering}) - 1 AS position FROM grouped
+            )
+            SELECT position FROM ranked WHERE id = %(selected)s
+            """,
+            self.params | {"selected": selected},
+        )
+        if row is None:
+            return 0
+        position, = row
+        return offset if offset <= position < offset + limit else (position // limit) * limit
+
+    def _add_thread_labels(self, items: list[dict]) -> None:
+        # Read all captured claims for the page's threads. A later turn may
+        # provide the name or parent that was absent on the representative.
+        rows = self.tx.fetch_all(
+            f"""
+            WITH inputs AS ({_INPUTS}), contexts AS (
+                SELECT DISTINCT thread_key, context_id FROM inputs WHERE thread_key = ANY(%(keys)s)
+            ), identities AS (
+                SELECT contexts.thread_key, COALESCE(label.reported_context, convert_from(label.content, 'UTF8')::jsonb)
+                    ->'reported_identity' AS identity
+                FROM contexts JOIN capture_interpretations label ON label.capture_id = contexts.context_id
+            ), claims AS (
+                SELECT thread_key, CASE WHEN btrim(identity->>'agent_name') <> ''
+                           THEN identity->>'agent_name' END AS agent_name,
+                       CASE WHEN btrim(identity->>'parent_thread_id') <> ''
+                             AND identity->>'parent_thread_id' <> identity->>'thread_id'
+                           THEN identity->>'parent_thread_id' END AS parent_thread_id
+                FROM identities
+            )
+            SELECT thread_key,
+                   CASE WHEN count(DISTINCT agent_name) = 1 THEN min(agent_name) END,
+                   CASE WHEN count(DISTINCT parent_thread_id) = 1 THEN min(parent_thread_id) END
+            FROM claims GROUP BY thread_key
+            """,
+            self.params | {"keys": [UUID(item["id"]) for item in items]},
+        )
+        by_id = {identifier.hex: (agent_name, parent) for identifier, agent_name, parent in rows}
+        for item in items:
+            agent_name, parent = by_id.get(item["id"], (None, None))
+            if agent_name is not None:
+                item["agent_name"] = agent_name
+            if parent is not None:
+                item["parent_thread_id"] = parent
+
+    def captures_page_state(self) -> tuple[int, int]:
+        # The cursor depends on exchange order and membership. Saving a
+        # counterpart or interpreting a phase leaves the exchange on its page.
+        return self.tx.fetch_one(
+            """
+            WITH exchanges AS (
+                SELECT instance_id, exchange_id, min(created_at) AS first_observed
+                FROM capture_inputs WHERE source_id = %(source)s
+                GROUP BY instance_id, exchange_id
+            )
+            SELECT count(*), COALESCE(bit_xor(hashtextextended(row_to_json(exchanges)::text, 0)), 0)
+            FROM exchanges
+            """,
+            self.params,
+        )
+
+    def captures(self, limit: int, offset: int) -> tuple[list[dict], int]:
+        rows = self.tx.fetch_all(
+            f"""
+            WITH inputs AS ({_INPUTS}), exchanges AS (
+                SELECT instance_id, exchange_id, min(created_at) AS first_observed, max(updated_at),
+                       bool_or(phase = 'request') AS request_saved,
+                       bool_or(phase = 'response') AS response_saved,
+                       bool_or(phase = 'request' AND native_leg) AS native_request,
+                       bool_or(phase = 'response' AND native_leg) AS native_response,
+                       max(observation) AS response_state
+                FROM inputs
+                GROUP BY instance_id, exchange_id
+            )
+            SELECT *, count(*) OVER ()
+            FROM exchanges
+            ORDER BY first_observed DESC, instance_id, exchange_id
+            LIMIT %(limit)s OFFSET %(offset)s
+            """,
+            self.params | {"limit": limit, "offset": offset},
+        )
+        return [
+            {
+                "producer_instance_id": instance, "reported_id": exchange,
+                "first_observed_at": first.isoformat(), "last_observed_at": last.isoformat(),
+                "phases": phases(request, response, native_request, native_response),
+                "response_state": state or "waiting",
+            }
+            for instance, exchange, first, last, request, response, native_request, native_response, state, _ in rows
+        ], rows[0][-1] if rows else 0
 
     def exchanges(self, limit: int, offset: int) -> list[dict]:
         rows = self.tx.fetch_all(
@@ -186,7 +347,7 @@ class Browse:
             WITH inputs AS ({_INPUTS})
             SELECT session_key, thread_key, exchange_key, instance_id, exchange_id,
                    min(created_at) FILTER (WHERE phase = 'request') AS request_time,
-                   {_TIME}, {_COUNTS},
+                   {_TIME}, count(DISTINCT instance_id), {_CAPTURE_COUNTS},
                    bool_or(phase = 'request'), bool_or(phase = 'response'), max(observation),
                    bool_or(phase = 'request' AND native_leg), bool_or(phase = 'response' AND native_leg),
                    max(native_interaction_id)

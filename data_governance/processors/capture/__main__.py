@@ -12,23 +12,30 @@ from uuid import UUID
 
 from data_governance import db
 from data_governance.capture_source import maintenance, retention
+from data_governance.capture_source.config import valid_source_id
 from data_governance.capture_source.interpretation import configured_limits
-from data_governance.capture_source.protocol import SOURCE_ID, CaptureError
+from data_governance.capture_source.protocol import CaptureError
 from data_governance.db.schema_version import check_schema_version
 
 from . import driver
+
+
+def _source_id(value: str) -> str:
+    if not valid_source_id(value):
+        raise argparse.ArgumentTypeError("expected a Source ID")
+    return value
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     actions = parser.add_subparsers(dest="action")
     retract = actions.add_parser("retract", help="Withdraw the entire exchange containing a capture phase.")
-    retract.add_argument("source", choices=[SOURCE_ID])
+    retract.add_argument("source", type=_source_id)
     retract.add_argument("capture_id", type=UUID, help="Capture phase UUID from Source diagnostics.")
     rebuild = actions.add_parser("rebuild", help="Rebuild the Source's native contributions from retained captures.")
-    rebuild.add_argument("source", choices=[SOURCE_ID])
+    rebuild.add_argument("source", type=_source_id)
     cleanup = actions.add_parser("cleanup", help="Remove original bytes and the parsed view of one capture phase.")
-    cleanup.add_argument("source", choices=[SOURCE_ID])
+    cleanup.add_argument("source", type=_source_id)
     cleanup.add_argument("capture_id", type=UUID, help="Capture phase UUID from Source diagnostics.")
     cleanup.add_argument(
         "--metadata", action="store_true",

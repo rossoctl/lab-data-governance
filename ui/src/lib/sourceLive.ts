@@ -1,5 +1,5 @@
-import { useEffect, useState, useSyncExternalStore } from 'react';
-import { type Query, type QueryFilters, useQueryClient } from '@tanstack/react-query';
+import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
+import { notifyManager, type Query, type QueryFilters, useQueryClient } from '@tanstack/react-query';
 
 type Notice = { change_token: string; tokens?: Record<string, string>; links: Record<string, string> };
 type Mode = 'Live' | 'Reconnecting' | 'Polling';
@@ -13,15 +13,21 @@ function livePath(query: Query): string | undefined {
 function changesView(path: string, base: string, notice: Notice, previous?: Notice): boolean {
   const changed = (name: string) => !previous?.tokens || !notice.tokens || notice.tokens[name] !== previous.tokens[name];
   if (path !== base && !path.startsWith(base + '/')) return false;
-  if (base.includes('/exchanges/')) {
+  const exchangePath = /^\/api\/sources\/[^/]+\/sessions\/[^/]+\/threads\/[^/]+\/exchanges\//;
+  if (exchangePath.test(base)) {
     if (notice.links.current || path === base) return Boolean(notice.links.current) || changed('metadata');
     const tail = path.slice(base.length + 1);
     const phase = tail.split('/')[0];
     if (tail.includes('/content')) return changed(phase + '_content');
     return changed(phase) || changed(phase + '_analysis');
   }
-  if (path.includes('/exchanges/')) return false;
-  if (path.includes('/analysis/')) return changed('analysis') || changed('native');
+  if (exchangePath.test(path)) return false;
+  if (/^\/api\/sources\/[^/]+\/(interactions|entities)\/[^/]+\/analysis\//.test(path)) {
+    return changed('analysis') || changed('native');
+  }
+  if (/^\/api\/sources\/[^/]+\/sessions\/[^/]+\/(interactions|entities|flow)(\/|$)/.test(path)) {
+    return changed('native') || changed('metadata');
+  }
   if (/^\/api\/sources\/[^/]+\/(interactions|entities)(\/|$)/.test(path)) return changed('native');
   return changed('metadata') || (path === base && changed('native'));
 }
@@ -30,9 +36,11 @@ export function useSourceLive(source: string, exchange?: string) {
   const client = useQueryClient();
   const [mode, setMode] = useState<Mode>('Reconnecting');
   const cache = client.getQueryCache();
+  const subscribe = useCallback((listener: () => void) =>
+    cache.subscribe(notifyManager.batchCalls(listener)), [cache]);
 
   const status = useSyncExternalStore(
-    listener => cache.subscribe(listener),
+    subscribe,
     () => {
       let last = 0;
       let fetching = false;

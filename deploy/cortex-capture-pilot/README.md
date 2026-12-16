@@ -8,10 +8,11 @@ available during the isolated preview.
 
 The Codex image supplies the provider configuration and `harness-shell`.
 Set the provider hostname and the Kubernetes Secret resource name for your
-installation when rendering the pod. Each Cortex startup creates a fresh
-instance ID in the DG capture URL. Pod volumes retain Codex sessions and the
-Cortex CA across a sidecar container restart. The containers share the public
-trust bundle and current producer ID.
+installation when rendering the pod. Each Cortex startup registers a fresh
+producer instance under the stable Source ID before it starts accepting captures.
+Pod volumes retain Codex sessions and the Cortex CA across a sidecar container
+restart. The containers share the public trust bundle and current producer
+identity.
 
 ## Build and start
 
@@ -34,7 +35,7 @@ pilot_dir=deploy/cortex-capture-pilot
 pilot_build=$(mktemp -d)
 cp "$pilot_dir/Containerfile" "$pilot_dir/launch-cortex.py" "$pilot_build/"
 cp "$CORTEX_BINARY" "$pilot_build/cortex"
-pilot_image=localhost/cortex:dg-capture-1d789d2072fd
+pilot_image=localhost/cortex:dg-capture-1d789d2072fd-registration
 podman build --pull=never --build-arg "CORTEX_RUNTIME=$CORTEX_RUNTIME" \
     -t "$pilot_image" "$pilot_build"
 podman save -o "$pilot_build/cortex.tar" "$pilot_image"
@@ -55,6 +56,42 @@ testing. A targeted NetworkPolicy admits the pilot pods to the existing DG
 API service on TCP 8080, alongside the existing browser route. The direct
 producer URL is plain HTTP to the DG service DNS name and the producer uses
 HTTP/1.1.
+
+## Register Cortex Sources
+
+Each rendered pod uses its hostname as its Source ID by default. The hostname
+is the pod name in this pilot and stays the same across container restarts.
+Use `--source-id` when the source must keep its identity across replacements
+with different pod names or when it owns existing capture history. Source IDs
+use lowercase letters, numbers, and internal hyphens, up to 63 characters.
+The ID `events` is reserved. Use `--display-name` to supply a name for the
+Sources screen. The launcher uses the pod name when no name is supplied.
+
+The launcher registers with `PUT /api/v1/sources/<source-id>/instances/<instance-id>`
+using `{"display_name":"<name>"}`. A successful HTTP 200 or 201 echoes the
+source and instance IDs. The Source appears in DG before its first capture.
+The human-review plugin sends captures beneath the same URL. The launcher
+retries transient startup failures with the same instance ID and exits if
+registration is rejected or the startup retries run out. After startup,
+`/run/pilot/producer.json` contains the current source and instance IDs.
+
+Deploy the registration-capable DG API before switching producer images. For
+an existing bare pod that owns the legacy `cortex` history, retain `cortex` as
+its explicit Source ID. For future manifests pass `--source-id cortex` to
+`render.py`. To upgrade a running bare pod by changing only its Cortex image,
+derive a variant from the same launcher image with `ENV DG_CAPTURE_SOURCE_ID=cortex`.
+Load that variant into Kind and set the `cortex` container image on the existing
+pod to preserve its `emptyDir` volumes. Use the stock launcher image for pods
+that should register under their own names. The launcher accepts
+`DG_CAPTURE_SOURCE_ID` and `DG_CAPTURE_SOURCE_DISPLAY_NAME` as image or
+container environment defaults. Explicit launcher arguments take precedence.
+
+An explicit `DG_CORTEX_SOURCE_NAMES` map entry on the API overrides a sender's
+display name. The map also supports older direct clients that do not register.
+New senders can register any valid, unused Source ID without adding a map entry.
+
+The pilot’s agreed navigation and capture-panel behavior are described in the
+[source and session UI design](source-session-ui.md).
 
 ## Isolated preview
 
@@ -80,6 +117,8 @@ the Codex/Cortex pod with `--dg-service dg399-preview-api` and an unused pilot
 pod name. Use `--origin http://127.0.0.1:18080` with `smoke.py` and open
 `http://127.0.0.1:18080/ui/` where the port-forward is running. Restart the
 preview port-forward after replacing the preview API pod.
+For a preview with legacy clients, export `DG_CORTEX_SOURCE_NAMES` before
+running the renderer to carry the optional API map into the preview deployment.
 
 For browser and classifier acceptance, build the API image with the matching
 Source UI and build the classifier image with the offline model. Use the same
@@ -134,8 +173,10 @@ Set `DG_ORIGIN` to your DG read origin, such as `http://127.0.0.1:18080`
 for the preview or `http://127.0.0.1:8080` for a locally available DG service.
 The smoke check sends one synthetic marker prompt through the configured
 provider, compares Codex's reply, and verifies the automatic permissions,
-paired diagnostic IDs, response EOF, and Raw lengths and hashes. Its output
-contains only synthetic evidence and public read links.
+paired diagnostic IDs, response EOF, and Raw lengths and hashes. It reads the
+current source and instance IDs from the pod. Use `--source-id` to check an
+expected source or supply the ID for a legacy launcher with a custom source.
+Its output contains only synthetic evidence and public read links.
 
 Record the pilot's instance and thread from the smoke result. For the
 isolated preview, restart its API and worker, wait for both rollouts, and
@@ -154,9 +195,10 @@ To restart just Cortex, run
 Wait until the Cortex restart count increases, the pod is Ready, and
 `/run/pilot/instance` contains a different ID. Then run
 `python3 deploy/cortex-capture-pilot/smoke.py codex-cortex-pilot-a --origin "$DG_ORIGIN" --resume <thread-id>`.
-The same Codex thread should report the new producer instance. Run another
-pilot pod for a second independent thread. Use each synthetic pod's instance
-ID to filter DG API access logs when checking HTTP/1.1 and control statuses.
+The same Codex thread should report the new producer instance under the same
+Source ID. Run another pilot pod for a second independent thread. Use each
+synthetic pod's source and instance IDs to filter DG API access logs when
+checking HTTP/1.1 and control statuses.
 
 When finished, delete the disposable pilot pods by their explicit names and
 their rendered NetworkPolicy from `data-governance`. The preview policy is
@@ -166,7 +208,8 @@ their rendered NetworkPolicy from `data-governance`. The preview policy is
 
 Use the matching DG capture-worker environment with `DATABASE_URL` pointing
 to the intended database. Copy a capture UUID from the Cortex Source
-diagnostics. Either phase's UUID selects the whole exchange.
+diagnostics. Either phase's UUID selects the whole exchange. Supply its
+stable Source ID in place of `cortex` for a named producer.
 
 ```sh
 python -m data_governance.processors.capture retract cortex <capture-uuid>
@@ -191,7 +234,7 @@ the Source detail links.
 Use the capture worker's database and response-window configuration. Set
 `RISK_INHERITED_LABELS` to the mode used by the risk worker, so cleanup checks
 the same correction work. Copy the exact phase UUID from Cortex Source
-diagnostics.
+diagnostics and use that Source's stable ID.
 
 ```sh
 python -m data_governance.processors.capture cleanup cortex <capture-uuid>

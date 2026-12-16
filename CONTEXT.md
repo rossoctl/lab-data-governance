@@ -32,6 +32,38 @@ beyond the shared id; "tree shape" is derived from `parent_id` links at query
 time.
 _Avoid_: "request", "session" — those imply semantics v1 does not assign.
 
+**Capture source** (shown as *Source*)
+
+A system with its own stable identity that sends captures to Data Governance.
+For example, a Cortex source can report a harness’s exchanges with an LLM.
+Several sources can share the Cortex type. A source keeps its identity across
+restarts, replacement under the same source ID, and display-name changes.
+
+**Session** (capture)
+
+The activity reported under one session identity within a **Capture source**.
+A session can contain several **Threads**, including those used by subagents.
+
+**Thread** (capture)
+
+The **Exchanges** reported under one thread identity within a **Session**. A
+subagent can resume its original thread for a later turn.
+
+**Exchange** (capture)
+
+One request and its corresponding response from a producer at a **Capture source**.
+DG can identify the exchange from either side, even before it knows the **Session** or **Thread**.
+
+**Capture phase**
+
+The request or response side of an **Exchange**. Each side can arrive first or remain unobserved.
+
+**Tool declaration** (capture)
+
+Evidence that a tool was offered to the model. A tool is *declared only* within
+a **Capture source** or **Session** when that scope contains a declaration and
+no observed call to the tool.
+
 **Standalone CONNECT trace**:
 A **Trace** consisting only of an opaque outbound CONNECT tunnel exchange that
 arrived without causal context. It proves that a TCP tunnel to a destination was
@@ -1235,4 +1267,5 @@ usable by non-UI consumers.
   (an **Entity** natural key in **Lineage metadata**). Unrelated to a `spans`
   row's `service_name` or to `Entity.kind = service`. Also distinct from the
   deferred reverse map (`payload → persisting entity`), which is about where
-  content was *stored*, not where it came from.
+  content was *stored*, not where it came from. In the Sources UI, a
+  **Capture source** is where the activity was captured.

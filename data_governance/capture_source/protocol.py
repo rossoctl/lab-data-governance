@@ -10,11 +10,11 @@ import re
 from dataclasses import dataclass
 from urllib.parse import unquote_plus, urlsplit
 
-SOURCE_ID = "cortex"
 REQUEST_BYTES = 32 << 20
 RESPONSE_BYTES = 10 << 20
 METADATA_BYTES = 64 << 10
 CANCEL_REASON_CHARS = 1024
+SOURCE_DISPLAY_NAME_CHARS = 256
 IDENTIFIER = re.compile(r"[A-Za-z0-9_.-]{1,128}")
 _HEADER_NAME = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
 _CREDENTIAL_PARTS = {
@@ -85,6 +85,17 @@ def _usable_text(value: object) -> bool:
 def _require_text(value: object, limit: int, code: str, *, required: bool = False) -> None:
     if not _usable_text(value) or len(value) > limit or (required and not value):
         raise CaptureError(code)
+
+
+def registration_display_name(payload: dict) -> str:
+    if payload.keys() != {"display_name"}:
+        raise CaptureError("invalid_envelope")
+    value = payload["display_name"]
+    _require_text(value, SOURCE_DISPLAY_NAME_CHARS, "invalid_display_name")
+    name = value.strip()
+    if not name:
+        raise CaptureError("invalid_display_name")
+    return name
 
 
 def _credential_name(name: str) -> bool:

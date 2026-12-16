@@ -162,6 +162,10 @@ body {
   margin: 0;
 }
 
+.dg-session-guide {
+  color: var(--dg-color-muted);
+}
+
 .dg-mono {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
 }
@@ -1528,4 +1532,95 @@ tr[data-dg-track='lit'] > td:first-child {
 .dg-track-picker__foot {
   margin-top: 0.5rem;
   text-align: right;
+}
+
+.dg-catalogue {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) clamp(17rem, 28%, 24rem);
+  align-items: start;
+  gap: var(--pf-v5-global--spacer--lg);
+}
+
+.dg-catalogue-list {
+  min-width: 0;
+}
+
+.dg-source-view-title {
+  overflow-wrap: anywhere;
+}
+
+.dg-source-view-nav a[aria-current='page'] {
+  color: var(--pf-v5-global--Color--100);
+  font-weight: var(--pf-v5-global--FontWeight--bold);
+  text-decoration: underline;
+  text-underline-offset: 0.25em;
+}
+
+/* Both grid tracks stay in place as details open so a second click hits the
+   same cell, including on the right edge of the table. */
+.dg-catalogue-row {
+  cursor: pointer;
+}
+
+.dg-catalogue-row:hover:not([data-dg-selected]) {
+  background: var(--dg-surface-card);
+}
+
+.dg-catalogue-row .pf-v5-c-button {
+  max-inline-size: 100%;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+
+.dg-catalogue-row[data-dg-selected] .pf-v5-c-button {
+  color: var(--pf-v5-global--Color--100);
+  text-decoration: underline;
+}
+
+.dg-catalogue-row time {
+  font-variant-numeric: tabular-nums;
+}
+
+.dg-catalogue-panel {
+  position: sticky;
+  inset-block-start: var(--pf-v5-global--spacer--md);
+  padding: var(--pf-v5-global--spacer--md);
+  background: var(--dg-surface-panel);
+  border: 1px solid var(--dg-border);
+  border-radius: var(--pf-v5-global--BorderRadius--sm);
+  overflow-wrap: anywhere;
+}
+
+.dg-catalogue-panel-heading {
+  display: flex;
+  align-items: start;
+  justify-content: space-between;
+  gap: var(--pf-v5-global--spacer--sm);
+  margin-block-end: var(--pf-v5-global--spacer--md);
+}
+
+.dg-catalogue-panel-heading > .pf-v5-c-button {
+  flex-shrink: 0;
+  --pf-v5-c-button--PaddingTop: 0;
+  --pf-v5-c-button--PaddingBottom: 0;
+}
+
+.dg-catalogue-panel-heading > .pf-v5-c-button:only-child {
+  margin-inline-start: auto;
+}
+
+.dg-catalogue-loading {
+  display: grid;
+  gap: var(--pf-v5-global--spacer--sm);
+}
+
+@media (max-width: 767px) {
+  .dg-catalogue {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .dg-catalogue-panel {
+    position: static;
+    scroll-margin-block: var(--pf-v5-global--spacer--md);
+  }
 }
