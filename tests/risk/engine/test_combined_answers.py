@@ -155,3 +155,46 @@ def test_a_legacy_block_reads_its_rules_origins_by_their_prefix(monkeypatch) -> 
     assert block.rule_origins == {"org/R1": "written", "DG-001": "operator"}
     assert written.quoted(block.triggered_rules, block.rule_sentences, block.rule_origins) == [
         "Personal data stays inside."]
+
+
+class _Scripted:
+    """An OPA that gives *answers* in order, each ``(enforcement, version, revision)``."""
+
+    def __init__(self, *answers):
+        self.answers, self.calls = list(answers), 0
+
+    def evaluate(self, *, interaction_id, opa_input):
+        from sentry.data_rules.opa import OpaDecision
+
+        enforcement, version, revision = self.answers[self.calls]
+        self.calls += 1
+        rules = ["DG-001"] if enforcement == "block" else ["0000"]
+        return OpaDecision(risk_level="high" if enforcement == "block" else "low", enforcement_type=enforcement,
+                           allowed_actions=[], explanation=None, triggered_rules=rules, confidence=1.0,
+                           policy_version=version, policy_revision=revision)
+
+
+def test_retries_of_an_unknown_revision_never_replace_an_observed_block(monkeypatch) -> None:
+    """#420 review 5, 1: with written policies off, a legacy operator module states a version and no revision. The
+    first pair disagrees (v1 blocks, v2 allows); the two retries state v2 and no revision, so they agree in what they
+    state, yet are not known to come from one policy: they never replace the first pair. Every answer is combined,
+    the block stands, and the decision is not cached."""
+    from data_governance.risk import config
+
+    monkeypatch.setattr(config, "WRITTEN_POLICIES", False)
+    opa = _Scripted(("block", "v1", None), ("allow", "v2", None), ("allow", "v2", None), ("allow", "v2", None))
+    decision = compute._ask_inputs(opa, "ix", ({"verified": 1}, {"by_host": 1}))
+    assert opa.calls == 4
+    assert decision.enforcement_type == "block" and decision.triggered_rules == ["DG-001"]
+    assert decision.policy_versions == ("v1", "v2") and not decision.cacheable
+
+
+def test_retries_of_one_known_revision_are_the_decision(monkeypatch) -> None:
+    """#420 review 5, 1: retries that state one revision come from one compiled policy, the one now served: they are
+    the decision, cached."""
+    from data_governance.risk import config
+
+    monkeypatch.setattr(config, "WRITTEN_POLICIES", False)
+    opa = _Scripted(("block", "v1", "r1"), ("allow", "v2", "r2"), ("allow", "v2", "r2"), ("allow", "v2", "r2"))
+    decision = compute._ask_inputs(opa, "ix", ({"verified": 1}, {"by_host": 1}))
+    assert decision.enforcement_type == "allow" and decision.cacheable

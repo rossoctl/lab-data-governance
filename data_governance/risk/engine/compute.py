@@ -409,7 +409,9 @@ def _ask_inputs(opa_client: OpaClient, interaction_id: str, inputs: _Inputs) -> 
     ``policy_version`` or ``policy_revision`` values (a publication between the requests; the
     revision tells apart two policies that state one version), both are asked again
     once. Each answer is kept as it arrives (#420 review 3, 1): when both are answered and
-    name one revision, they are the decision; otherwise every answer received, the first two
+    state one known revision (:func:`_one_revision`), they are the decision; otherwise (one
+    failed, they still differ, or they state no revision: #420 review 5, 1) every answer
+    received, the first two
     and whichever of the second two came back, is combined (:func:`_combined`: the stricter of
     each field, every version recorded), not cached, so a block any of them gave stands."""
     verified, by_host = inputs
@@ -426,7 +428,10 @@ def _ask_inputs(opa_client: OpaClient, interaction_id: str, inputs: _Inputs) -> 
         return _combined(decision, other)  # cached only when the revision is known (_one_revision)
     again_verified = _try_ask(opa_client, interaction_id, verified)
     again_by_host = _try_ask(opa_client, interaction_id, by_host)
-    if again_verified is not None and again_by_host is not None and _same_statement([again_verified, again_by_host]):
+    # The retries replace the first answers only when they are known to come from one compiled
+    # policy (_one_revision): two retries that state one version and no revision (a legacy
+    # operator module) may still come from two, so every answer is kept (#420 review 5, 1).
+    if again_verified is not None and again_by_host is not None and _one_revision([again_verified, again_by_host]):
         return _combined(again_verified, again_by_host)
     retried = tuple(a for a in (again_by_host, again_verified) if a is not None)
     return dataclasses.replace(_combined(decision, other, retried), cacheable=False)
