@@ -397,3 +397,18 @@ def test_a_reinstall_that_would_change_the_mode_is_refused_without_the_flag(sand
     again = sandbox.run("component", "reinstall", "--no-build")
     assert again.returncode == 0, again.stdout + again.stderr
     assert sandbox.state()[SETTINGS]["data"]["RISK_WRITTEN_POLICIES"] == "on" and not _opa_loads_disk(sandbox)
+
+
+def test_status_reports_possible_unconfirmed_misclassifications_apart(sandbox):
+    """#433 review 2, gap 2: the weaker count (a qualified written-format rule recorded as an operator's with no
+    stored sentence) is printed as possible and unconfirmed, with --include-possible on its recovery."""
+    _install(sandbox)
+    result = sandbox.run("component", "status", FAKE_ORIGIN_POSSIBLE="2")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "possible, unconfirmed misclassified written rules: 2 record(s)" in result.stdout
+    assert "this database may hold misclassified written rules" not in result.stdout
+    assert ("kubectl --context test-registry -n data-governance exec deployment/data-governance-ui -- "
+            "python -m data_governance.risk.origin_recovery reclassify --yes --include-possible") in result.stdout
+    both = sandbox.run("component", "status", FAKE_ORIGIN_SUSPECTS="3", FAKE_ORIGIN_POSSIBLE="2")
+    assert "may hold misclassified written rules: 3 record(s)" in both.stdout
+    assert "possible, unconfirmed misclassified written rules: 2 record(s)" in both.stdout

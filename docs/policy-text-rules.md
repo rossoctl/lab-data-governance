@@ -485,6 +485,18 @@ which records these are on its own; it finds them, and recovers them when the op
   kubectl --context "$DG_KUBE_CONTEXT" -n <ns> exec deployment/data-governance-ui -- \
       python -m data_governance.risk.origin_recovery reclassify --yes
   ```
+- **Possible, unconfirmed (#433 review 2, gap 2).** The evidence above needs the stored sentence. A record can
+  hold the same `operator` origin for a fired rule with the qualified written format and no sentence stored for it
+  (a sentence that was never stored); it may be a misclassified written rule, but an operator's catalogue rule
+  with that id looks the same. `check` prints that count apart, `MISCLASSIFIED_WRITTEN_SUSPECTS=N` for the evidenced
+  set and `MISCLASSIFIED_WRITTEN_POSSIBLE=M` for this one, and status warns of it as "possible, unconfirmed".
+  `reclassify --yes` changes only the evidenced set; once you have confirmed that none of the possible ones is an
+  operator's rule either, add `--include-possible` to record those as written too:
+
+  ```sh
+  kubectl --context "$DG_KUBE_CONTEXT" -n <ns> exec deployment/data-governance-ui -- \
+      python -m data_governance.risk.origin_recovery reclassify --yes --include-possible
+  ```
 
 ### Publishing an edited operator catalogue (#433 review, 10)
 

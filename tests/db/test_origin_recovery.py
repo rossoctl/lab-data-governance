@@ -71,19 +71,51 @@ def test_a_database_that_ran_e53f09a_is_found_and_only_on_confirmation_recovered
     assert got["ix-unquoted"] == {"agent/team1:qa-bot/R2": "operator"}
 
 
+def test_the_possible_set_is_counted_apart_and_reclassified_only_when_asked(e53f09a_database: str) -> None:
+    """#433 review 2, gap 2: a qualified written-format rule recorded as an operator's with no stored sentence is
+    possible, unconfirmed: counted on its own, left by reclassify, and changed with include_possible."""
+    from data_governance.risk import origin_recovery
+
+    dsn = e53f09a_database
+    with psycopg.connect(dsn, autocommit=True) as conn:
+        assert origin_recovery.count_suspects(conn) == 1
+        assert origin_recovery.count_possible(conn) == 1
+        assert origin_recovery.reclassify(conn) == 1
+        assert _origins(dsn)["ix-unquoted"] == {"agent/team1:qa-bot/R2": "operator"}
+        assert (origin_recovery.count_suspects(conn), origin_recovery.count_possible(conn)) == (0, 1)
+        assert origin_recovery.reclassify(conn, size=1, include_possible=True) == 1
+        assert (origin_recovery.count_suspects(conn), origin_recovery.count_possible(conn)) == (0, 0)
+    got = _origins(dsn)
+    assert got["ix-unquoted"] == {"agent/team1:qa-bot/R2": "written"}
+    assert got["ix-qualified"] == {"agent/team1:qa-bot/R1": "written", "DG-001": "operator"}
+    assert got["ix-bare"] == {"agent/qa-bot/R1": "written"}
+
+
 def test_the_command_changes_nothing_without_yes(e53f09a_database: str, monkeypatch, capsys) -> None:
     from data_governance.risk import origin_recovery
 
     monkeypatch.setenv("DATABASE_URL", e53f09a_database)
     assert origin_recovery.main(["check"]) == 0
-    assert "MISCLASSIFIED_WRITTEN_SUSPECTS=1" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "MISCLASSIFIED_WRITTEN_SUSPECTS=1" in out and "MISCLASSIFIED_WRITTEN_POSSIBLE=1" in out
+    assert "possible, unconfirmed" in out
     assert origin_recovery.main(["reclassify"]) == 2
     assert _origins(e53f09a_database)["ix-qualified"]["agent/team1:qa-bot/R1"] == "operator"
     assert origin_recovery.main(["reclassify", "--yes"]) == 0
     assert "reclassified: 1 record(s)" in capsys.readouterr().out
     assert _origins(e53f09a_database)["ix-qualified"]["agent/team1:qa-bot/R1"] == "written"
+    assert _origins(e53f09a_database)["ix-unquoted"]["agent/team1:qa-bot/R2"] == "operator"
     assert origin_recovery.main(["check"]) == 0
-    assert "MISCLASSIFIED_WRITTEN_SUSPECTS=0" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "MISCLASSIFIED_WRITTEN_SUSPECTS=0" in out and "MISCLASSIFIED_WRITTEN_POSSIBLE=1" in out
+    # The possible set alone: still only with --yes, and only with --include-possible.
+    assert origin_recovery.main(["reclassify", "--yes"]) == 0
+    assert _origins(e53f09a_database)["ix-unquoted"]["agent/team1:qa-bot/R2"] == "operator"
+    assert origin_recovery.main(["reclassify", "--include-possible"]) == 2
+    assert _origins(e53f09a_database)["ix-unquoted"]["agent/team1:qa-bot/R2"] == "operator"
+    assert origin_recovery.main(["reclassify", "--yes", "--include-possible"]) == 0
+    assert "reclassified: 1 record(s)" in capsys.readouterr().out
+    assert _origins(e53f09a_database)["ix-unquoted"]["agent/team1:qa-bot/R2"] == "written"
 
 
 @pytest.mark.parametrize("route", ["from 0035", "stated by OPA"])

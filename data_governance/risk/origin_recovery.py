@@ -18,14 +18,24 @@ qualified agent spelling holds), and a sentence stored for that rule (``rule_sen
 0035), which OPA answered for a rule written from text. An operator's catalogue rule with such an id
 and a sentence of its own would be counted too: hence the operator's explicit confirmation.
 
+A weaker set (:data:`POSSIBLE`; #433 review 2, gap 2): the same origin ``operator`` for a fired rule with
+the qualified written format, but no sentence stored for it. A written rule's record lacks one when the
+sentence was not stored (a record written before 0035 kept no sentences), so such a rule may be written, but
+an operator's catalogue rule with that id looks the same: possible, unconfirmed, and only reclassified when
+the operator asks for it too.
+
 Run in dg's API pod (it holds ``DATABASE_URL``)::
 
     python -m data_governance.risk.origin_recovery check
     python -m data_governance.risk.origin_recovery reclassify --yes
 
-``check`` prints ``MISCLASSIFIED_WRITTEN_SUSPECTS=<count>`` (records) and changes nothing.
-``reclassify`` without ``--yes`` prints the count and changes nothing (exit 2); with ``--yes`` it
-makes each suspect origin ``written``, every other origin kept, in batches by ``seq`` (each its own
+    python -m data_governance.risk.origin_recovery reclassify --yes --include-possible
+
+``check`` prints ``MISCLASSIFIED_WRITTEN_SUSPECTS=<count>`` (records holding a suspect origin) and
+``MISCLASSIFIED_WRITTEN_POSSIBLE=<count>`` (records holding a possible one), and changes nothing.
+``reclassify`` without ``--yes`` prints the counts and changes nothing (exit 2); with ``--yes`` it
+makes each suspect origin ``written`` (and each possible one too, with ``--include-possible``), every
+other origin kept, in batches by ``seq`` (each its own
 transaction, up to the highest ``seq`` when it starts, as 0037 does), and prints the count of
 records changed. A run cut short is safe to run again. The decision cache was never filled by 0037
 and is not touched.
@@ -40,43 +50,66 @@ from typing import Any
 
 from data_governance.risk.refusal import LEGACY_WRITTEN_ID_PATTERN
 
-__all__ = ["BATCH_SIZE", "SUSPECT", "count_suspects", "main", "reclassify"]
+__all__ = ["BATCH_SIZE", "POSSIBLE", "SUSPECT", "count_possible", "count_suspects", "main", "reclassify"]
 
 #: Records changed per statement (per transaction) by :func:`reclassify`.
 BATCH_SIZE = 1000
 
 
-def _suspect(origin: str) -> str:
-    """The test of one origin ``o.rule``/*origin* (its text) of record ``r`` (module docstring)."""
+def _qualified(origin: str) -> str:
+    """An origin ``operator`` for a fired rule of record ``r`` with the qualified written format."""
     return (
         f"{origin} = 'operator' AND o.rule = ANY(r.triggered_rule_ids) AND strpos(o.rule, ':') > 0 "
-        "AND o.rule ~ %(pattern)s AND coalesce(r.rule_sentences ->> o.rule, '') <> ''"
+        "AND o.rule ~ %(pattern)s"
     )
+
+
+def _suspect(origin: str) -> str:
+    """The test of one origin ``o.rule``/*origin* (its text) of record ``r`` (module docstring)."""
+    return _qualified(origin) + " AND coalesce(r.rule_sentences ->> o.rule, '') <> ''"
+
+
+def _possible(origin: str) -> str:
+    """The weaker test (module docstring): as :func:`_suspect`, but no sentence stored for the rule."""
+    return _qualified(origin) + " AND coalesce(r.rule_sentences ->> o.rule, '') = ''"
 
 
 #: A suspect origin of record ``r`` (module docstring), ``o`` one of ``jsonb_each_text(r.rule_origins)``.
 SUSPECT = _suspect("o.origin")
 
-_HOLDS_SUSPECT = (
-    "r.rule_origins IS NOT NULL AND EXISTS (SELECT 1 FROM jsonb_each_text(r.rule_origins) AS o(rule, origin) "
-    "WHERE " + SUSPECT + ")"
-)
+#: A possible, unconfirmed origin of record ``r`` (module docstring; #433 review 2, gap 2).
+POSSIBLE = _possible("o.origin")
 
-_COUNT = "SELECT count(*) FROM interaction_risk_records r WHERE " + _HOLDS_SUSPECT
+
+def _holds(test: str) -> str:
+    return (
+        "r.rule_origins IS NOT NULL AND EXISTS (SELECT 1 FROM jsonb_each_text(r.rule_origins) AS o(rule, origin) "
+        "WHERE " + test + ")"
+    )
+
+
+def _count(test: str) -> str:
+    return "SELECT count(*) FROM interaction_risk_records r WHERE " + _holds(test)
+
 
 _UPTO = "SELECT max(seq) FROM interaction_risk_records"
 
-_BATCH = (
-    "WITH batch AS ("
-    "  SELECT seq FROM interaction_risk_records WHERE seq > %(after)s AND seq <= %(upto)s ORDER BY seq "
-    "  LIMIT %(size)s"
-    "), changed AS ("
-    "  UPDATE interaction_risk_records r SET rule_origins = (SELECT jsonb_object_agg(o.rule, CASE WHEN "
-    + _suspect("o.origin #>> '{}'") + " THEN '\"written\"'::jsonb ELSE o.origin END) "
-    "  FROM jsonb_each(r.rule_origins) AS o(rule, origin)) "
-    "  FROM batch WHERE r.seq = batch.seq AND " + _HOLDS_SUSPECT + " RETURNING 1"
-    ") SELECT max(seq), count(*), (SELECT count(*) FROM changed) FROM batch"
-)
+
+def _batch(include_possible: bool) -> str:
+    """One batch of :func:`reclassify`: the suspect origins, and the possible ones too when *include_possible*
+    (together, every qualified written-format one, sentence or not)."""
+    test = _qualified if include_possible else _suspect
+    return (
+        "WITH batch AS ("
+        "  SELECT seq FROM interaction_risk_records WHERE seq > %(after)s AND seq <= %(upto)s ORDER BY seq "
+        "  LIMIT %(size)s"
+        "), changed AS ("
+        "  UPDATE interaction_risk_records r SET rule_origins = (SELECT jsonb_object_agg(o.rule, CASE WHEN "
+        + test("o.origin #>> '{}'") + " THEN '\"written\"'::jsonb ELSE o.origin END) "
+        "  FROM jsonb_each(r.rule_origins) AS o(rule, origin)) "
+        "  FROM batch WHERE r.seq = batch.seq AND " + _holds(test("o.origin")) + " RETURNING 1"
+        ") SELECT max(seq), count(*), (SELECT count(*) FROM changed) FROM batch"
+    )
 
 
 def _params(**extra: Any) -> dict[str, Any]:
@@ -85,18 +118,23 @@ def _params(**extra: Any) -> dict[str, Any]:
 
 def count_suspects(conn: Any) -> int:
     """The records holding a suspect origin (module docstring); *conn* a psycopg connection."""
-    return conn.execute(_COUNT, _params()).fetchone()[0]
+    return conn.execute(_count(SUSPECT), _params()).fetchone()[0]
 
 
-def reclassify(conn: Any, *, size: int = BATCH_SIZE) -> int:
-    """Make each suspect origin ``written``, every other kept, committing each batch; the records
-    changed. *conn* a psycopg connection in autocommit mode."""
+def count_possible(conn: Any) -> int:
+    """The records holding a possible, unconfirmed origin (module docstring); *conn* a psycopg connection."""
+    return conn.execute(_count(POSSIBLE), _params()).fetchone()[0]
+
+
+def reclassify(conn: Any, *, size: int = BATCH_SIZE, include_possible: bool = False) -> int:
+    """Make each suspect origin ``written`` (and each possible one, when *include_possible*), every other
+    kept, committing each batch; the records changed. *conn* a psycopg connection in autocommit mode."""
     upto = conn.execute(_UPTO).fetchone()[0]
     if upto is None:
         return 0
-    after, total = -1, 0
+    after, total, batch = -1, 0, _batch(include_possible)
     while True:
-        last, seen, changed = conn.execute(_BATCH, _params(after=after, upto=upto, size=size)).fetchone()
+        last, seen, changed = conn.execute(batch, _params(after=after, upto=upto, size=size)).fetchone()
         if not seen:
             return total
         after, total = last, total + changed
@@ -106,26 +144,35 @@ _WHAT = ("record(s) hold a namespace-qualified written rule (agent/<namespace>:<
          "sentence recorded as an operator's: this database may hold written rules misclassified by the "
          "intermediate #433 build e53f09a (docs/policy-text-rules.md, \"Upgrading\")")
 
+_WHAT_POSSIBLE = ("record(s) hold a namespace-qualified written-format rule recorded as an operator's with no stored "
+                  "sentence: possible, unconfirmed misclassified written rules (an operator's rule with such an id "
+                  "looks the same); reclassified only with --include-possible")
+
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m data_governance.risk.origin_recovery", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("action", choices=["check", "reclassify"])
     parser.add_argument("--yes", action="store_true", help="reclassify: confirm, and change the records")
+    parser.add_argument("--include-possible", action="store_true",
+                        help="reclassify: also the possible, unconfirmed rules (no stored sentence)")
     args = parser.parse_args(argv)
     import psycopg
 
     with psycopg.connect(os.environ["DATABASE_URL"], autocommit=True) as conn:
-        count = count_suspects(conn)
+        count, possible = count_suspects(conn), count_possible(conn)
         print(f"MISCLASSIFIED_WRITTEN_SUSPECTS={count}")
+        print(f"MISCLASSIFIED_WRITTEN_POSSIBLE={possible}")
         if count:
             print(f"{count} {_WHAT}")
-        if args.action == "check" or not count:
+        if possible:
+            print(f"{possible} {_WHAT_POSSIBLE}")
+        if args.action == "check" or not (count or (args.include_possible and possible)):
             return 0
         if not args.yes:
             print("nothing changed: re-run with --yes to record each such rule as written", file=sys.stderr)
             return 2
-        changed = reclassify(conn)
+        changed = reclassify(conn, include_possible=args.include_possible)
         print(f"reclassified: {changed} record(s) now record those rules as written")
         return 0
 

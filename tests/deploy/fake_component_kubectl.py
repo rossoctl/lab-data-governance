@@ -163,6 +163,7 @@ elif args[0] == "exec" and "data_governance.risk.origin_recovery" in args:
     if args[1] != "deployment/data-governance-ui":
         fail("the origin check must run in the API pod")
     print("MISCLASSIFIED_WRITTEN_SUSPECTS=" + os.environ.get("FAKE_ORIGIN_SUSPECTS", "0"))
+    print("MISCLASSIFIED_WRITTEN_POSSIBLE=" + os.environ.get("FAKE_ORIGIN_POSSIBLE", "0"))
 elif args[0] == "exec":
     if os.environ.get("FAIL_POLICY") == "1":
         fail("OPA has no compiled policy or decision")
