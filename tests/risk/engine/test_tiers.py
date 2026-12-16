@@ -691,3 +691,59 @@ def test_the_early_question_releases_a_written_rule_s_mask(interaction: str, mon
     assert write is not None
     monkeypatch.setattr(compute, "gather_evidence", lambda _iid: _evidence())
     assert compute.prepare_early_block(_IX, opa_client=_WrittenMask()) is None
+
+
+# --- the full evidence not decided in the upgrade window (overnight r2, 2) ---------------------------
+
+
+class _LegacyTiers:
+    """Answers each tier with ``answers[tier]`` from a policy compiled before revisions (no policy_revision), an
+    operator's rule each; ``"UNUSABLE"`` raises :class:`OpaResponseError` as the client does."""
+
+    def __init__(self, answers: tuple[str, ...]) -> None:
+        self.answers, self.calls = answers, 0
+
+    def evaluate(self, *, interaction_id: str, opa_input: dict) -> OpaDecision:
+        self.calls += 1
+        tier = len(opa_input["flows"]["request"]["data_items"]) - 1
+        if self.answers[tier] == "UNUSABLE":
+            raise OpaResponseError("no risk_level")
+        return OpaDecision(risk_level="high", enforcement_type=self.answers[tier], allowed_actions=[],
+                           explanation=None, triggered_rules=[f"DG-{tier}"], confidence=0.5, policy_version="1",
+                           policy_revision=None, rule_explanations={f"DG-{tier}": f"Tier {tier}'s words."})
+
+
+# The full evidence (the highest tier) answers an operator's allow, not a decision with written policies on: the lower
+# tiers are still asked, and a refusal any gives stands, uncached; otherwise the computation is deferred as before.
+@pytest.mark.parametrize("inherited, answers, recorded", [
+    (ON, ("block", "allow"), ("block", 0, 0)),
+    (ON, ("allow", "allow"), OpaResponseError),
+    (ON_CROSS, ("allow", "block", "allow"), ("block", 1, 1)),
+    (ON_CROSS, ("block", "allow", "allow"), ("block", 0, 0)),
+    (ON_CROSS, ("block", "UNUSABLE", "allow"), ("block", 0, 0)),
+    (ON_CROSS, ("UNUSABLE", "block", "allow"), ("block", 1, 1)),       # a tier that cannot be asked is passed over
+    (ON_CROSS, ("block", "block", "allow"), ("block", 0, 1)),  # the highest refusing tier's answer, at the first
+    (ON_CROSS, ("allow", "UNUSABLE", "allow"), OpaResponseError),
+    (ON_CROSS, ("quarantine", "allow", "allow"), OpaResponseError),
+    (ON_CROSS, ("allow", "allow", "allow"), OpaResponseError),
+])
+def test_a_full_evidence_answer_not_a_decision_still_asks_the_lower_tiers(monkeypatch, inherited, answers,
+                                                                          recorded) -> None:
+    from data_governance.risk import config
+
+    monkeypatch.setattr(config, "WRITTEN_POLICIES", True)
+    monkeypatch.setattr(destinations, "current", lambda: CATALOGUE)  # no database: the operator's entries
+    monkeypatch.setattr(compute, "_get_or_refresh_decision", lambda *, interaction_id, opa_client, evidence, catalogue:
+                        compute._ask_inputs(opa_client, interaction_id,
+                                            compute._opa_inputs(evidence, evidence.inherited, catalogue)))
+    client = _LegacyTiers(answers)
+    if recorded is OpaResponseError:
+        with pytest.raises(OpaResponseError):
+            compute._decide(interaction_id=_IX, opa_client=client, evidence=_evidence(inherited=inherited))
+        return
+    decision, tier = compute._decide(interaction_id=_IX, opa_client=client, evidence=_evidence(inherited=inherited))
+    enforcement, at, answered = recorded
+    assert (decision.enforcement_type, tier) == (enforcement, at)
+    assert decision.triggered_rules == [f"DG-{answered}"]
+    assert decision.rule_sentences == {f"DG-{answered}": f"Tier {answered}'s words."}
+    assert not decision.cacheable

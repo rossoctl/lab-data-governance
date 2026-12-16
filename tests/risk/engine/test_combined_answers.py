@@ -305,3 +305,45 @@ def test_the_written_soft_outcomes_are_sentrys() -> None:
     from data_governance.risk import refusal
 
     assert set(refusal.WRITTEN_SOFT_OUTCOMES) == set(ENFORCEMENT_TYPES) - {"block"}
+
+
+def test_a_held_calls_verified_answer_not_a_decision_still_asks_the_callees_flow(monkeypatch) -> None:
+    """overnight r2, 2 (round-2 repro test_r2_legacy_held_call): in the upgrade window (no policy_revision), a held
+    call's verified flow answers an operator's allow, not a decision. The callee's flow is still asked: its literal
+    block (a refusal legacy_refusal accepts) is the decision, outcome and sentence kept, not cached. When the callee's
+    answer is not a refusal, or its request fails, the verified answer's error is raised, as before."""
+    import pytest
+    from sentry.data_rules.opa import OpaDecision, OpaResponseError, OpaTimeoutError
+
+    from data_governance.risk import config
+
+    class _Opa:
+        def __init__(self, callee: str | None, revision: str | None = None):
+            self.callee, self.revision, self.calls = callee, revision, []
+
+        def evaluate(self, *, interaction_id, opa_input):
+            self.calls.append(opa_input)
+            if "by_host" in opa_input:
+                if self.callee is None:
+                    raise OpaTimeoutError("timed out")
+                return OpaDecision(risk_level="high", enforcement_type=self.callee, allowed_actions=[],
+                                   explanation=None, triggered_rules=["DG-009"], confidence=1.0,
+                                   policy_version="v1", policy_revision=self.revision,
+                                   rule_explanations={"DG-009": "No phone numbers to the callee."})
+            return OpaDecision(risk_level="low", enforcement_type="allow", allowed_actions=[], explanation=None,
+                               triggered_rules=["0000"], confidence=1.0, policy_version="v1", policy_revision=None)
+
+    monkeypatch.setattr(config, "WRITTEN_POLICIES", True)
+    inputs = ({"verified": 1}, {"by_host": 1})
+    for revision in (None, "abc"):  # the callee's answer from the previous policy, or the republished one
+        opa = _Opa("block", revision)
+        decision = compute._ask_inputs(opa, "ix", inputs)
+        assert len(opa.calls) == 2
+        assert (decision.enforcement_type, decision.triggered_rules) == ("block", ["DG-009"])
+        assert decision.rule_sentences == {"DG-009": "No phone numbers to the callee."}
+        assert not decision.cacheable
+    for callee in ("allow", "quarantine", None):  # not a refusal, or the request fails
+        with pytest.raises(OpaResponseError, match="compiled before rule_origins"):
+            compute._ask_inputs(_Opa(callee), "ix", inputs)
+    with pytest.raises(OpaResponseError, match="compiled before rule_origins"):
+        compute._ask_inputs(_Opa("block"), "ix", (inputs[0], None))

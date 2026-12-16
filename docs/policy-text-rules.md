@@ -251,7 +251,9 @@ the agent named `namespace/name`, the displayed form, or `namespace:name`, sentr
   stated `rule_origins` before it stated `policy_revision`, so an operator's mask stays the operator's; #433 review,
   5), else read by the test above. Judged by its complete fired-rule list as that stored record would be, it is a
   refusal (the gate's `block`, its outcome kept and its sentence quoted), not cached. Any other answer is deferred (the gate's
-  fallback) until then. **One id, two rules:** a written rule whose key
+  fallback) until then, but it never hides a refusal another question gives (overnight r2, 2): in a held call
+  whose verified flow answers so, the callee's flow is still asked, and when the full evidence answers so, the lower
+  tiers still are; a refusal either gives is the decision, its outcome and sentence kept, not cached. **One id, two rules:** a written rule whose key
   is also an operator rule's id (an operator's `agent/team1:bot/R1` while that agent writes `R1`) is refused with a
   422 naming the id (fail closed: one id cannot name two rules of two origins); rename the operator's rule or write
   the rule under another id. Should a catalogue changed later collide with a stored write, the policy is not composed:

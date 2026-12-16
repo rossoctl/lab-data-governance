@@ -378,6 +378,12 @@ def _one_revision(answers: list[oi.PolicyDecision]) -> bool:
     return _same_statement(answers) and all(getattr(a, "policy_revision", None) for a in answers)
 
 
+class LegacyAnswerError(OpaResponseError):
+    """:func:`_ask`'s error for an answer that states no ``policy_revision`` and is not a refusal
+    (:func:`refusal.legacy_refusal`), with written policies on: not a decision, but another flow of the
+    tier, or another tier, may still give a refusal that stands (overnight r2, 2)."""
+
+
 def _try_ask(opa_client: OpaClient, interaction_id: str, opa_input: dict) -> Decision | None:
     """:func:`_ask`, or ``None`` when OPA did not answer (an :class:`OpaError`)."""
     try:
@@ -413,9 +419,26 @@ def _ask_inputs(opa_client: OpaClient, interaction_id: str, inputs: _Inputs) -> 
     failed, they still differ, or they state no revision: #420 review 5, 1) every answer
     received, the first two
     and whichever of the second two came back, is combined (:func:`_combined`: the stricter of
-    each field, every version recorded), not cached, so a block any of them gave stands."""
+    each field, every version recorded), not cached, so a block any of them gave stands.
+
+    **The verified answer is not a decision** (:class:`LegacyAnswerError`: in the upgrade window, a
+    revision-less answer that is not a refusal; overnight r2, 2): the callee's flow is still asked, and
+    when its answer is a refusal (:func:`refusal.refuses`, :func:`refusal.legacy_refusal` for one that
+    states no revision) it is the decision, its outcome and sentences kept, not cached: a literal block
+    the callee's rules give is never turned into the gate's fallback. Otherwise (it is not, or the
+    request fails) the verified answer's error is raised, as before."""
     verified, by_host = inputs
-    decision = _ask(opa_client, interaction_id, verified)
+    try:
+        decision = _ask(opa_client, interaction_id, verified)
+    except LegacyAnswerError:
+        if by_host is None:
+            raise
+        refused = _try_ask(opa_client, interaction_id, by_host)
+        # _ask answers a revision-less answer only when it is a refusal (legacy_refusal), its origins as
+        # that reads them, so refuses() is legacy_refusal for it.
+        if refused is not None and refusal.refuses(refused):
+            return dataclasses.replace(refused, cacheable=False)
+        raise
     if by_host is None:
         return decision
     try:
@@ -456,7 +479,8 @@ def _ask(opa_client: OpaClient, interaction_id: str, opa_input: dict) -> Decisio
     (:func:`refusal.legacy_refusal`: a literal ``block``, or any outcome with a written rule among
     its fired rules, each rule's origin the one the answer states, else read by its id as a record
     stating no origins is), and then an uncached one; any other such answer raises
-    :class:`~sentry.data_rules.opa.OpaResponseError` (deferred)."""
+    :class:`LegacyAnswerError`, an :class:`~sentry.data_rules.opa.OpaResponseError` (deferred, unless
+    another flow or tier gives a refusal: :func:`_ask_inputs`, :func:`_decide`)."""
     opa_decision = opa_client.evaluate(interaction_id=interaction_id, opa_input=opa_input)
     legacy = config.WRITTEN_POLICIES and getattr(opa_decision, "policy_revision", None) is None
     stated = getattr(opa_decision, "rule_origins", None) or {}
@@ -469,7 +493,7 @@ def _ask(opa_client: OpaClient, interaction_id: str, opa_input: dict) -> Decisio
         # rule among its fired rules (an operator's allow under first_fires included) is refused at
         # the gate as the stored record would be: either stands, uncached (below; #420 review 4, 1,
         # review 5, 8; #433 review, 1), so the upgrade window never turns a refusal into a fallback.
-        raise OpaResponseError("OPA serves a policy compiled before rule_origins and policy_revision: "
+        raise LegacyAnswerError("OPA serves a policy compiled before rule_origins and policy_revision: "
                                "a written rule could not be told; asked again once the API republishes")
     said = getattr(opa_decision, "rule_explanations", None) or {}
     origins = stated
@@ -510,15 +534,24 @@ def _decide(*, interaction_id: str, opa_client: OpaClient, evidence) -> tuple[oi
     blocks, the decision is taken from those answers by the same rule, the full
     evidence counting at the first tier past them whose input is the full evidence's
     (the highest, unless nothing crossed into the leg). Otherwise it is deferred with
-    the error, as before: the missing tier could still be stricter."""
+    the error, as before: the missing tier could still be stricter.
+
+    **The full evidence is not decided** (:class:`LegacyAnswerError`: in the upgrade window, a
+    revision-less answer that is not a refusal; overnight r2, 2): the lower tiers are still asked
+    (a tier whose input is the full evidence's is as undecided), and a refusal any of them gives
+    stands, the decision and its tier as :func:`_strictest` takes them from those answers, not
+    cached (a lower tier's never is). Otherwise the error is raised, as before."""
     views = labels.tiers(evidence.inherited)
     # One catalogue for every tier: a refresh between two reads would decide one
     # interaction against two destination classifications.
     catalogue = destinations.current()
-    top = _get_or_refresh_decision(
-        interaction_id=interaction_id, opa_client=opa_client, evidence=evidence, catalogue=catalogue
-    )
     inputs = [_opa_inputs(evidence, view, catalogue) for view in views]
+    try:
+        top = _get_or_refresh_decision(
+            interaction_id=interaction_id, opa_client=opa_client, evidence=evidence, catalogue=catalogue
+        )
+    except LegacyAnswerError as undecided:
+        return _lower_refusal(opa_client, interaction_id, inputs, undecided)
     decisions: list[oi.PolicyDecision] = []
     try:
         for k, opa_input in enumerate(inputs[:-1]):
@@ -535,6 +568,34 @@ def _decide(*, interaction_id: str, opa_client: OpaClient, evidence) -> tuple[oi
         full_at = next(k for k in range(len(decisions), len(inputs)) if inputs[k] == inputs[-1])
         return decision, tier if tier < len(decisions) else full_at
     return _strictest(decisions + [top])
+
+
+def _lower_refusal(opa_client: OpaClient, interaction_id: str, inputs: list[_Inputs],
+                   undecided: LegacyAnswerError) -> tuple[oi.PolicyDecision, int]:
+    """With the full evidence undecided (:func:`_decide`; overnight r2, 2), a refusal the lower tiers
+    give: each tier whose input differs from the full evidence's is asked (one the policy cannot
+    answer, an :class:`OpaError`, is passed over: a refusal of another stands), and the refusing
+    answers decide as :func:`_strictest` takes them, the strictest of them at the first refusing
+    tier, not cached. With none, *undecided* is raised."""
+    answered: dict[int, oi.PolicyDecision] = {}
+    for k, opa_input in enumerate(inputs[:-1]):
+        if opa_input == inputs[-1]:  # this tier and the ones above it are the full evidence: undecided
+            break
+        if k and opa_input == inputs[k - 1]:
+            if k - 1 in answered:
+                answered[k] = answered[k - 1]
+            continue
+        try:
+            answered[k] = _ask_inputs(opa_client, interaction_id, opa_input)
+        except OpaError:
+            continue
+    refusing = [k for k in sorted(answered) if refusal.refuses(answered[k])]
+    if not refusing:
+        raise undecided
+    decision, _ = oi.strictest([answered[k] for k in refusing])
+    if isinstance(decision, Decision):
+        decision = dataclasses.replace(decision, cacheable=False)
+    return decision, refusing[0]
 
 
 def _strictest(decisions: list[oi.PolicyDecision]) -> tuple[oi.PolicyDecision, int]:
