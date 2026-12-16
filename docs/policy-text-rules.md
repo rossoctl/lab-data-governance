@@ -597,7 +597,10 @@ consumers (the API `data-governance-ui`, the engine `data-governance-leg-ready` 
 Deployment and NetworkPolicies, not from OPA, so it reports a mismatch and prints the steps even when its OPA probe
 fails, as it does when the API restarts into written mode before OPA's ingress admits it (#433 review, 4). Either
 supported grant admits the API: the installer's `data-governance-opa-ingress`, or the additive
-`data-governance-opa-ingress-written-policies` (`deploy/k8s/written-policies/opa-ingress-api.yaml`); with written
+`data-governance-opa-ingress-written-policies` (`deploy/k8s/written-policies/opa-ingress-api.yaml`), each counted
+only when it is a grant of OPA to the API: it selects OPA's pods, and a rule of its ingress admits the API pod of
+the component's namespace on OPA's port, 8181 TCP (a policy of that name on another workload or port is none, and
+is never named for deletion; #433 review 2, 5); with written
 policies off, the additive one left behind still admits the API, so status is not in force and names it to delete
 (the installer never removes it; #433 review, 9). It fails too while the ready pods of one of
 them hold two modes (a rollout under way).

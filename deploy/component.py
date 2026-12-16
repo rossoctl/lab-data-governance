@@ -362,12 +362,72 @@ def running_written_policies(kube: Kubernetes, namespace: str, deployment_name: 
     return next(iter(modes.values()))
 
 
-def _admits_api(policy: dict | None) -> bool:
-    """Whether the NetworkPolicy *policy* (``None`` when missing) admits dg's API pod."""
-    peers = [peer for rule in ((policy or {}).get("spec") or {}).get("ingress", []) or []
-             for peer in rule.get("from", []) or []]
-    return any(((peer.get("podSelector") or {}).get("matchLabels") or {}).get("app.kubernetes.io/name") == API
-               for peer in peers)
+# OPA's port, by number and by its container port's name (deploy/k8s/95-opa.yaml).
+OPA_PORTS = (8181, "http")
+
+
+def _pod_labels(name: str) -> dict:
+    """The labels a workload's pods carry as the manifests render them (component_resources.render)."""
+    return {"app.kubernetes.io/name": name} | PART_OF
+
+
+def _selects(selector: dict | None, labels: dict) -> bool:
+    """Whether the label selector *selector* (an empty one selects everything) selects *labels*."""
+    selector = selector or {}
+    if not (selector.get("matchLabels") or {}).items() <= labels.items():
+        return False
+    for expr in selector.get("matchExpressions") or []:
+        key, operator, values = expr.get("key"), expr.get("operator"), expr.get("values") or []
+        if not ((operator == "In" and labels.get(key) in values)
+                or (operator == "NotIn" and labels.get(key) not in values)
+                or (operator == "Exists" and key in labels)
+                or (operator == "DoesNotExist" and key not in labels)):
+            return False
+    return True
+
+
+def _peer_admits(peer: dict, pod: dict, namespace: str, policy_namespace: str | None) -> bool:
+    """Whether the ingress peer *peer* of a policy in *policy_namespace* admits a pod labelled *pod* in
+    *namespace* (no ``ipBlock``: an address range is never taken for the pod)."""
+    if "ipBlock" in peer or not ("podSelector" in peer or "namespaceSelector" in peer):
+        return False
+    if "namespaceSelector" in peer:
+        if not _selects(peer["namespaceSelector"], {"kubernetes.io/metadata.name": namespace}):
+            return False
+    elif policy_namespace not in (None, namespace):
+        return False
+    return "podSelector" not in peer or _selects(peer["podSelector"], pod)
+
+
+def _port_admits(entry: dict) -> bool:
+    """Whether the ingress port *entry* admits TCP to OPA's port (:data:`OPA_PORTS`)."""
+    if entry.get("protocol", "TCP") != "TCP":
+        return False
+    port = entry.get("port")
+    if port is None or port in OPA_PORTS:
+        return True
+    return isinstance(port, int) and isinstance(entry.get("endPort"), int) and port <= OPA_PORTS[0] <= entry["endPort"]
+
+
+def _admits_api(policy: dict | None, namespace: str) -> bool:
+    """Whether the NetworkPolicy *policy* (``None`` when missing) is a grant of OPA to dg's API (#433 review 2,
+    5): it selects OPA's pods, takes ingress, and one of its rules admits the API pod of *namespace* on OPA's port.
+    A policy that admits the API to another workload, or to OPA on another port, is none."""
+    if not policy:
+        return False
+    spec = policy.get("spec") or {}
+    if not _selects(spec.get("podSelector"), _pod_labels(OPA)):
+        return False
+    if "Ingress" not in (spec.get("policyTypes") or ["Ingress"]):
+        return False
+    api = _pod_labels(API)
+    where = (policy.get("metadata") or {}).get("namespace")
+    for rule in spec.get("ingress") or []:
+        peers, ports = rule.get("from") or [], rule.get("ports") or []
+        if ((not peers or any(_peer_admits(peer, api, namespace, where) for peer in peers))
+                and (not ports or any(_port_admits(entry) for entry in ports))):
+            return True
+    return False
 
 
 @dataclasses.dataclass(frozen=True)
@@ -393,13 +453,13 @@ def _mode(loads_disk: bool, admits_api: bool) -> bool | None:
 def opa_rendering(kube: Kubernetes, namespace: str) -> OpaRendering:
     """The live OPA's :class:`OpaRendering`. It reads only OPA's Deployment and its two
     NetworkPolicies, never OPA itself, so it holds when OPA cannot be reached (#433 review, 4)."""
-    extra = _admits_api(kube.get("networkpolicy", OPA_INGRESS_WRITTEN, namespace))
+    extra = _admits_api(kube.get("networkpolicy", OPA_INGRESS_WRITTEN, namespace), namespace)
     opa = kube.get("deployment", OPA, namespace)
     if not opa:
         return OpaRendering(None, extra, None)
     volumes = opa["spec"]["template"]["spec"].get("volumes", []) or []
     loads_disk = any((v.get("configMap") or {}).get("name") == "opa-policy" for v in volumes)
-    base = _admits_api(kube.get("networkpolicy", OPA_INGRESS, namespace))
+    base = _admits_api(kube.get("networkpolicy", OPA_INGRESS, namespace), namespace)
     return OpaRendering(_mode(loads_disk, base or extra), extra, _mode(loads_disk, base))
 
 

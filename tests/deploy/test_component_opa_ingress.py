@@ -130,3 +130,79 @@ def test_the_check_compares_opa_with_the_api_s_stored_policy_with_written_polici
     assert argv[:4] == ["-n", "dg", "exec", "deployment/data-governance-ui"]
     assert argv[-1] == component.WRITTEN_POLICY_CHECK and "abc123" not in argv
     assert "verify_published" in component.WRITTEN_POLICY_CHECK
+
+
+# --- what counts as a grant of OPA to the API (#433 review 2, 5) ----------------------------------------
+
+
+def _rendered_opa_ingress(resources, tmp_path, monkeypatch, *, for_rossoctl: bool, written: bool) -> dict:
+    monkeypatch.setenv("DG_K8S_DIR", str(_k8s_dir(tmp_path, written)))
+    docs, _ = resources.render(ROOT, _args(for_rossoctl), "inst", {}, registry_delivery=False)
+    (policy,) = [d for d in docs if d["kind"] == "NetworkPolicy" and d["metadata"]["name"] == "data-governance-opa-ingress"]
+    return policy
+
+
+@pytest.mark.parametrize("for_rossoctl", [True, False], ids=["rossoctl", "standalone"])
+def test_the_rendered_opa_ingress_is_a_grant_only_with_written_policies(component, resources, tmp_path, monkeypatch,
+                                                                        for_rossoctl):
+    on = _rendered_opa_ingress(resources, tmp_path, monkeypatch, for_rossoctl=for_rossoctl, written=True)
+    assert component._admits_api(on, "data-governance")
+    shutil.rmtree(tmp_path / "k8s")
+    off = _rendered_opa_ingress(resources, tmp_path, monkeypatch, for_rossoctl=for_rossoctl, written=False)
+    assert not component._admits_api(off, "data-governance")
+
+
+def _additive() -> dict:
+    return yaml.safe_load((ROOT / "deploy/k8s/written-policies/opa-ingress-api.yaml").read_text())
+
+
+def test_the_additive_manifest_is_a_grant(component):
+    assert component._admits_api(_additive(), "data-governance")
+
+
+def _changed(change) -> dict:
+    policy = _additive()
+    change(policy["spec"])
+    return policy
+
+
+@pytest.mark.parametrize("change", [
+    # Igor's: the API admitted to another workload, on TCP 9000.
+    lambda spec: (spec["podSelector"]["matchLabels"].update({"app.kubernetes.io/name": "other"}),
+                  spec["ingress"][0]["ports"][0].update({"port": 9000})),
+    lambda spec: spec["podSelector"]["matchLabels"].update({"app.kubernetes.io/name": "other"}),
+    lambda spec: spec["ingress"][0]["ports"][0].update({"port": 9000}),
+    lambda spec: spec["ingress"][0]["ports"][0].update({"protocol": "UDP"}),
+    lambda spec: spec["ingress"][0]["from"][0].update(
+        {"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "elsewhere"}}}),
+    lambda spec: spec["ingress"][0]["from"][0]["podSelector"]["matchLabels"].update({"app.kubernetes.io/name": "x"}),
+    lambda spec: spec["ingress"][0]["from"].__setitem__(0, {"ipBlock": {"cidr": "10.0.0.0/8"}}),
+    lambda spec: spec.update({"policyTypes": ["Egress"]}),
+], ids=["other-workload-9000", "other-workload", "other-port", "udp", "other-namespace", "other-peer", "ip-block",
+        "egress-only"])
+def test_a_policy_that_is_not_an_opa_grant_is_never_taken_for_one(component, change):
+    assert not component._admits_api(_changed(change), "data-governance")
+
+
+def test_a_policy_in_another_namespace_does_not_admit_this_namespaces_api(component):
+    assert not component._admits_api(_additive(), "dg")
+
+
+def test_a_leftover_policy_unrelated_to_opa_is_never_named_for_deletion(component):
+    """In off mode, a policy named like the additive grant that admits the API to another workload on TCP 9000 is
+    not a leftover grant: status reports no pending transition for it and never says to delete it."""
+    other = _changed(lambda spec: (spec["podSelector"]["matchLabels"].update({"app.kubernetes.io/name": "other"}),
+                                   spec["ingress"][0]["ports"][0].update({"port": 9000})))
+    base = {"metadata": {"namespace": "data-governance"}, "spec": {
+        "podSelector": {"matchLabels": {"app.kubernetes.io/name": "opa"}}, "policyTypes": ["Ingress"],
+        "ingress": [{"from": [{"podSelector": {"matchLabels": {"app.kubernetes.io/name": "data-governance-leg-ready"}}}],
+                     "ports": [{"port": 8181, "protocol": "TCP"}]}]}}
+    opa = {"spec": {"template": {"spec": {"volumes": [{"name": "policy", "configMap": {"name": "opa-policy"}}]}}}}
+
+    class Kube:
+        def get(self, kind, name=None, namespace=None):
+            return {("networkpolicy", component.OPA_INGRESS_WRITTEN): other, ("networkpolicy", component.OPA_INGRESS): base,
+                    ("deployment", component.OPA): opa}.get((kind, name))
+
+    rendering = component.opa_rendering(Kube(), "data-governance")
+    assert rendering.mode is False and rendering.extra_grant is False
