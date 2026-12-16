@@ -4,8 +4,9 @@ Migration 0036 added ``rule_origins`` and left the records already there NULL. T
 records were written by code that told a written rule by its id, whose complete format
 an operator's rule could not take in that code's write check (``org/<rule>`` or
 ``agent/<agent>/<rule>``, neither part holding a ``/``, the agent bare or
-``<namespace>:<name>``: #420 review 5, 9 and #433 review, 8). A 0035 record can hold a written ``mask`` and its sentence: read as an
-operator's, the verdict service would let it through. This fills each NULL record the
+``<namespace>:<name>``: #420 review 5, 9 and #433 review, 8). A 0035 record can hold a
+written ``mask`` and its sentence: read as an operator's, the verdict service would let it
+through. This fills each NULL record the
 same way: a rule whose id has that format is ``written``, any other ``operator`` (an
 operator's ``org/platform/retention`` included). The format is
 ``data_governance.risk.refusal.LEGACY_WRITTEN_ID_PATTERN``, of which :data:`_WRITTEN_ID`

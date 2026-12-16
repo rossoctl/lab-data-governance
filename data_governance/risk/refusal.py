@@ -17,10 +17,10 @@ when an operator's rule could not take one, so it is read that way (#420 review 
 :func:`recorded_origins`): a rule whose id has the complete format a written rule's id had then
 (:func:`legacy_written_id`: ``org/<rule>`` or ``agent/<agent>/<rule>``, the agent bare or
 ``<namespace>:<name>``, #420 review 5, 9 and #433 review, 8) is written. That fails closed: an
-operator's ``org/legacy`` in such a record gates as a block, as it did then; an operator's ``org/platform/retention``, which no written rule could have had, is the
-operator's. Migration 0037 stores the same reading in the records already there, and 0038 corrects the
-records #420's first 0037 read by prefix alone (#433 review, 2). A rule a stated
-map leaves out is an operator's.
+operator's ``org/legacy`` in such a record gates as a block, as it did then; an operator's
+``org/platform/retention``, which no written rule could have had, is the operator's. Migration
+0037 stores the same reading in the records already there, and 0038 corrects the records #420's
+first 0037 read by prefix alone (#433 review, 2). A rule a stated map leaves out is an operator's.
 
 :func:`gate_verdict` is the verdict the gate acts on; :func:`refuses` whether it is a block. The
 engine uses :func:`refuses` wherever it decides early on a refusal (a held call's second request
