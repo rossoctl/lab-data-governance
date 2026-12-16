@@ -113,13 +113,18 @@ def remove_written(source: str) -> int:
     return removed
 
 
+_TTL = float(os.environ.get("RISK_DESTINATIONS_TTL_SECONDS", "5"))
+
 # The live catalogue, the operator's file and patterns read from dg's settings at
-# import (as the whitelist always was).
+# import (as the whitelist always was). The operator's file is read again at a refresh
+# (every RISK_DESTINATIONS_TTL_SECONDS) when it changed, as dg's catalogue did before
+# sentry held it (#420 review 5, 11), so an edit reaches /resolve and the engine within the TTL.
 _CACHE = CachedCatalogue(
     _STORE,
-    ttl=float(os.environ.get("RISK_DESTINATIONS_TTL_SECONDS", "5")),
+    ttl=_TTL,
     path=source_path(),
     internal_patterns=config.INTERNAL_URL_WHITELIST_PATTERNS,
+    reread_operator=True,
 )
 
 
@@ -136,12 +141,14 @@ class _NoWrittenEntries(DestinationStore):
         raise EntryRefused("written policies are off (RISK_WRITTEN_POLICIES)")
 
 
-# The operator's entries alone, for RISK_WRITTEN_POLICIES=off: read once, never expire.
+# The operator's entries alone, for RISK_WRITTEN_POLICIES=off: refreshed on the same TTL (no
+# store is read), so an edit of the operator's file reaches it too (#420 review 5, 11).
 _OPERATOR_ONLY = CachedCatalogue(
     _NoWrittenEntries(),
-    ttl=float("inf"),
+    ttl=_TTL,
     path=source_path(),
     internal_patterns=config.INTERNAL_URL_WHITELIST_PATTERNS,
+    reread_operator=True,
 )
 
 

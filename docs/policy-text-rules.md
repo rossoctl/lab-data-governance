@@ -357,7 +357,9 @@ Endpoints: `GET /risk/destinations` lists every entry with its source; `PUT /ris
 `GET /risk/destinations/resolve?host=` returns the destination dg would fill for a host, and the entry that decided it.
 The operator's source is the file (sentry's shipped `destinations.json`, `sentry/data/`, or
 `RISK_DESTINATIONS_SOURCE`) and is not written through the API. Written entries are stored in `destination_entries`;
-the risk engine reads them within `RISK_DESTINATIONS_TTL_SECONDS` (5) of a write.
+the risk engine reads them within `RISK_DESTINATIONS_TTL_SECONDS` (5) of a write. An edit of the operator's file (a
+ConfigMap update included) reaches `/resolve` and the engine within the same TTL, with written policies off or on: the
+file is read again at a refresh when it changed (#420 review 5, 11).
 
 ## 4. Mask, redact, require approval and escalate
 
