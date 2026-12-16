@@ -122,3 +122,78 @@ def test_the_legacy_written_id_format_in_python_and_postgres(pg_dsn: str, rule_i
     assert legacy_written_id(rule_id) is written
     with psycopg.connect(pg_dsn) as conn:
         assert conn.execute("SELECT %s ~ %s", (rule_id, LEGACY_WRITTEN_ID_PATTERN)).fetchone()[0] is written
+
+
+def _insert_0035_record(dsn: str, iid: str, rules: str) -> None:
+    with psycopg.connect(dsn) as conn:
+        conn.execute(
+            "INSERT INTO interaction_risk_records (interaction_id, trace_id, caller_entity_id, callee_entity_id, "
+            "version, computed_at, risk_level, policy_event_count, triggered_rule_ids, legs_evidenced) "
+            "VALUES (%s, 't', 'a', 'b', 1, now(), 'low', 0, %s::text[], '{request}')", (iid, rules))
+
+
+def test_0037_fills_in_batches_each_its_own_transaction_after_0036_commits(pg_dsn: str, monkeypatch) -> None:
+    """#420 review 5, 2: an upgrade from 0035 to head commits 0036's ALTER TABLE (and its ACCESS EXCLUSIVE lock)
+    before 0037 fills a record, and fills them in batches, each its own transaction. While the backfill runs,
+    another session reads the records within a short lock timeout and sees the column, and the migrating session
+    holds no ACCESS EXCLUSIVE lock on the table."""
+    from alembic import command
+
+    from data_governance.db.migrate import _alembic_config
+
+    monkeypatch.setenv("DATABASE_URL", pg_dsn)
+    cfg = _alembic_config()
+    command.upgrade(cfg, "0035_decision_sentences")
+    for n in range(5):
+        _insert_0035_record(pg_dsn, f"ix-{n}", "{org/R1,DG-001}" if n % 2 else "{DG-001}")
+    seen = []
+
+    def on_batch(last_seq: int) -> None:
+        with psycopg.connect(pg_dsn, autocommit=True) as other:
+            other.execute("SET lock_timeout = '500ms'")
+            filled = other.execute(
+                "SELECT count(*) FROM interaction_risk_records WHERE rule_origins IS NOT NULL").fetchone()[0]
+            exclusive = other.execute(
+                "SELECT count(*) FROM pg_locks WHERE relation = 'interaction_risk_records'::regclass "
+                "AND mode = 'AccessExclusiveLock' AND granted").fetchone()[0]
+        seen.append((last_seq, filled, exclusive))
+
+    cfg.attributes["rule_origins_batch_size"] = 2
+    cfg.attributes["rule_origins_on_batch"] = on_batch
+    command.upgrade(cfg, "head")
+    # Three batches (2, 2, 1), each committed before the next: another session saw them fill.
+    assert [(filled, exclusive) for _seq, filled, exclusive in seen] == [(2, 0), (4, 0), (5, 0)]
+    with psycopg.connect(pg_dsn) as conn:
+        rows = conn.execute("SELECT seq, xmin::text, rule_origins FROM interaction_risk_records ORDER BY seq").fetchall()
+        (ddl_xmin,) = conn.execute(
+            "SELECT xmin::text FROM pg_attribute WHERE attrelid = 'interaction_risk_records'::regclass "
+            "AND attname = 'rule_origins'").fetchone()
+    assert all(origins is not None for _seq, _xmin, origins in rows)
+    assert rows[1][2] == {"org/R1": "written", "DG-001": "operator"} and rows[0][2] == {"DG-001": "operator"}
+    xmins = [xmin for _seq, xmin, _origins in rows]
+    assert xmins[0] == xmins[1] and xmins[2] == xmins[3] and len({xmins[0], xmins[2], xmins[4]}) == 3
+    assert ddl_xmin not in xmins  # the column was added, and committed, in a transaction of its own
+
+
+def test_0037_offline_sql_commits_0036_first_and_fills_in_batches(pg_dsn: str, monkeypatch, capsys) -> None:
+    """#420 review 5, 2: ``alembic upgrade --sql`` from 0035 commits 0036's DDL before 0037's batched fill (a DO
+    block committing after each batch), and that block fills every NULL record when run as psql runs a script."""
+    from alembic import command
+
+    from data_governance.db.migrate import _alembic_config
+
+    monkeypatch.setenv("DATABASE_URL", pg_dsn)
+    cfg = _alembic_config()
+    command.upgrade(cfg, "0035_decision_sentences:head", sql=True)
+    sql = capsys.readouterr().out
+    alter, fill = sql.index("ADD COLUMN rule_origins"), sql.index("DO $$")
+    assert "COMMIT" in sql[alter:fill] and "COMMIT;" in sql[fill:]
+
+    command.upgrade(cfg, "head")
+    for n in range(5):
+        _insert_record(pg_dsn, f"ix-{n}", "{org/R1}", None)
+    module = _migration_0037()
+    with psycopg.connect(pg_dsn, autocommit=True) as conn:
+        conn.execute(module._OFFLINE.format(size=2, origins=module._ORIGINS))
+        got = [r[0] for r in conn.execute("SELECT rule_origins FROM interaction_risk_records").fetchall()]
+    assert got == [{"org/R1": "written"}] * 5

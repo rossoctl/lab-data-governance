@@ -6,6 +6,9 @@ Per ADR-0002 we use Alembic without the SQLAlchemy ORM — there is no
 The Postgres URL comes from the ``DATABASE_URL`` environment variable. We
 override whatever ``sqlalchemy.url`` ``alembic.ini`` may carry so deployments
 configure the URL via env (12-factor) rather than a config file.
+
+Each migration runs in its own transaction (``transaction_per_migration``): one that must not
+hold its DDL's lock while it rewrites rows (0037) commits it first and works in batches.
 """
 
 from __future__ import annotations
@@ -52,6 +55,7 @@ def run_migrations_offline() -> None:
         target_metadata=target_metadata,
         literal_binds=True,
         dialect_opts={"paramstyle": "named"},
+        transaction_per_migration=True,
     )
     with context.begin_transaction():
         context.run_migrations()
@@ -66,7 +70,11 @@ def run_migrations_online() -> None:
         poolclass=pool.NullPool,
     )
     with connectable.connect() as connection:
-        context.configure(connection=connection, target_metadata=target_metadata)
+        # Each migration in its own transaction (#420 review 5, 2): a migration's DDL, and the
+        # ACCESS EXCLUSIVE lock an ALTER TABLE holds, commits before the next one runs, so a
+        # later backfill (0037) never runs under an earlier migration's lock.
+        context.configure(connection=connection, target_metadata=target_metadata,
+                          transaction_per_migration=True)
         with context.begin_transaction():
             context.run_migrations()
 

@@ -12,15 +12,24 @@ operator's ``org/platform/retention`` included). The format is
 is a copy (a migration never imports the application; a test keeps the two equal). A
 record whose origins are stated is left as it is.
 
-A separate revision, not an amendment of 0036: 0036 may already have run on an
-installation (it was on #420's branch), and alembic does not run a revision twice. The
-fill is idempotent (NULL rows only), and the verdict service reads a NULL record the same
-way (``data_governance.risk.refusal.recorded_origins``), for rows an older pod writes
-during the rollout, after this ran.
+**Batches, after the column is committed** (#420 review 5, 2). 0036's ``ALTER TABLE``
+holds an ``ACCESS EXCLUSIVE`` lock until its transaction commits; a backfill in that
+transaction would hold it, and block every read of the records, for the whole rewrite.
+``env.py`` runs each migration in its own transaction (``transaction_per_migration``), so
+0036 commits before this runs, and this fills the records in an autocommit block, one
+batch of :data:`BATCH_SIZE` records (in ``seq`` order) per statement, each statement its
+own short transaction holding only its rows' locks. A backfill cut short (a pod killed,
+a failed batch) is safe: the verdict service reads a record with NULL origins the same way
+(``data_governance.risk.refusal.recorded_origins``), and a rerun fills what is left (NULL
+rows only), as it fills the rows an older pod writes during the rollout. A row such a pod
+writes behind the batch the loop is at is read that way too.
 
 The decision cache (``interaction_policy_decisions``) is not filled: a cached decision with
 no origins is never reused (the engine asks OPA again), so a decision made after the upgrade
 states the origins OPA gives.
+
+A separate revision, not an amendment of 0036: 0036 may already have run on an
+installation (it was on #420's branch), and alembic does not run a revision twice.
 
 Downgrade leaves the filled origins (they are what the records meant); downgrading 0036
 drops the column.
@@ -48,15 +57,69 @@ _WRITTEN_ID = (
     r"|agent/[A-Za-z0-9][A-Za-z0-9._-]{0,252}/[A-Za-z0-9][A-Za-z0-9._-]{0,63})$"
 )
 
+#: Records filled per statement (per transaction). The alembic config's
+#: ``attributes["rule_origins_batch_size"]`` overrides it (a test's).
+BATCH_SIZE = 1000
+
+_ORIGINS = (
+    "COALESCE((SELECT jsonb_object_agg(rule, CASE WHEN rule ~ '" + _WRITTEN_ID + "' "
+    "THEN 'written' ELSE 'operator' END) FROM unnest(r.triggered_rule_ids) AS rule), '{}'::jsonb)"
+)
+
+# One batch: the next records by seq after the last one seen, those with NULL origins filled.
+# Answers the batch's last seq and its size (rows seen, filled or not).
+_BATCH = (
+    "WITH batch AS ("
+    "  SELECT seq FROM interaction_risk_records WHERE seq > :after ORDER BY seq LIMIT :size"
+    "), filled AS ("
+    "  UPDATE interaction_risk_records r SET rule_origins = " + _ORIGINS + " "
+    "  FROM batch WHERE r.seq = batch.seq AND r.rule_origins IS NULL"
+    ") SELECT max(seq), count(*) FROM batch"
+)
+
+# The same loop for ``alembic upgrade --sql``, which cannot read a batch's answer: a DO block
+# committing after each batch (PostgreSQL 11+, run outside a transaction block, as psql runs
+# a script in autocommit).
+_OFFLINE = """DO $$
+DECLARE
+    after bigint := -1;
+    last bigint;
+    seen integer;
+BEGIN
+    LOOP
+        WITH batch AS (
+            SELECT seq FROM interaction_risk_records WHERE seq > after ORDER BY seq LIMIT {size}
+        ), filled AS (
+            UPDATE interaction_risk_records r SET rule_origins = {origins}
+            FROM batch WHERE r.seq = batch.seq AND r.rule_origins IS NULL
+        ) SELECT max(seq), count(*) INTO last, seen FROM batch;
+        EXIT WHEN seen = 0;
+        after := last;
+        COMMIT;
+    END LOOP;
+END $$"""
+
 
 def upgrade() -> None:
-    op.execute(
-        "UPDATE interaction_risk_records SET rule_origins = COALESCE(("
-        "  SELECT jsonb_object_agg(rule, CASE WHEN rule ~ '" + _WRITTEN_ID + "' "
-        "                                     THEN 'written' ELSE 'operator' END)"
-        "  FROM unnest(triggered_rule_ids) AS rule), '{}'::jsonb) "
-        "WHERE rule_origins IS NULL"
-    )
+    import sqlalchemy as sa
+    from alembic import context
+
+    attributes = context.config.attributes
+    size = int(attributes.get("rule_origins_batch_size", BATCH_SIZE))
+    on_batch = attributes.get("rule_origins_on_batch")  # a test's: called after each batch commits
+    with op.get_context().autocommit_block():
+        if context.is_offline_mode():
+            op.execute(_OFFLINE.format(size=size, origins=_ORIGINS))
+            return
+        bind = op.get_bind()
+        after = -1
+        while True:
+            last, seen = bind.execute(sa.text(_BATCH), {"after": after, "size": size}).one()
+            if not seen:
+                break
+            after = last
+            if on_batch is not None:
+                on_batch(after)
 
 
 def downgrade() -> None:
