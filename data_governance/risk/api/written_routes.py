@@ -142,12 +142,23 @@ def _submitted_scope_errors(body: dict) -> list[str]:
     return []
 
 
+def _names_one_agent(agents_field: Any) -> bool:
+    """Whether a rule's ``processing_agents`` has the one shape an agent's scope can set,
+    ``[{"agent_name": "<agent>"}]``: what remains to check is only which agent it names."""
+    return (isinstance(agents_field, list) and len(agents_field) == 1 and isinstance(agents_field[0], dict)
+            and set(agents_field[0]) == {"agent_name"} and isinstance(agents_field[0]["agent_name"], str))
+
+
 def _checked_without_agent(body: dict) -> dict:
     """*body* as checked when no valid agent is known (:data:`_NO_AGENT`): its scope that
-    agent's, and no rule's ``processing_agents``, which the scope sets and nothing can check."""
+    agent's. A rule's ``processing_agents`` of the one shape a scope sets names that agent, so
+    the comparison with an agent no one knows is skipped; any other shape (an object where a
+    list is required, two agents, ...) is wrong for every scope and is kept, so the check reports
+    it (#420 review 5, 13)."""
     rules = body.get("rules")
     if isinstance(rules, list):
-        rules = [{k: v for k, v in r.items() if k != "processing_agents"} if isinstance(r, dict) else r
+        rules = [{**r, "processing_agents": [{"agent_name": _NO_AGENT}]}
+                 if isinstance(r, dict) and _names_one_agent(r.get("processing_agents")) else r
                  for r in rules]
     return {**body, "scope": {"kind": written.AGENT, "processing_agents": [_NO_AGENT]},
             **({"rules": rules} if rules is not None else {})}

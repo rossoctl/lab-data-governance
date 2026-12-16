@@ -193,6 +193,9 @@ the agent named `namespace/name`, the displayed form, or `namespace:name`, sentr
 - **Endpoints:** `PUT /risk/rules/written/organisation` and `PUT /risk/rules/written/agents/{namespace}/{name}` (or
   `/agents/{namespace}:{name}`, the stored form in one segment), beside the existing `GET /risk/rules`; `GET` on the
   same paths returns what is stored. The body's scope must agree with the path (either form names the same agent). A refusal is 422 with every reason (`errors`); OPA not taking the policy is 502. Either way nothing changes.
+  When neither the path nor the scope names a valid agent, the rest of the body is still checked: a rule's
+  `processing_agents` is held to its shape (`[{"agent_name": ...}]`; an object or two agents is reported), and only
+  the comparison with the agent no one named is skipped.
 - **Who writes.** A write carries its writer's bearer token (`Authorization: Bearer <token>`; Secret
   `dg-writer-tokens`, one key per writer, [cli.md](cli.md)). The writer is the token's, never the body's: `writer` may
   be left out, and a body whose `writer` names another writer is refused (403). A scope belongs to the writer that

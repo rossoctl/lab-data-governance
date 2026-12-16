@@ -376,6 +376,23 @@ def test_an_invalid_agent_in_the_path_never_hides_the_submitted_scope_s_own_erro
     assert not any(e.startswith("scope") for e in errors), errors
 
 
+@pytest.mark.parametrize("agents_field, reported", [
+    ({"agent_name": "team1:qa-bot"}, True),            # an object where a list is required
+    ([{"agent_name": "a:b"}, {"agent_name": "c:d"}], True),  # two agents: wrong for any scope
+    ([{"agent_name": "team1:qa-bot", "x": 1}], True),
+    ([{"agent_name": "team1:qa-bot"}], False),          # the one shape a scope sets: nothing to compare with
+])
+def test_with_no_agent_known_a_rules_agents_are_still_held_to_their_shape(client, agents_field, reported):
+    """#420 review 5, 13: neither the path nor the scope names a valid agent. A rule's processing_agents is still
+    validated for its shape; only the comparison with the unknown agent is skipped."""
+    rule = {**_rule(), "processing_agents": agents_field}
+    response = client.put(_agent_path("Not_A_Namespace/qa-bot"), json=_write(rule, scope={"kind": "agent"}))
+    assert response.status_code == 422, response.text
+    errors = response.json()["errors"]
+    assert any("is not namespace/name" in e for e in errors), errors
+    assert any("rules[0]: processing_agents" in e for e in errors) is reported, errors
+
+
 def test_an_unknown_member_and_an_invalid_tag_in_one_data_item_are_both_returned(client):
     """#420 review 4, 10 (sentry's written.check_write): the item's recognized fields are still held to the rule
     schema, so the 422 names the unknown member and the invalid regulatory tag."""
