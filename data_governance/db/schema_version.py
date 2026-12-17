@@ -29,6 +29,8 @@ __all__ = [
     "check_schema_version",
     "compiled_head",
     "db_head",
+    "known_revisions",
+    "off_chain_message",
 ]
 
 
@@ -67,6 +69,28 @@ def compiled_head() -> str:
             "image is built without migrations."
         )
     return head
+
+
+def known_revisions() -> set[str]:
+    """Every revision on this build's migration chain (head's ancestry)."""
+    from alembic.script import ScriptDirectory
+
+    from data_governance.db.migrate import _alembic_config
+
+    return {rev.revision for rev in ScriptDirectory.from_config(_alembic_config()).walk_revisions()}
+
+
+def off_chain_message(observed: str, compiled: str) -> str:
+    """Why a database at *observed*, a revision this build does not know, is refused: it was made
+    by an unreleased PR build (#419, #420, #433: their 0037-0039), and the supported upgrade is
+    from dg main (0033), so it is reinstalled, never migrated."""
+    return (
+        f"Schema version check failed: database is at alembic revision '{observed}', which is not on "
+        f"this release's migration chain (head '{compiled}'). It was made by an unreleased PR build "
+        "(#419, #420 or #433); the supported upgrade is from dg main (0033_interaction_risk_tiers). "
+        "Reinstall this database: `dg.sh component uninstall` without --keep-data, then install "
+        "(docs/policy-text-rules.md, \"Which databases upgrade\")."
+    )
 
 
 def db_head(tx: db.Transaction) -> str | None:
@@ -113,6 +137,8 @@ def _format_mismatch_message(observed: str | None, compiled: str) -> str:
             "Run `python -m data_governance.db.migrate` (or the migrate "
             "init container) before starting the receiver."
         )
+    if observed not in known_revisions():
+        return off_chain_message(observed, compiled)
     return (
         "Schema version mismatch: database is at Alembic revision "
         f"'{observed}' but the receiver was compiled against head "

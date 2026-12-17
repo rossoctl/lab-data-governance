@@ -284,3 +284,26 @@ def test_upgrade_sql_from_main_emits_each_schema_migration(pg_dsn: str, monkeypa
     assert "ADD COLUMN rule_sentences" in out and "ADD COLUMN rule_origins" in out
     head = ScriptDirectory.from_config(cfg).get_current_head()
     assert f"UPDATE alembic_version SET version_num='{head}'" in out
+
+
+@pytest.mark.parametrize("revision", ["0037_backfill_rule_origins", "0038_correct_rule_origins",
+                                      "0039_correct_qualified_origins"])
+def test_migrate_refuses_a_revision_off_the_chain_and_says_to_reinstall(pg_dsn: str, monkeypatch,
+                                                                        revision: str) -> None:
+    """#433 review 3, A5: a database a PR build of #419/#420/#433 stamped past this release's chain is refused by the
+    migrate CLI before any change (exit 2), naming the revision and saying to reinstall."""
+    import subprocess
+    import sys
+
+    monkeypatch.setenv("DATABASE_URL", pg_dsn)
+    command.upgrade(_alembic_config(), "head")
+    with psycopg.connect(pg_dsn) as conn:
+        conn.execute("UPDATE alembic_version SET version_num = %s", (revision,))
+    result = subprocess.run([sys.executable, "-m", "data_governance.db.migrate"], capture_output=True, text=True,
+                            env={"DATABASE_URL": pg_dsn, "PATH": "/usr/bin:/bin"}, check=False)
+    assert result.returncode == 2, result.stdout + result.stderr
+    assert f"database is at alembic revision '{revision}', which is not on this release's migration chain" in (
+        result.stderr)
+    assert "Reinstall this database" in result.stderr
+    with psycopg.connect(pg_dsn) as conn:
+        assert conn.execute("SELECT version_num FROM alembic_version").fetchall() == [(revision,)]
