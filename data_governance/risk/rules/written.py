@@ -142,12 +142,16 @@ def write(body: Any, *, scope_kind: str, agent_name: str = "", base_url: str | N
     return new
 
 
-def refusals(body: Any, *, scope_kind: str, agent_name: str = "") -> list[str]:
+def refusals(body: Any, *, scope_kind: str, agent_name: str = "", scope_known: bool = True) -> list[str]:
     """Every reason :func:`write` refuses *body*, nothing composed into what is stored, published or
     kept (sentry's ``refusals``): the write check's, and the compile stage's (a rule id that names
     a written rule and an operator's catalogue rule, say) for the rules that pass it, composed
-    with what is stored (overnight r3, 2). :func:`write` refuses with the same reasons."""
-    return store().refusals(body, scope_kind=scope_kind, agent_name=agent_name)
+    with what is stored (overnight r3, 2). :func:`write` refuses with the same reasons.
+
+    *scope_known* false: *agent_name* is a stand-in for an agent the request does not name, so only
+    the compile checks that do not depend on the scope run (sentry's ``scope_known``; #433 review 3)."""
+    extra = {} if scope_known else {"scope_known": False}  # passed only when not sentry's default
+    return store().refusals(body, scope_kind=scope_kind, agent_name=agent_name, **extra)
 
 
 # What every stored row is, in one digest: any write (sentry's upsert sets written_at, and

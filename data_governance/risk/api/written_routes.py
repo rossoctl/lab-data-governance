@@ -92,8 +92,11 @@ def _write_errors(body: dict, writer: str, scope_kind: str, agent_name: str, kno
     """The reasons a write refuses *body* (:func:`written.refusals`: the write check's, shape,
     schema, scope, and the compile stage's for the rules that pass it, a rule id clashing with the
     catalogue's, say; overnight r3, 2), but those already in *known*; nothing is published or
-    stored."""
-    return [e for e in written.refusals({**body, "writer": writer}, scope_kind=scope_kind, agent_name=agent_name)
+    stored. Checked as :data:`_NO_AGENT` (no agent known), only the compile checks that do not
+    depend on the scope run: a key made from the stand-in names no rule the request named
+    (#433 review 3)."""
+    return [e for e in written.refusals({**body, "writer": writer}, scope_kind=scope_kind, agent_name=agent_name,
+                                        scope_known=agent_name != _NO_AGENT)
             if e not in known]
 
 

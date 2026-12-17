@@ -529,3 +529,37 @@ def test_a_collision_comes_back_beside_an_agent_naming_error(client, clashing_ca
     assert any("namespace/name" in e for e in errors), errors
     assert any("names a written rule and an operator" in e for e in errors), errors
     assert client.get(_agent_path(agent)).status_code == 404
+
+
+@pytest.fixture()
+def no_agent_clashing_catalogue(tmp_path, monkeypatch):
+    """The operator's catalogue with a rule named as the stand-in agent's R1 would be keyed."""
+    import copy
+    import json
+
+    from sentry.data_rules import catalog as sentry_catalog
+
+    from data_governance.risk.api import written_routes
+    from data_governance.risk.rules import catalog
+
+    source = copy.deepcopy(sentry_catalog.load_rules_source(None))
+    source["rules"].append({**copy.deepcopy(source["rules"][0]), "rule_id": f"agent/{written_routes._NO_AGENT}/R1"})
+    path = tmp_path / "rules_source.json"
+    path.write_text(json.dumps(source))
+    monkeypatch.setattr(catalog, "_RULES_SOURCE", path)
+
+
+def test_with_no_agent_known_no_collision_with_the_stand_in_is_made_up(client, no_agent_clashing_catalogue):
+    """#433 review 3, P3: neither the path nor the scope names a valid agent, so the body is checked under a stand-in
+    agent. A key made from it names no rule the request named: no collision with an operator's rule of that id is
+    reported, while the path's error and the rule's own are."""
+    bad = _rule("R2", unknown_field=1)
+    response = client.put(_agent_path("Not_A_Namespace/qa-bot"),
+                          json=_write(_rule("R1"), bad, scope={"kind": "agent"}))
+    assert response.status_code == 422, response.text
+    errors = response.json()["errors"]
+    assert any("is not namespace/name" in e for e in errors), errors
+    assert any(e.startswith("rules[1]") for e in errors), errors
+    assert not any("names a written rule and an operator" in e for e in errors), errors
+    assert not any("no-agent" in e for e in errors), errors
+
