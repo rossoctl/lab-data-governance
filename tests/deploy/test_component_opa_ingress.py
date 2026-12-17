@@ -302,6 +302,25 @@ def test_the_restart_prose_names_exactly_what_the_command_restarts(component, co
     assert named.split(", ") == ["OPA" if n == "opa" else n for n in expected], prose
 
 
+def test_every_printed_command_quotes_a_context_with_a_space(component):
+    """#433 review 3, P3: each command is rendered from its arguments, quoted for the shell, so a context name holding
+    a space stays one argument when the operator copies it."""
+    import shlex
+
+    args = types.SimpleNamespace(namespace="dg", context="my ctx", for_rossoctl=True)
+    stale = dict.fromkeys(component.CONSUMERS, True)
+    commands = [line for case in (
+        component.mode_transition_steps(args, False, stale, False),              # restarts
+        component.mode_transition_steps(args, True, stale, False),               # the installer re-run
+        component.mode_transition_steps(args, False, stale, False, extra_grant=True, without_extra=False),  # delete
+    ) for line in case if line.startswith("  ")]
+    assert len(commands) == 4, commands
+    for command in commands:
+        argv = shlex.split(command)
+        assert argv[argv.index("--context") + 1] == "my ctx", command
+    assert "--for-rossoctl" in shlex.split(commands[1])
+
+
 def test_nothing_to_restart_when_every_consumer_is_on_the_mode_switching_on(component):
     running = dict.fromkeys(component.CONSUMERS, True)
     assert component.mode_transition_steps(types.SimpleNamespace(namespace="dg"), True, running, True) == []

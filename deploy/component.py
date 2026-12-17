@@ -11,6 +11,7 @@ import json
 import os
 import re
 import secrets
+import shlex
 import shutil
 import sys
 import uuid
@@ -584,13 +585,18 @@ def mode_transition_steps(args, configured: bool, running: dict[str, bool], opa:
     the rest follows from *without_extra*, OPA's mode once it is gone (#433 review, 9)."""
     target = "on" if configured else "off"
     namespace = args.namespace
-    context = f" --context {args.context}" if getattr(args, "context", None) else ""
+    # Every command is rendered from its arguments, quoted for the shell (#433 review 3): a context may hold a space.
+    context = ["--context", args.context] if getattr(args, "context", None) else []
+
+    def kubectl(*argv: str) -> str:
+        return "  " + shlex.join(["kubectl", *context, "-n", namespace, *argv])
+
     first = []
     if not configured and extra_grant:
         first = [
             f"to finish turning written policies off: delete the NetworkPolicy {OPA_INGRESS_WRITTEN}, which still "
             "admits the API to OPA (the installer never removes it):",
-            f"  kubectl{context} -n {namespace} delete networkpolicy {OPA_INGRESS_WRITTEN}",
+            kubectl("delete", "networkpolicy", OPA_INGRESS_WRITTEN),
         ]
         opa = without_extra
     if opa is not configured:
@@ -600,13 +606,13 @@ def mode_transition_steps(args, configured: bool, running: dict[str, bool], opa:
         else:
             what = ("OPA must load /policies again and drop the written policy it keeps in memory, and its "
                     f"NetworkPolicy ({OPA_INGRESS}) admits leg-ready alone")
-        flags = " --for-rossoctl" if getattr(args, "for_rossoctl", False) else ""
+        flags = ["--for-rossoctl"] if getattr(args, "for_rossoctl", False) else []
         return first + [
             f"to finish turning written policies {target}: {what}. Re-run the installer for that mode, which applies it "
             "to dg-risk-settings, renders OPA and its ingress for it, records it for later reinstalls, and restarts "
             "the API, the engine, the alerts processor and OPA:",
-            f"  ./deploy/dg.sh component reinstall --namespace {namespace}{flags}{context} --no-build "
-            f"--written-policies {target}",
+            "  " + shlex.join(["./deploy/dg.sh", "component", "reinstall", "--namespace", namespace, *flags, *context,
+                               "--no-build", "--written-policies", target]),
         ]
     # One list names the deployments both in the prose and in the command (#433 review 2, 7): each consumer still
     # on the old mode, and OPA only when switching off.
@@ -617,7 +623,7 @@ def mode_transition_steps(args, configured: bool, running: dict[str, bool], opa:
     return first + [
         f"to finish turning written policies {target}: restart {who}"
         + (", which keeps the written policy the API pushed in memory" if OPA in restart else "") + ":",
-        f"  kubectl{context} -n {namespace} rollout restart " + " ".join(f"deployment/{name}" for name in restart),
+        kubectl("rollout", "restart", *(f"deployment/{name}" for name in restart)),
     ]
 
 
