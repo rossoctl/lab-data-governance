@@ -327,9 +327,22 @@ OPA_INGRESS_WRITTEN = "data-governance-opa-ingress-written-policies"
 # reaches it only on a restart), turns written policies on, by dg's own check
 # (data_governance.risk.config.WRITTEN_POLICIES, evaluated in the pod: no stripping, so a value
 # with a trailing newline is off there and here; #420 review 5, 5).
+#
+# A pod of released dg main (0033) predates the setting: its config module has no WRITTEN_POLICIES, so
+# the probe states MODE_ABSENT, which is read as off, the only mode that release has (#433 review 4, 5). Only
+# that absence is: any other failure (the module raising, a missing data_governance, an exec that fails)
+# leaves the pod's mode unstated, and the read fails.
+MODE_ABSENT = "absent"
 RUNNING_MODE_CHECK = (
-    "from data_governance.risk import config; "
-    "print('RISK_WRITTEN_POLICIES_ON=' + ('1' if config.WRITTEN_POLICIES is True else '0'))"
+    "try:\n"
+    "    import data_governance.risk.config as config\n"
+    "except ModuleNotFoundError as exc:\n"
+    "    if exc.name != 'data_governance.risk.config':\n"
+    "        raise\n"
+    "    config = None\n"
+    "absent = object()\n"
+    "value = absent if config is None else getattr(config, 'WRITTEN_POLICIES', absent)\n"
+    f"print('RISK_WRITTEN_POLICIES_ON=' + ({MODE_ABSENT!r} if value is absent else '1' if value is True else '0'))\n"
 )
 
 
@@ -338,7 +351,8 @@ def running_written_policies(kube: Kubernetes, namespace: str, deployment_name: 
     """Whether the RUNNING *deployment_name* (the API by default) runs written policies: dg's own
     check of ``RISK_WRITTEN_POLICIES`` in each of its ready pods (:data:`RUNNING_MODE_CHECK`). After
     a ConfigMap edit and before the restart this is the old mode; the API's decides what OPA serves
-    (#420 review 4, 4). Fails (never guesses) when no pod is ready, a pod cannot be read, or two
+    (#420 review 4, 4). A pod of released dg main, which has no such setting, is off (:data:`MODE_ABSENT`).
+    Fails (never guesses) when no pod is ready, a pod cannot be read, or two
     ready pods hold different modes (a rollout under way). With *missing_ok*, no Deployment or no ready pod
     is ``None`` (nothing running holds a mode)."""
     def unreadable(why: str) -> InstallError:
@@ -372,11 +386,15 @@ def running_written_policies(kube: Kubernetes, namespace: str, deployment_name: 
     for pod in ready:
         name = pod["metadata"]["name"]
         argv = ["-n", namespace, "exec", f"pod/{name}"] + (["-c", container] if container else [])
-        output = kube.call(argv + ["--", "python", "-c", RUNNING_MODE_CHECK])
+        try:
+            output = kube.call(argv + ["--", "python", "-c", RUNNING_MODE_CHECK])
+        except InstallError as exc:
+            raise unreadable(f"pod/{name}: {exc}") from exc
         said = {line.removeprefix("RISK_WRITTEN_POLICIES_ON=") for line in output.splitlines()
                 if line.startswith("RISK_WRITTEN_POLICIES_ON=")}
-        if len(said) != 1 or not said <= {"0", "1"}:
+        if len(said) != 1 or not said <= {"0", "1", MODE_ABSENT}:
             raise unreadable(f"pod/{name} did not state it")
+        # MODE_ABSENT: a released pod with no such setting, which is off (RUNNING_MODE_CHECK).
         modes[name] = said == {"1"}
     if len(set(modes.values())) > 1:
         on = sorted(name for name, mode in modes.items() if mode)

@@ -159,6 +159,26 @@ elif args[0] == "exec" and "RISK_WRITTEN_POLICIES_ON=" in args[-1]:
     pod = state.get(key("Pod", args[1].removeprefix("pod/")))
     if pod is None:
         fail("pod not found: " + args[1])
+    if os.environ.get("FAIL_MODE_EXEC") == "1":
+        fail("error: unable to upgrade connection: container not found")
+    if "fakeConfig" in pod:
+        # A pod of another release (released dg main's, 0033): the probe the installer sent runs for real, in
+        # a python whose data_governance.risk.config is that release's module (the pod's fakeConfig source;
+        # None for no such module), so what it prints, or how it fails, is what that pod's would.
+        import subprocess
+        import tempfile
+        with tempfile.TemporaryDirectory() as image:
+            package = Path(image) / "data_governance" / "risk"
+            package.mkdir(parents=True)
+            (package.parent / "__init__.py").write_text("")
+            (package / "__init__.py").write_text("")
+            if pod["fakeConfig"] is not None:
+                (package / "config.py").write_text(pod["fakeConfig"])
+            done = subprocess.run([sys.executable, "-S", "-c", args[-1]], cwd=image, text=True, capture_output=True,
+                                  env={"PYTHONPATH": image, "PYTHONDONTWRITEBYTECODE": "1"})
+        sys.stdout.write(done.stdout)
+        sys.stderr.write(done.stderr)
+        sys.exit(done.returncode)
     print("RISK_WRITTEN_POLICIES_ON=" + ("1" if (pod["fakeEnv"].get("RISK_WRITTEN_POLICIES") or "off") == "on" else "0"))
 elif args[0] == "exec":
     if os.environ.get("FAIL_POLICY") == "1":
