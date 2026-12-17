@@ -138,9 +138,10 @@ def test_two_answers_stating_one_version_and_no_revision_are_never_cached(monkey
     assert not compute._combined(_answer("allow", {}), _answer("allow", {})).cacheable
 
 
-def test_a_legacy_block_reads_its_rules_origins_by_their_prefix(monkeypatch) -> None:
-    """Self-review of #420 review 4, 1: the previous compiler states no origins; its block's rules are read by their
-    keys' prefix, as a record stating none is (review 4, 7), so the record keeps a written rule's sentence quotable."""
+def test_a_legacy_blocks_rules_are_the_operators(monkeypatch) -> None:
+    """#433 review 3, A3: the upgrade is from dg main, whose policy has no written rules, so a revision-less answer's
+    rules are all the operator's, whatever their ids and whatever origins it states: a block keeps no origin (none
+    written) and quotes no sentence."""
     from sentry.data_rules.opa import OpaDecision
 
     from data_governance.risk import config
@@ -150,13 +151,14 @@ def test_a_legacy_block_reads_its_rules_origins_by_their_prefix(monkeypatch) -> 
         def evaluate(self, *, interaction_id, opa_input):
             return OpaDecision(risk_level="high", enforcement_type="block", allowed_actions=[], explanation=None,
                                triggered_rules=["org/R1", "DG-001"], confidence=1.0, policy_version="v1",
-                               rule_explanations={"org/R1": "Personal data stays inside."})
+                               rule_explanations={"org/R1": "Personal data stays inside."},
+                               rule_origins={"org/R1": "written"})
 
     monkeypatch.setattr(config, "WRITTEN_POLICIES", True)
     block = compute._ask(_Opa(), "ix", {})
-    assert block.rule_origins == {"org/R1": "written", "DG-001": "operator"}
-    assert written.quoted(block.triggered_rules, block.rule_sentences, block.rule_origins) == [
-        "Personal data stays inside."]
+    assert block.enforcement_type == "block" and not block.cacheable
+    assert block.rule_origins == {}
+    assert written.quoted(block.triggered_rules, block.rule_sentences, block.rule_origins) == []
 
 
 class _Scripted:
@@ -202,101 +204,32 @@ def test_retries_of_one_known_revision_are_the_decision(monkeypatch) -> None:
     assert decision.enforcement_type == "allow" and decision.cacheable
 
 
-def test_with_written_policies_on_a_legacy_answer_with_a_written_rules_outcome_is_a_refusal(monkeypatch) -> None:
-    """#420 review 5, 8: during the upgrade window OPA's previous policy states no revision nor origins. Its answer
-    asking to mask (redact, require approval, escalate) with a rule whose id is a written rule's, by the same test
-    as a record stating no origins (refusal.legacy_written_id), is a refusal: the decision, its outcome and sentence
-    kept, the rule read as written (so the gate refuses it), and not cached. The same outcome from operator rules
-    only (an id no written rule could have had included) is still deferred."""
+def test_with_written_policies_on_only_a_literal_block_of_a_legacy_answer_is_a_decision(monkeypatch) -> None:
+    """#433 review 3, A3: in the upgrade window a revision-less answer's rules are the operator's, so only a literal
+    block is a refusal; any other outcome (a soft one, an allow, a quarantine), whatever its rules' ids and stated
+    origins, is deferred."""
     import pytest
     from sentry.data_rules.opa import OpaDecision, OpaResponseError
 
-    from data_governance.risk import config, refusal
+    from data_governance.risk import config
 
     class _Opa:
-        def __init__(self, enforcement, rules):
-            self.enforcement, self.rules = enforcement, rules
-
-        def evaluate(self, *, interaction_id, opa_input):
-            return OpaDecision(risk_level="high", enforcement_type=self.enforcement, allowed_actions=[],
-                               explanation=None, triggered_rules=self.rules, confidence=1.0, policy_version="v1",
-                               rule_explanations={"org/R1": "Personal data is masked."})
-
-    monkeypatch.setattr(config, "WRITTEN_POLICIES", True)
-    for outcome in ("mask", "redact", "require_approval", "escalate"):
-        for rules in (["org/R1"], ["DG-001", "agent/bot/R2"], ["agent/team1:qa-bot/R1"]):
-            decision = compute._ask(_Opa(outcome, rules), "ix", {})
-            assert decision.enforcement_type == outcome and not decision.cacheable
-            assert refusal.refuses(decision), (outcome, rules)
-        decision = compute._ask(_Opa(outcome, ["org/R1"]), "ix", {})
-        assert decision.rule_origins == {"org/R1": "written"}
-        assert decision.rule_sentences == {"org/R1": "Personal data is masked."}
-        for rules in (["DG-001"], ["org/platform/retention"], ["agent/Team1:bot/R2"]):
-            with pytest.raises(OpaResponseError, match="compiled before rule_origins"):
-                compute._ask(_Opa(outcome, rules), "ix", {})
-    for outcome in ("allow", "quarantine"):
-        with pytest.raises(OpaResponseError, match="compiled before rule_origins"):
-            compute._ask(_Opa(outcome, ["DG-001", "org/platform/retention"]), "ix", {})
-
-
-def test_a_legacy_answer_is_judged_by_its_complete_fired_rule_list(monkeypatch) -> None:
-    """#433 review, 1: under first_fires an older catalogue can answer an operator's allow (or quarantine, or warn)
-    while a written rule also fired. The record of that answer blocks at the gate; so does the live answer: it is a
-    refusal, its outcome and sentence kept, uncached, never deferred to the gate's fallback."""
-    from sentry.data_rules.opa import OpaDecision
-
-    from data_governance.risk import config, refusal
-
-    class _Opa:
-        def __init__(self, enforcement):
-            self.enforcement = enforcement
-
-        def evaluate(self, *, interaction_id, opa_input):
-            return OpaDecision(risk_level="low", enforcement_type=self.enforcement, allowed_actions=[],
-                               explanation="an operator's allow", triggered_rules=["DG-001", "org/R1"],
-                               confidence=1.0, policy_version="v1",
-                               rule_explanations={"org/R1": "Personal data is masked."})
-
-    monkeypatch.setattr(config, "WRITTEN_POLICIES", True)
-    for outcome in ("allow", "quarantine", "warn"):
-        decision = compute._ask(_Opa(outcome), "ix", {})
-        assert decision.enforcement_type == outcome and not decision.cacheable
-        assert refusal.refuses(decision)
-        assert decision.rule_origins == {"DG-001": "operator", "org/R1": "written"}
-        assert decision.rule_sentences == {"org/R1": "Personal data is masked."}
-        assert decision.explanation == "an operator's allow"
-
-
-def test_a_legacy_answer_keeps_the_origins_it_states(monkeypatch) -> None:
-    """#433 review, 5: sentry stated rule_origins before it stated policy_revision. An answer that states origins and
-    no revision keeps them: an operator's mask on a rule named org/legacy stays the operator's (not a refusal, so
-    deferred, never a written block), and a rule it states written is written whatever its id. Only a rule it states
-    no origin for is read by its id. A missing revision still prevents caching."""
-    import pytest
-    from sentry.data_rules.opa import OpaDecision, OpaResponseError
-
-    from data_governance.risk import config, refusal
-
-    class _Opa:
-        def __init__(self, enforcement, rules, origins):
+        def __init__(self, enforcement, rules, origins=None):
             self.enforcement, self.rules, self.origins = enforcement, rules, origins
 
         def evaluate(self, *, interaction_id, opa_input):
             return OpaDecision(risk_level="high", enforcement_type=self.enforcement, allowed_actions=[],
                                explanation=None, triggered_rules=self.rules, confidence=1.0, policy_version="v1",
-                               rule_origins=self.origins)
+                               rule_explanations={"org/R1": "Personal data is masked."}, rule_origins=self.origins)
 
     monkeypatch.setattr(config, "WRITTEN_POLICIES", True)
-    with pytest.raises(OpaResponseError, match="compiled before rule_origins"):
-        compute._ask(_Opa("mask", ["org/legacy"], {"org/legacy": "operator"}), "ix", {})
-    assert not refusal.legacy_refusal("mask", ["org/legacy"], {"org/legacy": "operator"})
-
-    decision = compute._ask(_Opa("mask", ["DG-001"], {"DG-001": "written"}), "ix", {})
-    assert refusal.refuses(decision) and decision.rule_origins == {"DG-001": "written"} and not decision.cacheable
-
-    # A block keeps the origin it states, and the rule it states none for is read by its id.
-    decision = compute._ask(_Opa("block", ["org/legacy", "org/R1"], {"org/legacy": "operator"}), "ix", {})
-    assert decision.rule_origins == {"org/legacy": "operator", "org/R1": "written"} and not decision.cacheable
+    for outcome in ("mask", "redact", "require_approval", "escalate", "allow", "quarantine", "warn"):
+        for rules, origins in ((["org/R1"], None), (["DG-001", "agent/team1:qa-bot/R1"], None),
+                               (["DG-001"], {"DG-001": "written"})):
+            with pytest.raises(OpaResponseError, match="compiled before rule_origins"):
+                compute._ask(_Opa(outcome, rules, origins), "ix", {})
+    decision = compute._ask(_Opa("block", ["org/R1"], {"org/R1": "written"}), "ix", {})
+    assert decision.enforcement_type == "block" and decision.rule_origins == {} and not decision.cacheable
 
 
 def test_the_written_soft_outcomes_are_sentrys() -> None:
@@ -310,7 +243,7 @@ def test_the_written_soft_outcomes_are_sentrys() -> None:
 def test_a_held_calls_verified_answer_not_a_decision_still_asks_the_callees_flow(monkeypatch) -> None:
     """overnight r2, 2 (round-2 repro test_r2_legacy_held_call): in the upgrade window (no policy_revision), a held
     call's verified flow answers an operator's allow, not a decision. The callee's flow is still asked: its literal
-    block (a refusal legacy_refusal accepts) is the decision, outcome and sentence kept, not cached. When the callee's
+    block (a refusal in the upgrade window) is the decision, outcome and sentence kept, not cached. When the callee's
     answer is not a refusal, or its request fails, the verified answer's error is raised, as before."""
     import pytest
     from sentry.data_rules.opa import OpaDecision, OpaResponseError, OpaTimeoutError
@@ -386,3 +319,4 @@ def test_combined_decides_by_the_answer_named() -> None:
     assert decision.enforcement_type == "mask"
     assert decision.rule_sentences == {"R1": "callee", "R2": "callee"}
     assert compute._combined(verified, callee).enforcement_type == "quarantine"
+

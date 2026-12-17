@@ -215,10 +215,10 @@ def test_the_sentences_quoted_are_the_decision_s_own():
         "SSNs stay inside.", "Email addresses must never be posted to GitHub."]
     assert written.quoted(["DG-001"], said, origins) == []
     assert written.quoted(["org/R1"], {}, origins) == []
-    # By its origin, never its id (#420 review 3, 12); with no origins (None) each sentence is quoted: the verdict
-    # service passes a record's origins read by refusal.recorded_origins, never None (#420 review 4, 7).
+    # By its origin, never its id (#420 review 3, 12); with no origins (None: a record from dg main, before 0036)
+    # every rule is an operator's, and none is quoted.
     assert written.quoted(["X1"], {"X1": "Said."}, {"X1": "written"}) == ["Said."]
-    assert written.quoted(["org/R1"], said, None) == [said["org/R1"]]
+    assert written.quoted(["org/R1"], said, None) == []
 
 
 def test_the_store_is_built_once_per_catalogue():

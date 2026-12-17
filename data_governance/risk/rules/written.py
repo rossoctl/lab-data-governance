@@ -220,11 +220,11 @@ def quoted(rule_keys: list[str], said: dict[str, str], origins: dict[str, str] |
     it decided, migration 0035), never the policy stored now, so a later version that
     reuses or removes a rule id leaves an earlier refusal's quotation as it was. A rule is
     written by *origins* (OPA's ``rule_origins``, migration 0036), never by its id; with no
-    origins recorded (``None``: a decision from before 0036) every rule with a sentence is
-    quoted, as OPA states a sentence for a written rule only. Operator rules have none."""
+    origins recorded (``None``: a decision from before 0036, dg main's, which has no written
+    rules) every rule is an operator's, and operator rules quote nothing."""
+    origins = origins or {}
     return list(dict.fromkeys(
-        said[k] for k in rule_keys
-        if isinstance(said.get(k), str) and (origins is None or origins.get(k) == ORIGIN_WRITTEN)))
+        said[k] for k in rule_keys if isinstance(said.get(k), str) and origins.get(k) == ORIGIN_WRITTEN))
 
 
 def publish_stored(*, base_url: str | None = None) -> str:
