@@ -80,16 +80,32 @@ def known_revisions() -> set[str]:
     return {rev.revision for rev in ScriptDirectory.from_config(_alembic_config()).walk_revisions()}
 
 
+#: The revisions only unreleased PR builds of #419, #420 and #433 ever wrote. A database at one of
+#: them is reinstalled; the supported upgrade is from dg main (0033).
+PR_BUILD_REVISIONS = frozenset({
+    "0037_backfill_rule_origins",
+    "0038_correct_rule_origins",
+    "0039_correct_qualified_origins",
+})
+
+
 def off_chain_message(observed: str, compiled: str) -> str:
-    """Why a database at *observed*, a revision this build does not know, is refused: it was made
-    by an unreleased PR build (#419, #420, #433: their 0037-0039), and the supported upgrade is
-    from dg main (0033), so it is reinstalled, never migrated."""
-    return (
-        f"Schema version check failed: database is at alembic revision '{observed}', which is not on "
-        f"this release's migration chain (head '{compiled}'). It was made by an unreleased PR build "
-        "(#419, #420 or #433); the supported upgrade is from dg main (0033_interaction_risk_tiers). "
-        "Reinstall this database: `dg.sh component uninstall` without --keep-data, then install "
-        "(docs/policy-text-rules.md, \"Which databases upgrade\")."
+    """Why a database at *observed*, a revision this build does not know, is refused.
+
+    A revision only an unreleased PR build wrote (:data:`PR_BUILD_REVISIONS`) means that database is
+    reinstalled. Any other unknown revision is a database a newer release migrated (an image rolled
+    back, say): it is refused too, but never told to drop its data; it takes the matching or a
+    newer image."""
+    head = f"Schema version check failed: database is at alembic revision '{observed}', which is not on this release's migration chain (head '{compiled}'). "
+    if observed in PR_BUILD_REVISIONS:
+        return head + (
+            "It was made by an unreleased PR build (#419, #420 or #433); the supported upgrade is from "
+            "dg main (0033_interaction_risk_tiers). Reinstall this database: `dg.sh component uninstall` "
+            "without --keep-data, then install (docs/policy-text-rules.md, \"Which databases upgrade\")."
+        )
+    return head + (
+        "The database is newer than this image (a later release migrated it): run the image of that "
+        "release or a newer one. Nothing was changed, and the data is kept."
     )
 
 
