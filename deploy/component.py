@@ -323,18 +323,22 @@ RUNNING_MODE_CHECK = (
 )
 
 
-def running_written_policies(kube: Kubernetes, namespace: str, deployment_name: str = API) -> bool:
+def running_written_policies(kube: Kubernetes, namespace: str, deployment_name: str = API, *,
+                             missing_ok: bool = False) -> bool | None:
     """Whether the RUNNING *deployment_name* (the API by default) runs written policies: dg's own
     check of ``RISK_WRITTEN_POLICIES`` in each of its ready pods (:data:`RUNNING_MODE_CHECK`). After
     a ConfigMap edit and before the restart this is the old mode; the API's decides what OPA serves
     (#420 review 4, 4). Fails (never guesses) when no pod is ready, a pod cannot be read, or two
-    ready pods hold different modes (a rollout under way)."""
+    ready pods hold different modes (a rollout under way). With *missing_ok*, no Deployment or no ready pod
+    is ``None`` (nothing running holds a mode)."""
     def unreadable(why: str) -> InstallError:
         whose = "the running API's" if deployment_name == API else f"the running {deployment_name}'s"
         return InstallError(f"cannot read {whose} written-policies mode: {why}")
 
     deployment = kube.get("deployment", deployment_name, namespace)
     if not deployment:
+        if missing_ok:
+            return None
         raise unreadable(f"deployment/{deployment_name} is missing in {namespace}")
     labels = (deployment["spec"].get("selector") or {}).get("matchLabels") or {}
     if not labels:
@@ -351,6 +355,8 @@ def running_written_policies(kube: Kubernetes, namespace: str, deployment_name: 
         and any(c.get("type") == "Ready" and c.get("status") == "True" for c in pod["status"].get("conditions", []))
     ]
     if not ready:
+        if missing_ok:
+            return None
         raise unreadable(f"no ready pod of deployment/{deployment_name}")
     modes = {}
     for pod in ready:
@@ -710,17 +716,29 @@ class Installation:
         """A reinstall never changes the installed written-policies mode unless this invocation says so
         (``--written-policies``; #433 review 2, 8): a catalogue-only reinstall keeps the mode it found. The
         installed mode is the live API's (:func:`installed_written_policies`); with no API Deployment (a fresh or
-        retained installation) there is none to keep."""
+        retained installation) there is none to keep.
+
+        The consumers' ready pods are read too (:func:`running_written_policies`, #433 review 3): a ConfigMap
+        edit not yet restarted into them is a transition in progress, and a reinstall restarts them, so one
+        whose mode is not the one they run is refused, naming the transition, unless the mode is explicit."""
         args = self.args
         if args.explicit_written_policies or not self.kube.get("deployment", API, args.namespace):
             return
+        word = {True: "on", False: "off"}
         try:
             installed = installed_written_policies(self.kube, args.namespace)
+            running = {name: running_written_policies(self.kube, args.namespace, name, missing_ok=True)
+                       for name in CONSUMERS}
         except InstallError as exc:
             raise InstallError(f"{exc}; pass --written-policies on|off to state the mode to install") from exc
+        if any(mode is not None and mode is not installed for mode in running.values()):
+            loaded = "; ".join(f"{name} loaded {word[mode]}" for name, mode in running.items() if mode is not None)
+            raise InstallError(
+                f"a written-policies transition is in progress: dg-risk-settings says RISK_WRITTEN_POLICIES="
+                f"{word[installed]}, but the running {loaded}. A reinstall restarts them into the mode it renders; "
+                "pass --written-policies on|off to state the mode to install")
         rendered = written_policies_on(self.docs)
         if installed != rendered:
-            word = {True: "on", False: "off"}
             source = (f"the recorded --written-policies {args.written_policies}" if args.written_policies
                       else f"the manifests it renders ({args.k8s_dir or 'deploy/k8s'})")
             raise InstallError(

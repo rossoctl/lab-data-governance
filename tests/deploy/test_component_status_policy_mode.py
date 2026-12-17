@@ -385,6 +385,25 @@ def test_a_reinstall_that_would_change_the_mode_is_refused_without_the_flag(sand
     assert sandbox.state()[SETTINGS]["data"]["RISK_WRITTEN_POLICIES"] == "on" and not _opa_loads_disk(sandbox)
 
 
+def test_a_catalogue_only_reinstall_during_a_pending_transition_is_refused(sandbox):
+    """#433 review 3, P1 2: the consumers run on, dg-risk-settings was edited to off and not yet restarted, and the
+    stock manifests render off. The ConfigMap and the manifests agree, but the reinstall would restart the running
+    consumers into off: it is refused before any change, naming the transition; an explicit mode proceeds."""
+    _install(sandbox)
+    _edit_settings(sandbox, "on")
+    _restart(sandbox, *CONSUMERS)
+    _edit_settings(sandbox, "off")
+    before = sandbox.state()
+    result = sandbox.run("component", "reinstall", "--no-build")
+    said = result.stdout + result.stderr
+    assert result.returncode != 0, said
+    assert "a written-policies transition is in progress: dg-risk-settings says RISK_WRITTEN_POLICIES=off" in said
+    assert "data-governance-ui loaded on" in said and "--written-policies on|off" in said, said
+    assert sandbox.state() == before, "refused before any change"
+    explicit = sandbox.run("component", "reinstall", "--no-build", "--written-policies", "off")
+    assert explicit.returncode == 0, explicit.stdout + explicit.stderr
+
+
 def test_a_recorded_mode_that_overrides_the_overlay_is_warned_of(sandbox, tmp_path):
     """#433 review 2, gap 4: a reinstall applying the recorded --written-policies on over an overlay that says off
     warns, naming both values, which applies and how to follow the overlay; the behaviour is unchanged. An explicit

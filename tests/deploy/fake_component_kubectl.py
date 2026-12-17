@@ -128,10 +128,12 @@ elif args[:2] == ["rollout", "status"]:
     if os.environ.get("FAIL_ROLLOUT") in {args[2], args[2].split("/")[-1]}:
         fail("fixture rollout timed out (migration or pod startup failed)")
 elif args[:2] == ["rollout", "restart"]:
-    deployment = state.get(key("Deployment", args[2].split("/")[-1]))
-    if deployment is not None:
-        start_pod(deployment)
-        save()
+    # Every deployment named, as kubectl restarts each.
+    for named in (a for a in args[2:] if a.startswith("deployment/")):
+        deployment = state.get(key("Deployment", named.split("/")[-1]))
+        if deployment is not None:
+            start_pod(deployment)
+    save()
 elif args[0] == "label":
     label, value = args[3].split("=", 1)
     state[key(args[1], args[2])]["metadata"].setdefault("labels", {})[label] = value
