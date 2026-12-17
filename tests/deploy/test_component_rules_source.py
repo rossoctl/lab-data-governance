@@ -98,7 +98,7 @@ def test_the_configmap_compiles_and_carries_one_read_of_the_catalogue(tmp_path, 
 
 def test_a_catalogue_stating_a_written_origin_is_refused_before_any_change(tmp_path, monkeypatch):
     """overnight r1, 1: an operator's catalogue cannot state a rule's origin; one stating rule_origin "written"
-    (here on a qualified id over 185, the one 0039 would take as 9f0950f's) does not compile into opa-policy."""
+    (here on a qualified id over 185 characters) does not compile into opa-policy."""
     import importlib
 
     import pytest
@@ -115,3 +115,18 @@ def test_a_catalogue_stating_a_written_origin_is_refused_before_any_change(tmp_p
     catalogue["rules"][0]["rule_origin"] = "operator"
     stating.write_text(json.dumps(catalogue))
     assert component.policy(ROOT, "inst", "data-governance", str(stating))[0]["data"]["rules_source.json"]
+
+
+def test_a_catalogue_whose_root_is_not_an_object_is_refused(tmp_path, monkeypatch):
+    """#433 review 3, P2: a top-level array of the envelope's key/value pairs would compile as the object it converts
+    to, while rules_source.json carried the array the catalogue readers refuse: refused before any coercion."""
+    import importlib
+
+    import pytest
+
+    monkeypatch.syspath_prepend(str(ROOT / "deploy"))
+    component = importlib.import_module("component")
+    pairs = tmp_path / "pairs.json"
+    pairs.write_text(json.dumps(list(json.loads(SHIPPED.read_text()).items())))
+    with pytest.raises(component.InstallError, match="does not compile: its root is not a JSON object"):
+        component.policy(ROOT, "inst", "data-governance", str(pairs))

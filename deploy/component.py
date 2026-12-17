@@ -248,7 +248,12 @@ def policy(root: Path, installation: str, namespace: str, source: str | None = N
     # origin but the operator's; overnight r1, 1), so an edit between the two never splits them.
     try:
         text = path.read_bytes().decode("utf-8")
-        rego = compile_catalogue(json.loads(text))
+        catalogue = json.loads(text)
+        # A JSON object, before any coercion (#433 review 3): an array of pairs would compile as the object it
+        # converts to, and rules_source.json would carry the array the catalogue readers refuse.
+        if not isinstance(catalogue, dict):
+            raise ValueError("its root is not a JSON object (the catalogue's envelope: policy_id, version, rules, ...)")
+        rego = compile_catalogue(catalogue)
     except Exception as exc:
         raise InstallError(f"the rule catalogue {path} does not compile: {exc}") from exc
     digest = hashlib.sha256(rego.strip().encode()).hexdigest()
