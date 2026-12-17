@@ -320,3 +320,31 @@ def test_combined_decides_by_the_answer_named() -> None:
     assert decision.rule_sentences == {"R1": "callee", "R2": "callee"}
     assert compute._combined(verified, callee).enforcement_type == "quarantine"
 
+
+def test_a_verified_refusal_keeps_the_callees_undecided_answer(monkeypatch) -> None:
+    """#433 review 3, spec P2: in the upgrade window a held call's verified flow blocks at a low risk level, and the
+    callee's flow answers a revision-less mask (not a decision) at a critical one with another rule. The verified
+    block decides, combined with the callee's answer: the critical risk level, both rules and both sentences,
+    uncached."""
+    from sentry.data_rules.opa import OpaDecision
+
+    from data_governance.risk import config
+
+    class _Opa:
+        def evaluate(self, *, interaction_id, opa_input):
+            if "by_host" in opa_input:
+                return OpaDecision(risk_level="critical", enforcement_type="mask", allowed_actions=[],
+                                   explanation="callee", triggered_rules=["DG-007"], confidence=0.5,
+                                   policy_version="v1", policy_revision=None,
+                                   rule_explanations={"DG-007": "Callee's words."})
+            return OpaDecision(risk_level="low", enforcement_type="block", allowed_actions=[], explanation="verified",
+                               triggered_rules=["DG-001"], confidence=1.0, policy_version="v1", policy_revision=None,
+                               rule_explanations={"DG-001": "Verified words."})
+
+    monkeypatch.setattr(config, "WRITTEN_POLICIES", True)
+    decision = compute._ask_inputs(_Opa(), "ix", ({"verified": 1}, {"by_host": 1}))
+    assert (decision.enforcement_type, decision.explanation, decision.confidence) == ("block", "verified", 1.0)
+    assert decision.risk_level == "critical"
+    assert decision.triggered_rules == ["DG-001", "DG-007"]
+    assert decision.rule_sentences == {"DG-001": "Verified words.", "DG-007": "Callee's words."}
+    assert not decision.cacheable

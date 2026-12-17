@@ -416,7 +416,10 @@ def _ask_inputs(opa_client: OpaClient, interaction_id: str, inputs: _Inputs) -> 
     any outcome of a written rule, which the verdict service answers as a block:
     :func:`refusal.refuses`, #420 review 3, 2), as the decision, its outcome and sentences
     kept (not cached: the callee's rules may still raise its risk level, so the next
-    computation asks again). Any other verified answer is not a decision: the callee's
+    computation asks again). When the callee's answer is not a decision but was given
+    (:class:`LegacyAnswerError`, the upgrade window), it is combined in, the verified refusal
+    deciding (:func:`_combined`: the higher risk level, both answers' rules and sentences;
+    #433 review 3). Any other verified answer is not a decision: the callee's
     restrictive rules were not asked, so the error is raised, and the tier is undecided as
     when the verified request fails (the engine defers it; a gate waiting on it applies its
     configured fallback). Failing closed: the tier is never more permissive than that
@@ -457,10 +460,15 @@ def _ask_inputs(opa_client: OpaClient, interaction_id: str, inputs: _Inputs) -> 
         return decision
     try:
         other = _ask(opa_client, interaction_id, by_host)
-    except OpaError:
-        if refusal.refuses(decision):
-            return dataclasses.replace(decision, cacheable=False)
-        raise
+    except OpaError as failed:
+        if not refusal.refuses(decision):
+            raise
+        # The callee's answer that is not a decision (the upgrade window) still carries its evidence: combined
+        # with the verified refusal deciding, both answers' rules and sentences, the higher risk (#433 review 3).
+        answer = failed.answer if isinstance(failed, LegacyAnswerError) else None
+        if answer is not None:
+            decision = _combined(decision, answer, decides=decision)
+        return dataclasses.replace(decision, cacheable=False)
     if _same_statement([decision, other]):
         return _combined(decision, other)  # cached only when the revision is known (_one_revision)
     again_verified = _try_ask(opa_client, interaction_id, verified)
