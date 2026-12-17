@@ -1035,12 +1035,16 @@ class Installation:
                 else:
                     print(f"  written policies: {'on' if configured else 'off'} (the running API, engine and alerts "
                           "processor's, and OPA's)")
-                try:
-                    check_policy(self.kube, self.args, self.saved["policy_sha256"], written=running[API])
-                    self.access.verify_ui()
-                except InstallError as exc:
-                    print(str(exc))
-                    ready = False
+                # Each check reports on its own (#433 review 3): an OPA probe failing during a transition never
+                # hides the UI's.
+                for check in (lambda: check_policy(self.kube, self.args, self.saved["policy_sha256"],
+                                                   written=running[API]),
+                              self.access.verify_ui):
+                    try:
+                        check()
+                    except InstallError as exc:
+                        print(str(exc))
+                        ready = False
         if self.args.for_rossoctl:
             obj = self.kube.get("configmap", self.args.collector_configmap, self.args.collector_namespace)
             config = yaml.safe_load(obj.get("data", {}).get("base.yaml", "")) if obj else {}

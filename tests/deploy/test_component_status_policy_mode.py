@@ -425,3 +425,20 @@ def test_a_recorded_mode_that_overrides_the_overlay_is_warned_of(sandbox, tmp_pa
     matching = sandbox.run("component", "reinstall", "--no-build", "--k8s-dir", str(_overlay(tmp_path, "on")))
     assert matching.returncode == 0, matching.stdout + matching.stderr
     assert warning not in matching.stdout + matching.stderr
+
+
+def test_status_reports_the_ui_check_even_when_the_opa_probe_fails(sandbox, tmp_path):
+    """#433 review 3, P3: status's remaining checks report independently: the OPA probe failing (a transition, say)
+    never hides the UI check's own failure."""
+    _install(sandbox)
+    for path in (tmp_path / "forwards").glob("*.json"):
+        for entry in json.loads(path.read_text()).get("forwards", []):
+            try:
+                os.kill(entry["pid"], signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+    result = sandbox.run("component", "status", FAIL_POLICY="1")
+    said = result.stdout + result.stderr
+    assert result.returncode != 0
+    assert "OPA has no compiled policy or decision" in said, said
+    assert "forward is stopped or unavailable" in said, said
