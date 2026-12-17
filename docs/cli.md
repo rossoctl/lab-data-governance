@@ -73,11 +73,31 @@ policies it wrote and only its own destination source (`/risk/destinations/<writ
 without a valid token is refused (401). With no token in the Secret, or no Secret, every write is
 refused (403) and the API logs why; reads need no token.
 
-Upgrading: `RISK_WRITTEN_POLICIES` now lives in ConfigMap `dg-risk-settings`. If it was set with
+Upgrading: the supported upgrade is from dg `main` (alembic `0033_interaction_risk_tiers`). A database a PR
+build of #419, #420 or #433 made (its alembic version past 0033 before this release) is reinstalled, data
+included (`component uninstall` without `--keep-data`, then `install`); one whose revision is not on this
+release's chain is refused by the migrate init container and the services' start-up check, naming the revision
+([policy-text-rules.md](policy-text-rules.md), "Which databases upgrade"). `RISK_WRITTEN_POLICIES` now lives in
+ConfigMap `dg-risk-settings`. If it was set with
 `kubectl set env`, remove it first (`kubectl -n data-governance set env deploy/data-governance-ui
-RISK_WRITTEN_POLICIES-`). A reinstall resets `dg-risk-settings` to its shipped values (written policies
-off), and destination entries stored under a source name need a writer key of that name in
+RISK_WRITTEN_POLICIES-`). A reinstall applies the manifests' `dg-risk-settings` but keeps the installed
+written-policies mode: it reuses the recorded manifest overlay (`--k8s-dir`, `DG_K8S_DIR`; `stock` restores
+deploy/k8s) and `--written-policies on|off`, and refuses a reinstall that would change the mode unless
+`--written-policies` says so. A recorded `--written-policies` that differs from the overlay's own
+`RISK_WRITTEN_POLICIES` still applies, with a warning naming both; `--written-policies manifests` follows the
+overlay. Destination entries stored under a source name need a writer key of that name in
 `dg-writer-tokens` to be changed ([policy-text-rules.md](policy-text-rules.md)).
+
+Install and reinstall roll out in stages (#433 review 4, 1): the receiver (the migration), then every other
+workload but the API and OPA, each waited for with `rollout status` and until no pod of its earlier revision is
+left, Terminating ones included, and only then the API and OPA. The API is the only component that accepts and
+publishes written policies, and a released leg-ready pod still running would record a written rule's decision
+with no origin, which this release reads as the operator's (so a written `mask` would pass the gate's default
+`deny_on`), as a released verdict replica would answer it raw. A stage that does not finish within `--timeout`
+fails the install (`state=failed`), naming the workload or the old pods, with the API and OPA not applied. A
+running pod of released `main` has no written-policies setting and is read as off. With a plain `kubectl apply`,
+upgrade with written policies off, wait until no pod of the previous release is left, then switch them on
+([policy-text-rules.md](policy-text-rules.md), "Upgrading to the written-policy settings").
 
 To change a recorded shared collector or Gateway target, first uninstall with
 `--for-rossoctl --keep-data` using the original targets. Then reinstall with the
@@ -207,6 +227,12 @@ Gateway mapping. An alternate UI port or `--ui-access forward` uses local
 forwarding without modifying any shared Gateway listener. `--ui-access gateway`
 requires the Rossoctl integration and port 8080. Each custom component namespace
 gets its own collector exporter/pipeline and route, preserving other users.
+
+`--rules-source <catalog.json>` (or `DG_RULES_SOURCE`) compiles the operator's rule
+catalogue into the `opa-policy` ConfigMap in place of sentry's shipped one. The
+installer records the path, so a later reinstall compiles that file again;
+`--rules-source shipped` restores sentry's; it keeps the installed written-policies mode. See docs/policy-text-rules.md,
+"Publishing an edited operator catalogue".
 
 Standalone workloads send OTLP to
 `dg-otel-collector.<component-namespace>.svc.cluster.local:4317` (gRPC) or

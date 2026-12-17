@@ -54,8 +54,10 @@ classification = [
 ]
 
 # sentry from the public repo, pinned to a commit (s-and-p-team/sentry#13): the
-# venv and both images get the same sentry. To move dg onto a newer sentry, change
-# `rev` and re-sync (uv.lock is not committed). The images' builder stage has git so
+# venv and both images get the same sentry. To move dg onto a newer sentry, follow
+# docs/DEVELOPMENT.md ("Where it comes from"): change both pins, `rev` here
+# and the <sha> in deploy/requirements-installer.txt, then re-sync (uv.lock is not
+# committed; tests/deploy/test_image_build.py checks the two). The images' builder stage has git so
 # uv can fetch it (Containerfile, Containerfile.classification). To work on sentry and
 # dg together, swap in `{ path = "../sentry-core", editable = true }` locally.
 #
@@ -64,7 +66,7 @@ classification = [
 # macOS wheels on PyPI are already CPU-only; containers use the Linux CPU index.
 # (sentry's own [tool.uv.sources] is not part of its wheel's metadata, so dg sets it.)
 [tool.uv.sources]
-sentry = { git = "https://github.com/s-and-p-team/sentry", rev = "f8df26f5d3e7c2ff4c357db6f4849fb219e2c8bf" }
+sentry = { git = "https://github.com/s-and-p-team/sentry", rev = "0ca802bf6596aaf073d9fb20e401147cc3e65edd" }
 torch = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux' or sys_platform == 'win32'" }]
 
 [[tool.uv.index]]

@@ -16,9 +16,13 @@
 #   production route, not a side door. Re-run with no argument to restore.
 # Uses the installer Python environment (which installs sentry), or a PYTHON=...
 # override able to import sentry. Idempotent; refresh patches data and preserves object ownership.
-# After a catalog change: re-run this script, then restart the opa pod
-# (`kubectl -n data-governance rollout restart deploy/opa`) — OPA loads
-# /policies once at startup.
+# After a catalog change, re-run this script with the operator's file, then
+# restart what reads it (docs/policy-text-rules.md, "Publishing an edited
+# operator catalogue"): with written policies off, OPA (it loads /policies once
+# at startup) and the API and alerts (they read rules_source.json); with
+# them on, the API and alerts only (the API publishes OPA's policy at start). Or use `dg.sh component reinstall --rules-source <file>`,
+# which does both and records the file for later reinstalls; without that
+# option a reinstall publishes the shipped catalog in place of this one.
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -51,15 +55,19 @@ kubectl_cmd=(kubectl)
 
 compiled="$(mktemp)"
 generated="$(mktemp)"
-trap 'rm -f "$compiled" "$generated"' EXIT
+snapshot="$(mktemp)"
+trap 'rm -f "$compiled" "$generated" "$snapshot"' EXIT
+# One read (#433 review 2, gap 1), as component.py's policy() does: the catalogue is copied once, and that copy is
+# both compiled and published, so an edit to the file between the two never splits the module from its JSON.
+cp -- "$rules" "$snapshot"
 (cd "$repo_root" && "${python_cmd[@]}" -c \
   "import sys; from sentry.data_rules import compile; print(compile.compile_bundle(sys.argv[1]))" \
-  "$rules" > "$compiled")
+  "$snapshot" > "$compiled")
 
 "${kubectl_cmd[@]}" create configmap opa-policy \
   --namespace "$namespace" \
   --from-file="data_governance.rego=$compiled" \
-  --from-file="rules_source.json=$rules" \
+  --from-file="rules_source.json=$snapshot" \
   --dry-run=client -o json > "$generated"
 
 existing="$("${kubectl_cmd[@]}" --namespace "$namespace" get configmap opa-policy --ignore-not-found -o name)"

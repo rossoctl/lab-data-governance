@@ -137,9 +137,8 @@ class InteractionRiskView:
     #: fired, and for a version written before migration 0035.
     rule_sentences: dict[str, str] = dataclasses.field(default_factory=dict)
     #: Each fired rule's origin (``operator`` or ``written``) as OPA stated it when it decided
-    #: (migration 0036): read by :func:`get_request_risk` only; ``None`` for a version that states
-    #: none (an older pod's; 0037 filled those before it), read by its keys' prefix
-    #: (:func:`data_governance.risk.refusal.recorded_origins`), ``{}`` elsewhere.
+    #: (migration 0036): read by :func:`get_request_risk` only; ``None`` for a version written
+    #: before 0036 (dg main's, which has no written rules: every rule the operator's), ``{}`` elsewhere.
     rule_origins: dict[str, str] | None = dataclasses.field(default_factory=dict)
 
 

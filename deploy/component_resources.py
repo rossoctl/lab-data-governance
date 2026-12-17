@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import copy
 import json
+import sys
 from pathlib import Path
 
 import yaml
@@ -13,6 +14,7 @@ OWNER = "data-governance.io/installation"
 PART_OF = {"app.kubernetes.io/part-of": "data-governance"}
 POSTGRES = "data-governance-postgres"
 RECORD = "dg-installation"
+RISK_SETTINGS = "dg-risk-settings"
 
 
 def namespace_peer(namespace: str, pod: str | None = None) -> dict:
@@ -48,6 +50,42 @@ def written_policies_on(docs: list[dict]) -> bool:
                     if env.get("name") == "RISK_WRITTEN_POLICIES" and env_value(docs, env) == "on":
                         return True
     return False
+
+
+# The consumers of the written-policies switch (dg-risk-settings), which deploy/component.py restarts.
+CONSUMERS = (API, LEG_READY, "data-governance-risk-alerts")
+
+
+def check_rendered_mode(docs: list[dict]) -> None:
+    """Every consumer the render holds resolves ``RISK_WRITTEN_POLICIES`` to the mode the render installs (the
+    rendered ``dg-risk-settings``'s, the requested one when ``--written-policies`` is given), and OPA's policy source
+    is shaped for it (``/policies`` loaded only when off), else an :class:`InstallError` before anything is applied
+    (#433 review 3): an overlay may set a consumer's switch literally, leaving it in the other mode."""
+    settings = [doc for doc in docs if doc.get("kind") == "ConfigMap" and doc["metadata"]["name"] == RISK_SETTINGS]
+    if not settings:
+        return
+    wanted = (settings[0].get("data") or {}).get("RISK_WRITTEN_POLICIES") == "on"
+    word = {True: "on", False: "off"}
+    wrong = []
+    for doc in docs:
+        if doc.get("kind") != "Deployment":
+            continue
+        name = doc["metadata"]["name"]
+        pod = doc["spec"]["template"]["spec"]
+        if name in CONSUMERS:
+            values = [env_value(docs, env) for container in pod.get("containers", [])
+                      for env in container.get("env", []) if env.get("name") == "RISK_WRITTEN_POLICIES"]
+            got = {value == "on" for value in values} or {False}  # unset is off
+            if got != {wanted}:
+                wrong.append(f"{name} resolves RISK_WRITTEN_POLICIES to {', '.join(repr(v) for v in values) or 'unset'}")
+        elif name == "opa":
+            loads_disk = any((v.get("configMap") or {}).get("name") == "opa-policy" for v in pod.get("volumes", []))
+            if loads_disk is wanted:
+                wrong.append(f"opa {'loads' if loads_disk else 'does not load'} /policies (the opa-policy ConfigMap)")
+    if wrong:
+        raise InstallError(f"the rendered manifests disagree on the written-policies mode: {RISK_SETTINGS} installs "
+                           f"{word[wanted]}, but " + "; ".join(wrong) + ". Remove the overlay's literal setting, so "
+                           f"every consumer reads {RISK_SETTINGS}, or set it to {word[wanted]}")
 
 
 def opa_without_disk_policy(doc: dict) -> dict:
@@ -130,7 +168,9 @@ def load_config(path: str | None) -> dict:
 
 def render(root: Path, args, installation: str, config: dict, *, registry_delivery: bool) -> tuple[list[dict], dict]:
     namespace = args.namespace
-    source = Path(__import__("os").environ.get("DG_K8S_DIR", root / "deploy/k8s"))
+    # The overlay settings() resolved (--k8s-dir, else DG_K8S_DIR, else the one recorded; #433 review 2, 8), else the
+    # stock manifests: never DG_K8S_DIR again here, so --k8s-dir stock renders deploy/k8s, as it records (overnight r1, 4).
+    source = Path(getattr(args, "k8s_dir", None) or root / "deploy/k8s")
     docs = []
     for path in sorted(source.iterdir()):
         if path.suffix in {".yaml", ".yml", ".json"}:
@@ -138,6 +178,22 @@ def render(root: Path, args, installation: str, config: dict, *, registry_delive
     # Namespace and credential creation are lifecycle operations, never a
     # blanket apply that rotates a live DB's password to a placeholder.
     docs = [doc for doc in docs if doc["kind"] not in {"Namespace", "Secret"}]
+    mode = getattr(args, "written_policies", None)
+    if mode is not None:
+        # The mode given (--written-policies) or recorded, in place of the manifests' (#433 review 2, 8).
+        settings = [doc for doc in docs if doc["kind"] == "ConfigMap" and doc["metadata"]["name"] == RISK_SETTINGS]
+        if len(settings) != 1:
+            raise InstallError(f"--written-policies needs the manifests' ConfigMap {RISK_SETTINGS} (38-risk-settings.yaml)")
+        data = settings[0].setdefault("data", {})
+        overlay = "on" if data.get("RISK_WRITTEN_POLICIES") == "on" else "off"
+        if (not getattr(args, "explicit_written_policies", True) and getattr(args, "action", None) in
+                {"install", "reinstall"} and mode != overlay):
+            # The recorded mode applies, as before, but never silently (#433 review 2, gap 4).
+            print(f"WARNING: written policies: the installation's recorded --written-policies {mode} differs from "
+                  f"the manifest overlay's RISK_WRITTEN_POLICIES {overlay} ({RISK_SETTINGS} in {source}); the recorded "
+                  f"{mode} applies, so this reinstall installs written policies {mode}. To follow the overlay "
+                  f"instead, pass --written-policies manifests", file=sys.stderr)
+        data["RISK_WRITTEN_POLICIES"] = mode
     if not args.for_rossoctl:
         docs = [doc for doc in docs if doc["kind"] not in {"HTTPRoute", "ReferenceGrant", "NetworkPolicy"}]
         docs.extend(yaml.safe_load_all((root / "deploy/standalone/collector.yaml").read_text()))
@@ -243,4 +299,5 @@ def render(root: Path, args, installation: str, config: dict, *, registry_delive
         ])
     for doc in docs:
         doc["metadata"].setdefault("labels", {}).update(PART_OF | {OWNER: installation})
+    check_rendered_mode(docs)
     return docs, images

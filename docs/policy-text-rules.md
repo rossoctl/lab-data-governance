@@ -3,9 +3,9 @@
 Issue #394. This is the contract between Sentry's policy split, which reads a security policy's text, and dg, which
 enforces the data sentences of it. It fixes the shapes both sides share: a rule written from a sentence, a write of the
 rules of a policy version, a destination catalogue entry, and what dg answers when a policy asks for something other
-than allow or block. The reviewed scenarios that test it are
-[`tests/risk/rules/fixtures/policy_text/scenarios.json`](../tests/risk/rules/fixtures/policy_text/scenarios.json); the
-last section says how to read them.
+than allow or block. The reviewed scenarios that test it are the ones the pinned sentry ships,
+`sentry/data/policy_text/scenarios.json` (`sentry.data_rules.policy_text.load_scenarios()`), which dg's tests load from
+the installed package; the last section says how to read them.
 
 It is built behind one switch, `RISK_WRITTEN_POLICIES=on` (section 6). With it off, the default, every shipped rule
 decides as before: the destination catalogue gives every host the category and trust level the whitelist gave it, and
@@ -193,6 +193,9 @@ the agent named `namespace/name`, the displayed form, or `namespace:name`, sentr
 - **Endpoints:** `PUT /risk/rules/written/organisation` and `PUT /risk/rules/written/agents/{namespace}/{name}` (or
   `/agents/{namespace}:{name}`, the stored form in one segment), beside the existing `GET /risk/rules`; `GET` on the
   same paths returns what is stored. The body's scope must agree with the path (either form names the same agent). A refusal is 422 with every reason (`errors`); OPA not taking the policy is 502. Either way nothing changes.
+  When neither the path nor the scope names a valid agent, the rest of the body is still checked: a rule's
+  `processing_agents` is held to its shape (`[{"agent_name": ...}]`; an object or two agents is reported), and only
+  the comparison with the agent no one named is skipped.
 - **Who writes.** A write carries its writer's bearer token (`Authorization: Bearer <token>`; Secret
   `dg-writer-tokens`, one key per writer, [cli.md](cli.md)). The writer is the token's, never the body's: `writer` may
   be left out, and a body whose `writer` names another writer is refused (403). A scope belongs to the writer that
@@ -217,15 +220,15 @@ the agent named `namespace/name`, the displayed form, or `namespace:name`, sentr
   `RISK_RULES_SOURCE`) is `operator`. OPA states each fired rule's origin in every decision (`rule_origins`), and dg
   stores it with the decision and the record (migration 0036). Whether a written rule fired is read from that, never
   from the id: an operator's catalogue may name a rule `org/legacy`, with written policies off or on, and its outcome is
-  answered as it is. A record that states no origin (one from before migration 0036, or one an older pod writes
-  during the rollout) was written by code that told a written rule by its key's prefix, which an operator's rule could
-  not take then, so it is read that way: a rule keyed `org/...` or `agent/...` is written (its outcome a block, its
-  sentence quoted), any other an operator's. That fails closed: an operator's `org/legacy` in such a record gates as a
-  block, as it did then. Migration 0037 stores that reading in the records already there; a decision cached before
-  0036 is not reused (the engine asks OPA again). Right after an upgrade, OPA can still serve
-  the policy the previous sentry compiled, which states no origins and no `policy_revision`, until the API
-  republishes: with written policies on, its literal `block` is the decision (not cached: whatever its rules' origins,
-  a block is the verdict), and any other answer is deferred (the gate's fallback) until then. **One id, two rules:** a written rule whose key
+  answered as it is. A record that states no origin (one written before migration 0036, by dg `main` or by one of its pods during
+  the rollout) is the operator's: dg `main` has no written rules, and it is the only supported upgrade ("Upgrading"
+  below). A decision cached before 0036 is not reused (the engine asks OPA again). Right after the upgrade, OPA
+  still serves `main`'s policy, which states no `policy_revision` and has no written rules, until the API
+  publishes: with written policies on, its rules are the operator's, its literal `block` is the decision (not
+  cached), and any other answer is deferred (the gate's fallback) until then. It never hides a refusal another
+  question gives (overnight r2, 2): in a held call whose verified flow answers so, the callee's flow is still asked,
+  and when the full evidence answers so, the lower tiers still are; a refusal either gives is the decision, not
+  cached. **One id, two rules:** a written rule whose key
   is also an operator rule's id (an operator's `agent/team1:bot/R1` while that agent writes `R1`) is refused with a
   422 naming the id (fail closed: one id cannot name two rules of two origins); rename the operator's rule or write
   the rule under another id. Should a catalogue changed later collide with a stored write, the policy is not composed:
@@ -349,7 +352,39 @@ Endpoints: `GET /risk/destinations` lists every entry with its source; `PUT /ris
 `GET /risk/destinations/resolve?host=` returns the destination dg would fill for a host, and the entry that decided it.
 The operator's source is the file (sentry's shipped `destinations.json`, `sentry/data/`, or
 `RISK_DESTINATIONS_SOURCE`) and is not written through the API. Written entries are stored in `destination_entries`;
-the risk engine reads them within `RISK_DESTINATIONS_TTL_SECONDS` (5) of a write.
+the risk engine reads them within `RISK_DESTINATIONS_TTL_SECONDS` (5) of a write. With `RISK_DESTINATIONS_SOURCE` set,
+an edit of that file reaches the engine within the same TTL of reaching the file in the pod, with written policies
+off or on, and `/resolve` too with them on. `/resolve` exists only with written policies on (the API mounts it with
+the write routes): with them off, observe an edit in the engine's decisions, the destination a new record of a call
+to that host is decided with (its risk level, its fired rules and the verdict). The file is read again at every refresh and its entries checked again when its content
+changed (compared by digest, never by its size or times, which rapid same-size edits can leave unchanged; #420 review
+5, 11; #433 review, 6; #433 review 2, 3). The TTL starts when the process can see the edit (#433 review 2, 12):
+
+- **An in-place edit** of a file the process reads is seen at once, so it reaches the engine (and `/resolve`, with
+  written policies on) within the TTL.
+- **A ConfigMap update** reaches the pod only when the kubelet projects it into the mounted volume: after its sync
+  period and its ConfigMap cache, typically up to a minute or more, before dg's TTL starts. Mount the ConfigMap as a
+  directory (a `configMap` volume, `RISK_DESTINATIONS_SOURCE` naming the file inside it), never with `subPath`: a
+  `subPath` mount never receives updates, so the pod keeps the file it started with until it restarts. The shipped
+  manifests mount no destination file (`deploy/k8s` sets no `RISK_DESTINATIONS_SOURCE`): mount yours on the API
+  (`data-governance-ui`) and the engine (`data-governance-leg-ready`), which both read it, for example:
+
+  ```yaml
+  # in each Deployment's pod spec
+  volumes:
+    - name: destinations
+      configMap: {name: dg-destinations}        # kubectl create configmap dg-destinations --from-file=destinations.json
+  containers:
+    - env:
+        - {name: RISK_DESTINATIONS_SOURCE, value: /etc/dg-destinations/destinations.json}
+      volumeMounts:
+        - {name: destinations, mountPath: /etc/dg-destinations, readOnly: true}   # a directory, no subPath
+  ```
+
+Live edits take that explicit setting: with it unset, the
+operator's entries are sentry's shipped `destinations.json`, part of the installed package, read once, on first use, and
+kept (editing a file inside the installed package is not a supported workflow; #433 review, 11). To change the
+operator's entries, set `RISK_DESTINATIONS_SOURCE` to your own copy of that file.
 
 ## 4. Mask, redact, require approval and escalate
 
@@ -390,18 +425,128 @@ Where it is tested:
 
 - `RISK_WRITTEN_POLICIES` is read from ConfigMap `dg-risk-settings` (`deploy/k8s/38-risk-settings.yaml`) by the API,
   the engine and the alerts. If it was set on the API with `kubectl set env`, remove it before applying
-  (`kubectl -n data-governance set env deploy/data-governance-ui RISK_WRITTEN_POLICIES-`), then set it in the
+  (`kubectl --context "$DG_KUBE_CONTEXT" -n data-governance set env deploy/data-governance-ui RISK_WRITTEN_POLICIES-`), then set it in the
   ConfigMap.
-- `dg.sh component install` (a reinstall too) applies the shipped `dg-risk-settings`, written policies off: set the
-  switch, and any whitelist change, again after it.
+- `dg.sh component install` (a reinstall too) applies the manifests' `dg-risk-settings` (deploy/k8s, or the overlay
+  the installation recorded: `--k8s-dir`/`DG_K8S_DIR`), so set any whitelist change there. The written-policies switch
+  is kept (#433 review 2, 8): a reinstall never changes the mode the installation runs unless it says so,
+  `--written-policies on|off` (recorded for later reinstalls; `manifests` follows the manifests again), and one that
+  would change it otherwise is refused before any change, naming both modes. The mode a running pod loaded is read
+  in the pod; a pod of released dg `main`, which has no such setting, is read as off (#433 review 4, 5), and any other
+  failure to read it stops the reinstall. A recorded `--written-policies` takes
+  precedence over the overlay's own `RISK_WRITTEN_POLICIES`: when the two differ, a reinstall without the flag
+  applies the recorded mode and warns, naming both values and the one that applies; pass `--written-policies
+  manifests` to follow the overlay instead (#433 review 2, gap 4).
+- **The order of the rollout (#433 review 4, 1).** No pod of released dg `main` may decide or answer a verdict once a
+  written policy can be accepted. A `main` leg-ready pod (the engine's only writer of decisions) records no rule
+  origins, and this release reads a record with none as the operator's, so a written rule's `mask` would pass a gate
+  with the default `deny_on: [block]`; a `main` verdict replica answers a written rule's soft outcome raw, even from a
+  correctly attributed record. Only the API accepts and publishes written policies, so the installer applies it, and
+  OPA, whose written-mode configuration serves them, last:
+  1. the receiver, whose migrate init container takes the database to head; wait for its rollout;
+  2. every other workload (leg-ready, the verdict service, the alerts processor and the other processors); wait for
+     each `kubectl rollout status` and then until no pod of an earlier revision is left, Terminating ones included
+     (`rollout status` no longer counts a Terminating pod, which still runs through its grace period);
+  3. the API and OPA.
+
+  If step 2 does not finish within `--timeout`, the install fails (status: `state=failed`), naming the workload or
+  the old pods left, and neither the API nor OPA is applied; re-run it once they are gone. Every install and
+  reinstall runs in this order; on a fresh install there is no old pod and step 2 waits only for the rollouts.
+  **With a plain `kubectl apply`** keep the same order. The simplest way: upgrade with `RISK_WRITTEN_POLICIES: "off"`
+  first (the API then accepts and publishes no written policy, and OPA loads `/policies` as before), wait for
+  `kubectl --context "$DG_KUBE_CONTEXT" -n <ns> rollout status deployment/<name>` of every Deployment and until `kubectl --context "$DG_KUBE_CONTEXT" -n <ns> get pods` lists
+  no pod of the previous release (none `Terminating`), and only then turn the switch on (section 6). Or
+  apply everything but `40-ui.yaml`, `95-opa.yaml` and `written-policies/`, wait the same way, then apply those.
 - A destination source is its writer's own name: entries stored under another source name are changed or removed
   only by a writer whose key in `dg-writer-tokens` has that name.
 - Agent policies stored before name agents without a `:` and match no agent until written again (section 1,
   "Agents").
+- **An operator's catalogue file** (`RISK_RULES_SOURCE`, #420 review 5, 12). The engine now names a flow's agents by
+  their verified identity, `namespace:name`, with written policies off or on. A catalogue whose rules name agents
+  bare (`"processing_agents": [{"agent_name": "qa-bot"}]`, or `"unless": {"processing_agents": ["qa-bot"]}`) still
+  compiles, but those conditions silently match no agent: a positive one stops firing, an exemption stops exempting.
+  In the raw catalogue JSON spell each agent `namespace:name` (`{"agent_name": "team1:qa-bot"}`,
+  `["team1:qa-bot"]`; the `/` form the write API takes is not read here), then publish the edited file as
+  "Publishing an edited operator catalogue" below says. The API logs every bare agent name of the configured catalogue at start, each whole, 20 to a
+  warning line: the first names the count (`rule catalogue (...): N agent name(s) in processing_agents have no
+  namespace (...)`), and the rest follow as `rule catalogue: agent names with no namespace, 21 to 40 of N: ...`
+  (#433 review, 14).
+
+### Which databases upgrade (#433 review 3)
+
+The supported upgrade is from dg `main`, at alembic revision `0033_interaction_risk_tiers`. The migrate init
+container (`python -m data_governance.db.migrate`) runs 0034 (`written_rules`, `destination_entries`), 0035
+(`rule_sentences`) and 0036 (`rule_origins`), and the records `main` wrote keep no origin, which is read as the
+operator's: `main` has no written rules, so nothing is backfilled.
+
+A database made by a PR build of #419, #420 or #433 (their test installations) is **not** supported: reinstall it,
+data included (`./deploy/dg.sh component uninstall` without `--keep-data`, then `install`, with the installation's
+`--context`, `--namespace` and `--for-rossoctl`). How to tell: its alembic version was past 0033 before this
+release was installed. Read it in the API pod:
+
+```sh
+kubectl --context "$DG_KUBE_CONTEXT" -n <ns> exec deployment/data-governance-ui -- python -c \
+    "import os, psycopg; print(psycopg.connect(os.environ['DATABASE_URL']).execute('SELECT version_num FROM alembic_version').fetchone()[0])"
+```
+
+- **A revision that is not on head's chain** (`0037_backfill_rule_origins`, `0038_correct_rule_origins`,
+  `0039_correct_qualified_origins`: those builds' migrations, gone from this release) is refused: the migrate init
+  container exits with `database is at alembic revision '...', which is not on this release's migration chain`
+  and the instruction to reinstall, and every service's start-up schema check says the same.
+- **0034, 0035 or 0036 from such a build** migrates, but the written rules its records hold then read as the
+  operator's (no origin): reinstall it too.
+
+### Publishing an edited operator catalogue (#433 review, 10)
+
+The catalogue the API and the alerts read (`RISK_RULES_SOURCE`) is the `rules_source.json` key of the
+`opa-policy` ConfigMap, and with written policies off OPA's policy is that ConfigMap's `data_governance.rego`. Publish
+the operator's actual file, never sentry's shipped JSON in its place:
+
+- **With the component installer (either mode).** `./deploy/dg.sh component reinstall --context "$DG_KUBE_CONTEXT"
+  --namespace <ns> --for-rossoctl --no-build --rules-source <catalog.json>` (drop `--for-rossoctl` on a standalone
+  installation: a lifecycle command must carry the installation's mode, [cli.md](cli.md); or
+  `DG_RULES_SOURCE=<catalog.json>`) compiles that file into `opa-policy` and
+  restarts the API, the engine, the alerts processor and OPA. It keeps the installed written-policies mode
+  (#433 review 2, 8): the installer reuses the manifest overlay and the `--written-policies` it recorded, and refuses,
+  before any change, a reinstall whose manifests would change the mode the installation runs (written policies
+  switched on in the live `dg-risk-settings` and stock manifests, say): add `--written-policies on` (or `off`) to say
+  which. The installer records the path: a later reinstall
+  without the option compiles the same file again (edit it, then reinstall), and fails if it is gone;
+  `--rules-source shipped` restores sentry's catalogue. Without `--rules-source` ever given, the installer publishes
+  sentry's shipped catalogue, replacing any edit made to the ConfigMap by hand.
+- **By hand.** Publish and restart in one cluster and namespace (#433 review 2, 9): name the context once, in
+  `DG_KUBE_CONTEXT` (the variable the helper honours, as `--context` does), and pass it, with the namespace, to the
+  helper and to every `kubectl` below. Without it the helper and `kubectl` each use kubectl's current context, which
+  another shell can change between the two steps.
+
+  ```sh
+  export DG_KUBE_CONTEXT=<context> DG_NAMESPACE=<ns>
+  ```
+- **By hand, written policies off.** OPA loads `/policies` once, at start, so the ConfigMap update needs OPA's
+  restart, and the API's and the alerts' to read the same file:
+
+  ```sh
+  ./deploy/create-opa-configmap.sh --context "$DG_KUBE_CONTEXT" --namespace "$DG_NAMESPACE" <catalog.json>
+  kubectl --context "$DG_KUBE_CONTEXT" -n "$DG_NAMESPACE" rollout restart deployment/opa \
+      deployment/data-governance-ui deployment/data-governance-risk-alerts
+  ```
+- **By hand, written policies on.** OPA loads no policy from disk: the API publishes the catalogue composed with the
+  written rules at start, so restart the API, which composes and publishes the edited catalogue, and the alerts,
+  which read it too; OPA needs no restart.
+
+  ```sh
+  ./deploy/create-opa-configmap.sh --context "$DG_KUBE_CONTEXT" --namespace "$DG_NAMESPACE" <catalog.json>
+  kubectl --context "$DG_KUBE_CONTEXT" -n "$DG_NAMESPACE" rollout restart deployment/data-governance-ui \
+      deployment/data-governance-risk-alerts
+  ```
+
+`component status` compares the `opa-policy` ConfigMap with the catalogue the installer last recorded, so after a
+publication by hand it reports `drift` until a reinstall with `--rules-source` records the same file.
 
 ## 5. The scenario fixtures
 
-`tests/risk/rules/fixtures/policy_text/scenarios.json` holds the 46 reviewed scenarios. Its `environment` holds the
+sentry's `sentry/data/policy_text/scenarios.json` (`policy_text.load_scenarios()`), which dg's tests read from the
+pinned sentry package (#433 review, 7), holds the 46 reviewed scenarios. Its `environment` holds the
 destination catalogue the probes use (operator entries), each destination as dg fills it in a flow, the agents and
 the people. Each scenario has:
 
@@ -495,10 +640,41 @@ policy of its own from `/policies` (the `opa-policy` ConfigMap), or the two modu
 policy on disk (no `/policies` argument nor mount; the ConfigMap stays, for the catalogue the API reads), and its
 install and status checks compare the policy OPA serves with the one the API stores (composed from the shipped and
 written rules, checked from the API's pod), not with the shipped catalogue's hash. Status picks that check by the
-mode the running API pods loaded (Kubernetes resolves the switch into a pod's environment when it creates the pod):
-after an edit of `dg-risk-settings` and before the restart, status says `restart pending` and fails, and it fails
-too while the ready API pods hold two modes (a rollout under way); with a plain `kubectl apply`, drop
-OPA's `/policies` argument and its `policy` volume yourself. Until the API's first publish OPA has no policy and the
+mode the running API pods loaded (Kubernetes resolves the switch into a pod's environment when it creates the pod,
+and status reads it there by the API's own check). The mode is in force only when the ready pods of all three
+consumers (the API `data-governance-ui`, the engine `data-governance-leg-ready` and the alerts processor
+`data-governance-risk-alerts`) loaded the ConfigMap's value and OPA is rendered for it; otherwise status says
+`restart pending`, naming what each loaded, prints the steps and fails. It reads OPA's configuration from OPA's
+Deployment and NetworkPolicies, not from OPA, so it reports a mismatch and prints the steps even when its OPA probe
+fails, as it does when the API restarts into written mode before OPA's ingress admits it (#433 review, 4). Either
+supported grant admits the API: the installer's `data-governance-opa-ingress`, or the additive
+`data-governance-opa-ingress-written-policies` (`deploy/k8s/written-policies/opa-ingress-api.yaml`), each counted
+only when it is a grant of OPA to the API: it selects OPA's pods, and a rule of its ingress admits the API pod of
+the component's namespace on OPA's port, 8181 TCP (a policy of that name on another workload or port is none, and
+is never named for deletion; #433 review 2, 5); with written
+policies off, the additive one left behind still admits the API, so status is not in force and names it to delete
+(the installer never removes it; #433 review, 9). It fails too while the ready pods of one of
+them hold two modes (a rollout under way).
+
+**Switching the mode on an installed component** (#420 review 5, 10). The OPA side changes with the mode: turning
+written policies on, OPA must stop loading `/policies` and its NetworkPolicy (`data-governance-opa-ingress`, or the
+additive `data-governance-opa-ingress-written-policies`) must admit the API; turning them off, OPA must load
+`/policies` again and drop the written policy the API pushed, which it keeps in memory, and no NetworkPolicy may admit
+the API (`kubectl --context "$DG_KUBE_CONTEXT" -n <ns> delete networkpolicy data-governance-opa-ingress-written-policies` if you applied it). The installer renders both for the mode its manifests say, and a reinstall restarts the API, the
+engine, the alerts processor and OPA. Name the mode on the reinstall: it is applied to `dg-risk-settings` and recorded,
+so later reinstalls keep it (#433 review 2, 8):
+
+```sh
+# re-run the installer for that mode, in the component's context, namespace and installation mode
+# (drop --for-rossoctl on a standalone installation, in both commands)
+./deploy/dg.sh component reinstall --context "$DG_KUBE_CONTEXT" --namespace <ns> --for-rossoctl --no-build \
+    --written-policies on      # or off
+./deploy/dg.sh component status --context "$DG_KUBE_CONTEXT" --namespace <ns> --for-rossoctl
+```
+
+When OPA is already rendered for the mode and only a consumer runs the old one, status prints its restart instead,
+with OPA's when switching off (`kubectl --context <context> -n <ns> rollout restart deployment/<consumer> ... deployment/opa`; status names the context it read, so every command it prints runs in that cluster). With a
+plain `kubectl apply`, drop OPA's `/policies` argument and its `policy` volume yourself. Until the API's first publish OPA has no policy and the
 engine's decisions are deferred (never an allow); the API must be allowed
 to reach OPA: OPA's ingress admits only leg-ready by default, so apply `deploy/k8s/written-policies/opa-ingress-api.yaml`
 beside it (the component installer adds the same peer itself when the API it renders has the switch on). With the switch off no entry can be written, and the engine's catalogue

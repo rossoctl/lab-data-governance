@@ -215,10 +215,10 @@ def test_the_sentences_quoted_are_the_decision_s_own():
         "SSNs stay inside.", "Email addresses must never be posted to GitHub."]
     assert written.quoted(["DG-001"], said, origins) == []
     assert written.quoted(["org/R1"], {}, origins) == []
-    # By its origin, never its id (#420 review 3, 12); with no origins (None) each sentence is quoted: the verdict
-    # service passes a record's origins read by refusal.recorded_origins, never None (#420 review 4, 7).
+    # By its origin, never its id (#420 review 3, 12); with no origins (None: a record from dg main, before 0036)
+    # every rule is an operator's, and none is quoted.
     assert written.quoted(["X1"], {"X1": "Said."}, {"X1": "written"}) == ["Said."]
-    assert written.quoted(["org/R1"], said, None) == [said["org/R1"]]
+    assert written.quoted(["org/R1"], said, None) == []
 
 
 def test_the_store_is_built_once_per_catalogue():
@@ -376,6 +376,58 @@ def test_an_invalid_agent_in_the_path_never_hides_the_submitted_scope_s_own_erro
     assert not any(e.startswith("scope") for e in errors), errors
 
 
+@pytest.mark.parametrize("agents_field, reported", [
+    ({"agent_name": "team1:qa-bot"}, True),            # an object where a list is required
+    ([{"agent_name": "a:b"}, {"agent_name": "c:d"}], True),  # two agents: wrong for any scope
+    ([{"agent_name": "team1:qa-bot", "x": 1}], True),
+    ([{"agent_name": "team1:qa-bot"}], False),          # the one shape a scope sets: nothing to compare with
+])
+def test_with_no_agent_known_a_rules_agents_are_still_held_to_their_shape(client, agents_field, reported):
+    """#420 review 5, 13: neither the path nor the scope names a valid agent. A rule's processing_agents is still
+    validated for its shape; only the comparison with the unknown agent is skipped."""
+    rule = {**_rule(), "processing_agents": agents_field}
+    response = client.put(_agent_path("Not_A_Namespace/qa-bot"), json=_write(rule, scope={"kind": "agent"}))
+    assert response.status_code == 422, response.text
+    errors = response.json()["errors"]
+    assert any("is not namespace/name" in e for e in errors), errors
+    assert any("rules[0]: processing_agents" in e for e in errors) is reported, errors
+
+
+@pytest.mark.parametrize("agents_field, said", [
+    (None, "rules[0]: processing_agents is set by an agent's scope, and names that agent only, not null"),
+    ([{"agent_name": "team1:" + "q" * 300}], "rules[0].processing_agents[0].agent_name: 'team1:qqq"),
+])
+def test_with_no_agent_known_a_rules_null_or_overlength_agent_is_still_named(client, agents_field, said):
+    """#433 review, 12: neither the path nor the scope names a valid agent. An explicit null processing_agents, and a
+    list of the scope's shape naming an overlength agent, are still errors of the rule; only the comparison with the
+    unknown agent is skipped."""
+    rule = {**_rule(), "processing_agents": agents_field}
+    response = client.put(_agent_path("Not_A_Namespace/qa-bot"), json=_write(rule, scope={"kind": "agent"}))
+    assert response.status_code == 422, response.text
+    errors = response.json()["errors"]
+    assert any("is not namespace/name" in e for e in errors), errors
+    assert any(e.startswith(said) for e in errors), errors
+    assert not any("no-agent" in e for e in errors), errors
+
+
+@pytest.mark.parametrize("rule_agent, reported", [
+    ("team1:" + "r" * 300, True),  # its own error is still named
+    ("team1:qa-bot", False),  # a valid rule agent: no mismatch with an agent no one knows
+])
+def test_an_overlength_scope_agent_is_no_known_agent(client, rule_agent, reported):
+    """#433 review 2, 11: with an invalid path, a body scope naming an overlength agent is no agent known (sentry's
+    agent_name_ok): the rule's agent is checked as with no scope known, its own error named and no mismatch made up."""
+    rule = {**_rule(), "processing_agents": [{"agent_name": rule_agent}]}
+    scope = {"kind": "agent", "processing_agents": ["team1/" + "s" * 300]}
+    response = client.put(_agent_path("Not_A_Namespace/qa-bot"), json=_write(rule, scope=scope))
+    assert response.status_code == 422, response.text
+    errors = response.json()["errors"]
+    own = [e for e in errors if e.startswith("rules[0].processing_agents[0].agent_name: 'team1:rrr")]
+    assert bool(own) is reported, errors
+    assert not any("rules[0]" in e and e not in own for e in errors), errors
+    assert any(e.startswith("scope.processing_agents[0]: 'team1:sss") for e in errors), errors
+
+
 def test_an_unknown_member_and_an_invalid_tag_in_one_data_item_are_both_returned(client):
     """#420 review 4, 10 (sentry's written.check_write): the item's recognized fields are still held to the rule
     schema, so the 422 names the unknown member and the invalid regulatory tag."""
@@ -385,6 +437,28 @@ def test_an_unknown_member_and_an_invalid_tag_in_one_data_item_are_both_returned
     errors = response.json()["errors"]
     assert any("does not use colour" in e for e in errors), errors
     assert any("NOT-A-TAG" in e for e in errors), errors
+
+
+def test_an_unknown_entity_member_and_an_invalid_category_are_both_returned(client):
+    """#420 review 5, 14 (sentry's written.check_write): an entity's category is still held to the rule schema beside
+    an unknown member of the entity, so the 422 names both."""
+    rule = _rule(data_items=[{"entities": [{"category": "NOT-A-CAT", "colour": "red"}]}])
+    response = client.put(ORG, json=_write(rule))
+    assert response.status_code == 422, response.text
+    errors = response.json()["errors"]
+    assert any("entities: one entry naming only a category" in e for e in errors), errors
+    assert any(e.startswith("rules/0/data_items/0/entities/0/category") and "NOT-A-CAT" in e for e in errors), errors
+
+
+def test_a_second_entity_and_an_invalid_category_are_both_returned(client):
+    """#433 review, 13 (sentry's written.check_write): with two entities, one with an invalid category, the 422 names
+    the cardinality and the category."""
+    rule = _rule(data_items=[{"entities": [{"category": "finance.pci"}, {"category": "NOT-A-CAT"}]}])
+    response = client.put(ORG, json=_write(rule))
+    assert response.status_code == 422, response.text
+    errors = response.json()["errors"]
+    assert any("entities: one entry naming only a category" in e for e in errors), errors
+    assert any(e.startswith("rules/0/data_items/0/entities/1/category") and "NOT-A-CAT" in e for e in errors), errors
 
 
 def test_the_revision_opa_reports_is_the_published_module_s(client, opa_client):
@@ -406,3 +480,98 @@ def test_independent_errors_in_one_rule_are_all_returned(client):
     errors = response.json()["errors"]
     assert any("source_text" in e for e in errors), errors
     assert any("NOT-A-TAG" in e for e in errors), errors
+
+
+@pytest.fixture()
+def clashing_catalogue(tmp_path, monkeypatch):
+    """The operator's catalogue with a rule named agent/team-a:bot/R1: team-a/bot's R1 clashes with it."""
+    import copy
+    import json
+
+    from sentry.data_rules import catalog as sentry_catalog
+
+    from data_governance.risk.rules import catalog
+
+    source = copy.deepcopy(sentry_catalog.load_rules_source(None))
+    source["rules"].append({**copy.deepcopy(source["rules"][0]), "rule_id": "agent/team-a:bot/R1"})
+    path = tmp_path / "rules_source.json"
+    path.write_text(json.dumps(source))
+    monkeypatch.setattr(catalog, "_RULES_SOURCE", path)
+
+
+def test_a_collision_and_another_rule_s_shape_error_come_back_in_one_422(client, clashing_catalogue):
+    """overnight r3, 2 (round-3 repro test_r3_compile_stage_422): a compile-stage error (a rule id clashing with an
+    operator's catalogue rule) is returned beside another rule's write-check error, not only once that is fixed;
+    nothing is stored."""
+    agent = "team-a/bot"
+    bad = _rule("R2", unknown_field=1)
+    response = client.put(_agent_path(agent), json=_write(_rule("R1"), bad, scope=_agent_scope(agent)))
+    assert response.status_code == 422, response.text
+    errors = response.json()["errors"]
+    assert any(e.startswith("rules[1]") for e in errors), errors
+    assert sum("names a written rule and an operator" in e for e in errors) == 1, errors
+    assert client.get(_agent_path(agent)).status_code == 404
+    # The collision alone is refused as before, and the clash fixed the write is taken.
+    alone = client.put(_agent_path(agent), json=_write(_rule("R1"), scope=_agent_scope(agent)))
+    assert alone.status_code == 422 and any("names a written rule" in e for e in alone.json()["errors"])
+    assert client.put(_agent_path(agent), json=_write(_rule("R3"), scope=_agent_scope(agent))).status_code == 200
+
+
+def test_a_collision_comes_back_beside_an_agent_naming_error(client, clashing_catalogue):
+    """overnight r3, 2: on the route's own error path (an exempt agent named otherwise than namespace/name), the
+    compile stage's reasons for the well-formed rules are returned too."""
+    agent = "team-a/bot"
+    bare = _rule("R2")
+    bare["unless"] = {"processing_agents": ["qa-bot"]}  # not namespace/name
+    response = client.put(_agent_path(agent), json=_write(_rule("R1"), bare, scope=_agent_scope(agent)))
+    assert response.status_code == 422, response.text
+    errors = response.json()["errors"]
+    assert any("namespace/name" in e for e in errors), errors
+    assert any("names a written rule and an operator" in e for e in errors), errors
+    assert client.get(_agent_path(agent)).status_code == 404
+
+
+@pytest.fixture()
+def no_agent_clashing_catalogue(tmp_path, monkeypatch):
+    """The operator's catalogue with a rule named as the stand-in agent's R1 would be keyed."""
+    import copy
+    import json
+
+    from sentry.data_rules import catalog as sentry_catalog
+
+    from data_governance.risk.api import written_routes
+    from data_governance.risk.rules import catalog
+
+    source = copy.deepcopy(sentry_catalog.load_rules_source(None))
+    source["rules"].append({**copy.deepcopy(source["rules"][0]), "rule_id": f"agent/{written_routes._NO_AGENT}/R1"})
+    path = tmp_path / "rules_source.json"
+    path.write_text(json.dumps(source))
+    monkeypatch.setattr(catalog, "_RULES_SOURCE", path)
+
+
+def test_with_no_agent_known_no_collision_with_the_stand_in_is_made_up(client, no_agent_clashing_catalogue):
+    """#433 review 3, P3: neither the path nor the scope names a valid agent, so the body is checked under a stand-in
+    agent. A key made from it names no rule the request named: no collision with an operator's rule of that id is
+    reported, while the path's error and the rule's own are."""
+    bad = _rule("R2", unknown_field=1)
+    response = client.put(_agent_path("Not_A_Namespace/qa-bot"),
+                          json=_write(_rule("R1"), bad, scope={"kind": "agent"}))
+    assert response.status_code == 422, response.text
+    errors = response.json()["errors"]
+    assert any("is not namespace/name" in e for e in errors), errors
+    assert any(e.startswith("rules[1]") for e in errors), errors
+    assert not any("names a written rule and an operator" in e for e in errors), errors
+    assert not any("no-agent" in e for e in errors), errors
+
+
+@pytest.mark.parametrize("path", [ORG, "agent"])
+def test_an_array_valued_rule_id_is_the_documented_422(client, path):
+    """#433 review 3, P2: an array-valued rule_id is refused with the 422 and its errors (sentry's write check), the
+    compile stage's enrichment never raising TypeError on it."""
+    bad = {**_rule("R2"), "rule_id": ["R2", "R3"]}
+    if path == ORG:
+        response = client.put(ORG, json=_write(_rule("R1"), bad))
+    else:
+        response = client.put(_agent_path("team1/qa-bot"), json=_write(_rule("R1"), bad, scope=_agent_scope("team1/qa-bot")))
+    assert response.status_code == 422, response.text
+    assert any(e.startswith("rules[1]") for e in response.json()["errors"]), response.text

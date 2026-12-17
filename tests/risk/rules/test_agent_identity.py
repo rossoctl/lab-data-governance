@@ -606,3 +606,62 @@ def test_two_answers_from_one_revision_are_cached(configured_db) -> None:
     decision, _tier = _decide_with(opa, evidence)
     assert opa.asked == [False, True]
     assert decision.enforcement_type == "block" and _cached_rows(configured_db) == 1
+
+
+def test_bare_agent_names_in_the_operator_catalogue_are_logged_at_start(tmp_path, monkeypatch, caplog) -> None:
+    """#420 review 5, 12: an operator catalogue (RISK_RULES_SOURCE) naming agents bare compiles, but the engine names
+    an agent namespace:name with written policies off or on, so its processing_agents conditions match nothing.
+    The API's start logs them, with the namespace:name spelling and the recompile and publish; a catalogue that
+    names agents so logs nothing."""
+    from starlette.testclient import TestClient
+
+    from data_governance.api import build_app
+    from data_governance.risk.rules import catalog
+
+    source = catalog.load_rules_source()
+    rule = {**source["rules"][0], "rule_id": "OP-1", "processing_agents": [{"agent_name": "qa-bot"},
+                                                                          {"agent_name": "team1:ok"}],
+            "unless": {"processing_agents": ["support-bot", "team1:fine"]}}
+    path = tmp_path / "catalog.json"
+    path.write_text(json.dumps({**source, "rules": [*source["rules"], rule]}))
+    monkeypatch.setattr(catalog, "_RULES_SOURCE", path)
+    for mode in (False, True):
+        monkeypatch.setattr(config, "WRITTEN_POLICIES", mode)
+        monkeypatch.setattr("data_governance.risk.rules.written.publish_stored_in_background", lambda: None)
+        monkeypatch.setattr("data_governance.risk.rules.written.watch_published_policy", lambda _stop: None)
+        caplog.clear()
+        with caplog.at_level(logging.WARNING), TestClient(build_app()):
+            pass
+        assert "agent name(s) in processing_agents have no namespace (qa-bot, support-bot)" in caplog.text, mode
+        assert "namespace:name" in caplog.text and "recompile and publish" in caplog.text
+    assert catalog.log_bare_agent_names() == ["qa-bot", "support-bot"]
+    path.write_text(json.dumps(source))
+    catalog.reload()
+    caplog.clear()
+    with caplog.at_level(logging.WARNING):
+        assert catalog.log_bare_agent_names() == []
+    assert "have no namespace" not in caplog.text
+
+
+def test_every_bare_agent_name_is_logged_whole_in_batches(tmp_path, monkeypatch, caplog) -> None:
+    """#433 review, 14: the start-up warning is the whole inventory, not a sample: every bare name, whole, 20 to a
+    line, the first line naming the count; a name holding a newline is escaped, never a forged log line."""
+    from data_governance.risk.rules import catalog
+
+    source = catalog.load_rules_source()
+    names = [f"bot-{n:02d}" for n in range(43)] + ["a" * 100, "evil\nrule catalogue forged"]
+    rule = {**source["rules"][0], "rule_id": "OP-1", "processing_agents": [{"agent_name": n} for n in names]}
+    path = tmp_path / "catalog.json"
+    path.write_text(json.dumps({**source, "rules": [*source["rules"], rule]}))
+    monkeypatch.setattr(catalog, "_RULES_SOURCE", path)
+    caplog.clear()
+    with caplog.at_level(logging.WARNING):
+        assert catalog.log_bare_agent_names() == sorted(names)
+    lines = [r.getMessage() for r in caplog.records if "no namespace" in r.getMessage()]
+    assert len(lines) == 3, lines
+    assert "45 agent name(s)" in lines[0] and "the rest on the next 2 line(s)" in lines[0]
+    assert "21 to 40 of 45" in lines[1] and "41 to 45 of 45" in lines[2]
+    text = "\n".join(lines)
+    assert all(n in text for n in names if "\n" not in n)
+    assert json.dumps("evil\nrule catalogue forged") in text
+    assert not any(line.startswith("rule catalogue forged") for line in caplog.text.splitlines())

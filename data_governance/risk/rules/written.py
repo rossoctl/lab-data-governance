@@ -77,6 +77,7 @@ __all__ = [
     "compile_composed",
     "store",
     "write",
+    "refusals",
     "stored",
     "effective_policy",
     "quoted",
@@ -139,6 +140,18 @@ def write(body: Any, *, scope_kind: str, agent_name: str = "", base_url: str | N
     new = composed.stored(scope_kind, agent_name)
     assert new is not None
     return new
+
+
+def refusals(body: Any, *, scope_kind: str, agent_name: str = "", scope_known: bool = True) -> list[str]:
+    """Every reason :func:`write` refuses *body*, nothing composed into what is stored, published or
+    kept (sentry's ``refusals``): the write check's, and the compile stage's (a rule id that names
+    a written rule and an operator's catalogue rule, say) for the rules that pass it, composed
+    with what is stored (overnight r3, 2). :func:`write` refuses with the same reasons.
+
+    *scope_known* false: *agent_name* is a stand-in for an agent the request does not name, so only
+    the compile checks that do not depend on the scope run (sentry's ``scope_known``; #433 review 3)."""
+    extra = {} if scope_known else {"scope_known": False}  # passed only when not sentry's default
+    return store().refusals(body, scope_kind=scope_kind, agent_name=agent_name, **extra)
 
 
 # What every stored row is, in one digest: any write (sentry's upsert sets written_at, and
@@ -211,11 +224,11 @@ def quoted(rule_keys: list[str], said: dict[str, str], origins: dict[str, str] |
     it decided, migration 0035), never the policy stored now, so a later version that
     reuses or removes a rule id leaves an earlier refusal's quotation as it was. A rule is
     written by *origins* (OPA's ``rule_origins``, migration 0036), never by its id; with no
-    origins recorded (``None``: a decision from before 0036) every rule with a sentence is
-    quoted, as OPA states a sentence for a written rule only. Operator rules have none."""
+    origins recorded (``None``: a decision from before 0036, dg main's, which has no written
+    rules) every rule is an operator's, and operator rules quote nothing."""
+    origins = origins or {}
     return list(dict.fromkeys(
-        said[k] for k in rule_keys
-        if isinstance(said.get(k), str) and (origins is None or origins.get(k) == ORIGIN_WRITTEN)))
+        said[k] for k in rule_keys if isinstance(said.get(k), str) and origins.get(k) == ORIGIN_WRITTEN))
 
 
 def publish_stored(*, base_url: str | None = None) -> str:
