@@ -563,3 +563,15 @@ def test_with_no_agent_known_no_collision_with_the_stand_in_is_made_up(client, n
     assert not any("names a written rule and an operator" in e for e in errors), errors
     assert not any("no-agent" in e for e in errors), errors
 
+
+@pytest.mark.parametrize("path", [ORG, "agent"])
+def test_an_array_valued_rule_id_is_the_documented_422(client, path):
+    """#433 review 3, P2: an array-valued rule_id is refused with the 422 and its errors (sentry's write check), the
+    compile stage's enrichment never raising TypeError on it."""
+    bad = {**_rule("R2"), "rule_id": ["R2", "R3"]}
+    if path == ORG:
+        response = client.put(ORG, json=_write(_rule("R1"), bad))
+    else:
+        response = client.put(_agent_path("team1/qa-bot"), json=_write(_rule("R1"), bad, scope=_agent_scope("team1/qa-bot")))
+    assert response.status_code == 422, response.text
+    assert any(e.startswith("rules[1]") for e in response.json()["errors"]), response.text
