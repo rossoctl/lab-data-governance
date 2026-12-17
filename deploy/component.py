@@ -74,6 +74,10 @@ def storage_bytes(value: str) -> Decimal:
     return Decimal(number) * multiplier
 
 
+# --written-policies' values; DG_WRITTEN_POLICIES, its default, is held to them too (#433 review 3).
+WRITTEN_POLICY_MODES = ("on", "off", "manifests")
+
+
 def parser() -> argparse.ArgumentParser:
     result = argparse.ArgumentParser(description=__doc__)
     result.add_argument("action", choices=["install", "reinstall", "status", "uninstall"], nargs="?", default="status")
@@ -105,7 +109,7 @@ def parser() -> argparse.ArgumentParser:
     result.add_argument("--gateway-namespace", type=namespace_name)
     result.add_argument("--gateway-name")
     result.add_argument("--ui-hostname")
-    result.add_argument("--written-policies", choices=["on", "off", "manifests"],
+    result.add_argument("--written-policies", choices=WRITTEN_POLICY_MODES,
                         default=os.environ.get("DG_WRITTEN_POLICIES") or None,
                         help="the written-policies mode to install (dg-risk-settings' RISK_WRITTEN_POLICIES); recorded, "
                              "so a reinstall keeps it; 'manifests' follows the rendered manifests' value. Without it, a "
@@ -1090,6 +1094,10 @@ def main() -> int:
     args = parser().parse_args()
     # Cheap validation precedes cluster access and any mutation.
     namespace_name(args.namespace)
+    # argparse checks a default against no choices: a typo in DG_WRITTEN_POLICIES would count as an explicit mode.
+    if args.written_policies is not None and args.written_policies not in WRITTEN_POLICY_MODES:
+        raise InstallError(f"DG_WRITTEN_POLICIES={args.written_policies!r} is not a written-policies mode: use "
+                           + ", ".join(WRITTEN_POLICY_MODES))
     if args.no_build and args.reuse_classification:
         raise InstallError("--no-build and --reuse-classification cannot be combined")
     installation = Installation(args)

@@ -427,6 +427,17 @@ def test_a_recorded_mode_that_overrides_the_overlay_is_warned_of(sandbox, tmp_pa
     assert warning not in matching.stdout + matching.stderr
 
 
+def test_an_invalid_dg_written_policies_is_refused(sandbox):
+    """#433 review 3, spec P2: DG_WRITTEN_POLICIES is held to --written-policies' values; a typo is refused before
+    any change, never taken as an explicit mode (which the runtime would read as off)."""
+    _install(sandbox)
+    before = sandbox.state()
+    result = sandbox.run("component", "reinstall", "--no-build", DG_WRITTEN_POLICIES="onn")
+    assert result.returncode != 0
+    assert "DG_WRITTEN_POLICIES='onn' is not a written-policies mode: use on, off, manifests" in result.stderr
+    assert sandbox.state() == before
+
+
 def test_status_reports_the_ui_check_even_when_the_opa_probe_fails(sandbox, tmp_path):
     """#433 review 3, P3: status's remaining checks report independently: the OPA probe failing (a transition, say)
     never hides the UI check's own failure."""
