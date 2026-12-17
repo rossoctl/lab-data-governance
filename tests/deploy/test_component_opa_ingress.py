@@ -208,6 +208,79 @@ def test_a_leftover_policy_unrelated_to_opa_is_never_named_for_deletion(componen
     assert rendering.mode is False and rendering.extra_grant is False
 
 
+class _LiveKube:
+    """A cluster whose OPA and API pods carry the installer's ownership label (and *extra* labels), with the
+    additive grant *grant* and the base ingress admitting leg-ready alone; OPA loads /policies (off)."""
+
+    def __init__(self, component, grant: dict, *, namespace_readable: bool = True, extra: dict | None = None):
+        self.component, self.grant, self.namespace_readable = component, grant, namespace_readable
+        self.owned = {component.OWNER: "inst", "app.kubernetes.io/part-of": "data-governance"} | (extra or {})
+
+    def _deployment(self, name):
+        return {"spec": {"selector": {"matchLabels": {"app.kubernetes.io/name": name}},
+                         "template": {"metadata": {"labels": {"app.kubernetes.io/name": name} | self.owned},
+                                      "spec": {"volumes": [{"name": "policy", "configMap": {"name": "opa-policy"}}]}}}}
+
+    def get(self, kind, name=None, namespace=None):
+        c = self.component
+        if kind == "namespace":
+            if not self.namespace_readable:
+                raise c.InstallError("namespaces is forbidden")
+            return {"metadata": {"name": name, "labels": {"team": "dg"}}}
+        base = {"metadata": {"namespace": "data-governance"}, "spec": {
+            "podSelector": {"matchLabels": {"app.kubernetes.io/name": "opa"}}, "policyTypes": ["Ingress"],
+            "ingress": [{"from": [{"podSelector": {"matchLabels": {"app.kubernetes.io/name": "data-governance-leg-ready"}}}],
+                         "ports": [{"port": 8181, "protocol": "TCP"}]}]}}
+        if kind == "deployment" and name in (c.OPA, c.API):
+            return self._deployment(name)
+        return {("networkpolicy", c.OPA_INGRESS_WRITTEN): self.grant, ("networkpolicy", c.OPA_INGRESS): base}.get((kind, name))
+
+    def call(self, argv, json_output=False, **_):
+        selector = dict(pair.split("=", 1) for pair in argv[argv.index("-l") + 1].split(","))
+        name = selector["app.kubernetes.io/name"]
+        return {"items": [{"metadata": {"name": name + "-pod", "labels": {"app.kubernetes.io/name": name} | self.owned}}]}
+
+
+def _grant_by(component, peer: dict) -> dict:
+    policy = _additive()
+    policy["spec"]["ingress"][0]["from"] = [peer]
+    return policy
+
+
+def test_status_reads_the_live_labels_an_ownership_selector_names(component):
+    """#433 review 3, P2: a leftover grant whose peer selects the API by the installer's ownership label admits it in
+    Kubernetes, and status says so (the stock labels lack that label); one that excludes the owned pods admits
+    nothing, so status never names it for deletion."""
+    owned = _grant_by(component, {"podSelector": {"matchLabels": {component.OWNER: "inst"}}})
+    rendering = component.opa_rendering(_LiveKube(component, owned), "data-governance")
+    assert rendering.extra_grant is True and rendering.mode is None and not rendering.unevaluable
+    assert not component._admits_api(owned, "data-governance"), "the stock labels alone miss it"
+
+    unowned = _grant_by(component, {"podSelector": {"matchExpressions": [
+        {"key": component.OWNER, "operator": "DoesNotExist"}]}})
+    assert component._admits_api(unowned, "data-governance"), "the stock labels alone take it for a grant"
+    rendering = component.opa_rendering(_LiveKube(component, unowned), "data-governance")
+    assert rendering.extra_grant is False and rendering.mode is False
+    steps = component.mode_transition_steps(types.SimpleNamespace(namespace="data-governance"), False,
+                                            dict.fromkeys(component.CONSUMERS, False), rendering.mode,
+                                            extra_grant=rendering.extra_grant, without_extra=rendering.without_extra)
+    assert not any("delete networkpolicy" in line for line in steps), steps
+
+
+def test_a_selector_status_cannot_evaluate_is_reported_and_never_deleted(component):
+    """#433 review 3, P2: a namespace selector with the namespace's labels unreadable, or an operator status does not
+    know, cannot be evaluated: the mode is unknown, the policy is named as such, and it is never a leftover grant."""
+    by_namespace = _grant_by(component, {"namespaceSelector": {"matchLabels": {"team": "dg"}},
+                                         "podSelector": {"matchLabels": {"app.kubernetes.io/name": "data-governance-ui"}}})
+    assert component.opa_rendering(_LiveKube(component, by_namespace), "data-governance").extra_grant is True
+    rendering = component.opa_rendering(_LiveKube(component, by_namespace, namespace_readable=False), "data-governance")
+    assert rendering.mode is None and rendering.extra_grant is False
+    assert rendering.unevaluable == (component.OPA_INGRESS_WRITTEN,)
+    odd = _grant_by(component, {"podSelector": {"matchExpressions": [{"key": "x", "operator": "Gt", "values": ["1"]}]}})
+    rendering = component.opa_rendering(_LiveKube(component, odd), "data-governance")
+    assert rendering.unevaluable == (component.OPA_INGRESS_WRITTEN,) and rendering.extra_grant is False
+
+
 @pytest.mark.parametrize("configured, stale", [
     (True, ["data-governance-risk-alerts"]),
     (True, ["data-governance-leg-ready", "data-governance-risk-alerts"]),

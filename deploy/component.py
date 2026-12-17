@@ -385,17 +385,87 @@ OPA_PORTS = (8181, "http")
 
 
 def _pod_labels(name: str) -> dict:
-    """The labels a workload's pods carry as the manifests render them (component_resources.render)."""
+    """The labels a workload's pods carry as the stock manifests render them, without the installer's ownership
+    label: what :func:`_admits_api` assumes when it is given no live labels (a manifest read, a unit test)."""
     return {"app.kubernetes.io/name": name} | PART_OF
 
 
-def _selects(selector: dict | None, labels: dict) -> bool:
-    """Whether the label selector *selector* (an empty one selects everything) selects *labels*."""
+@dataclasses.dataclass(frozen=True)
+class LiveLabels:
+    """The labels a NetworkPolicy's selectors are evaluated against (#433 review 3): each ready (else each) pod's
+    of OPA and of the API, as the cluster holds them (the installer's ownership label and an overlay's included),
+    and the namespace's. ``None`` for any that could not be read: a selector that needs it cannot be evaluated."""
+
+    opa: tuple[dict, ...] | None
+    api: tuple[dict, ...] | None
+    namespace: dict | None
+
+
+def _workload_labels(kube: Kubernetes, namespace: str, name: str) -> tuple[dict, ...] | None:
+    """The labels of *name*'s pods (its Deployment's selector), else of its pod template; ``None`` when neither
+    can be read."""
+    try:
+        deployment = kube.get("deployment", name, namespace)
+        if not deployment:
+            return None
+        selector = (deployment["spec"].get("selector") or {}).get("matchLabels") or {}
+        pods = []
+        if selector:
+            argv = ["-n", namespace, "get", "pods", "-l", ",".join(f"{k}={v}" for k, v in sorted(selector.items())),
+                    "-o", "json"]
+            pods = [pod for pod in kube.call(argv, json_output=True).get("items", [])
+                    if not pod["metadata"].get("deletionTimestamp")]
+    except (InstallError, KeyError, ValueError):
+        return None
+    if pods:
+        return tuple((pod["metadata"].get("labels") or {}) for pod in pods)
+    template = (deployment["spec"].get("template") or {}).get("metadata") or {}
+    return (template.get("labels") or {},)
+
+
+def live_labels(kube: Kubernetes, namespace: str) -> LiveLabels:
+    """:class:`LiveLabels` read from the cluster (``kubectl get pods -l ...``, ``get namespace``)."""
+    try:
+        found = kube.get("namespace", namespace)
+        # The API server sets kubernetes.io/metadata.name on every namespace.
+        ns = ((found or {}).get("metadata") or {}).get("labels") or {}
+        ns = ns | {"kubernetes.io/metadata.name": namespace}
+    except (InstallError, ValueError):
+        ns = None
+    return LiveLabels(_workload_labels(kube, namespace, OPA), _workload_labels(kube, namespace, API), ns)
+
+
+def _and(*values: bool | None) -> bool | None:
+    """Three-valued AND: ``False`` wins, then ``None`` (cannot evaluate)."""
+    return False if False in values else None if None in values else True
+
+
+def _any(values) -> bool | None:
+    """Three-valued OR: ``True`` wins, then ``None`` (cannot evaluate)."""
+    values = list(values)
+    return True if True in values else None if None in values else False
+
+
+def _every(values) -> bool | None:
+    """One answer for several pods: theirs when all agree, else ``None`` (cannot evaluate)."""
+    values = set(values)
+    return values.pop() if len(values) == 1 else None
+
+
+def _selects(selector: dict | None, labels: dict | None) -> bool | None:
+    """Whether the label selector *selector* (an empty one selects everything) selects *labels*; ``None`` when
+    *labels* is unknown (and the selector is not empty) or an expression's operator is not Kubernetes'."""
     selector = selector or {}
+    if not selector.get("matchLabels") and not selector.get("matchExpressions"):
+        return True
+    if labels is None:
+        return None
     if not (selector.get("matchLabels") or {}).items() <= labels.items():
         return False
     for expr in selector.get("matchExpressions") or []:
         key, operator, values = expr.get("key"), expr.get("operator"), expr.get("values") or []
+        if operator not in ("In", "NotIn", "Exists", "DoesNotExist"):
+            return None
         if not ((operator == "In" and labels.get(key) in values)
                 or (operator == "NotIn" and labels.get(key) not in values)
                 or (operator == "Exists" and key in labels)
@@ -404,17 +474,21 @@ def _selects(selector: dict | None, labels: dict) -> bool:
     return True
 
 
-def _peer_admits(peer: dict, pod: dict, namespace: str, policy_namespace: str | None) -> bool:
-    """Whether the ingress peer *peer* of a policy in *policy_namespace* admits a pod labelled *pod* in
-    *namespace* (no ``ipBlock``: an address range is never taken for the pod)."""
+def _peer_admits(peer: dict, pods: tuple[dict, ...] | None, namespace_labels: dict | None, namespace: str,
+                 policy_namespace: str | None) -> bool | None:
+    """Whether the ingress peer *peer* of a policy in *policy_namespace* admits the pods labelled *pods* in
+    *namespace*, labelled *namespace_labels* (no ``ipBlock``: an address range is never taken for the pod);
+    ``None`` when it cannot be evaluated."""
     if "ipBlock" in peer or not ("podSelector" in peer or "namespaceSelector" in peer):
         return False
     if "namespaceSelector" in peer:
-        if not _selects(peer["namespaceSelector"], {"kubernetes.io/metadata.name": namespace}):
-            return False
-    elif policy_namespace not in (None, namespace):
-        return False
-    return "podSelector" not in peer or _selects(peer["podSelector"], pod)
+        where = _selects(peer["namespaceSelector"], namespace_labels)
+    else:
+        where = policy_namespace in (None, namespace)
+    if "podSelector" not in peer:
+        return where
+    who = None if pods is None else _every(_selects(peer["podSelector"], pod) for pod in pods)
+    return _and(where, who)
 
 
 def _port_admits(entry: dict) -> bool:
@@ -427,25 +501,30 @@ def _port_admits(entry: dict) -> bool:
     return isinstance(port, int) and isinstance(entry.get("endPort"), int) and port <= OPA_PORTS[0] <= entry["endPort"]
 
 
-def _admits_api(policy: dict | None, namespace: str) -> bool:
+def _admits_api(policy: dict | None, namespace: str, labels: LiveLabels | None = None) -> bool | None:
     """Whether the NetworkPolicy *policy* (``None`` when missing) is a grant of OPA to dg's API (#433 review 2,
     5): it selects OPA's pods, takes ingress, and one of its rules admits the API pod of *namespace* on OPA's port.
-    A policy that admits the API to another workload, or to OPA on another port, is none."""
+    A policy that admits the API to another workload, or to OPA on another port, is none. Its selectors are
+    evaluated against *labels* (status passes the cluster's, :func:`live_labels`; #433 review 3), else the stock
+    manifests' (:func:`_pod_labels`); ``None`` when they cannot be evaluated."""
     if not policy:
         return False
+    if labels is None:
+        labels = LiveLabels((_pod_labels(OPA),), (_pod_labels(API),), {"kubernetes.io/metadata.name": namespace})
     spec = policy.get("spec") or {}
-    if not _selects(spec.get("podSelector"), _pod_labels(OPA)):
-        return False
     if "Ingress" not in (spec.get("policyTypes") or ["Ingress"]):
         return False
-    api = _pod_labels(API)
+    opa = None if labels.opa is None else _every(_selects(spec.get("podSelector"), pod) for pod in labels.opa)
+    if opa is False:
+        return False
     where = (policy.get("metadata") or {}).get("namespace")
+    rules = []
     for rule in spec.get("ingress") or []:
         peers, ports = rule.get("from") or [], rule.get("ports") or []
-        if ((not peers or any(_peer_admits(peer, api, namespace, where) for peer in peers))
-                and (not ports or any(_port_admits(entry) for entry in ports))):
-            return True
-    return False
+        admitted = True if not peers else _any(_peer_admits(peer, labels.api, labels.namespace, namespace, where)
+                                               for peer in peers)
+        rules.append(_and(admitted, not ports or any(_port_admits(entry) for entry in ports)))
+    return _and(opa, _any(rules))
 
 
 @dataclasses.dataclass(frozen=True)
@@ -462,23 +541,31 @@ class OpaRendering:
     extra_grant: bool = False
     #: :attr:`mode` were :data:`OPA_INGRESS_WRITTEN` deleted.
     without_extra: bool | None = None
+    #: The NetworkPolicies whose selectors could not be evaluated against the live labels (#433 review 3):
+    #: then the mode is unknown, and status never recommends deleting a policy.
+    unevaluable: tuple[str, ...] = ()
 
 
-def _mode(loads_disk: bool, admits_api: bool) -> bool | None:
+def _mode(loads_disk: bool, admits_api: bool | None) -> bool | None:
+    if admits_api is None:
+        return None
     return (not loads_disk) if loads_disk != admits_api else None
 
 
-def opa_rendering(kube: Kubernetes, namespace: str) -> OpaRendering:
-    """The live OPA's :class:`OpaRendering`. It reads only OPA's Deployment and its two
-    NetworkPolicies, never OPA itself, so it holds when OPA cannot be reached (#433 review, 4)."""
-    extra = _admits_api(kube.get("networkpolicy", OPA_INGRESS_WRITTEN, namespace), namespace)
+def opa_rendering(kube: Kubernetes, namespace: str, labels: LiveLabels | None = None) -> OpaRendering:
+    """The live OPA's :class:`OpaRendering`. It reads only OPA's Deployment, its two NetworkPolicies and the
+    pod and namespace labels they select by (:func:`live_labels`), never OPA itself, so it holds when OPA
+    cannot be reached (#433 review, 4)."""
+    labels = live_labels(kube, namespace) if labels is None else labels
+    extra = _admits_api(kube.get("networkpolicy", OPA_INGRESS_WRITTEN, namespace), namespace, labels)
     opa = kube.get("deployment", OPA, namespace)
+    base = (_admits_api(kube.get("networkpolicy", OPA_INGRESS, namespace), namespace, labels) if opa else False)
+    unevaluable = tuple(name for name, admits in ((OPA_INGRESS, base), (OPA_INGRESS_WRITTEN, extra)) if admits is None)
     if not opa:
-        return OpaRendering(None, extra, None)
+        return OpaRendering(None, extra is True, None, unevaluable)
     volumes = opa["spec"]["template"]["spec"].get("volumes", []) or []
     loads_disk = any((v.get("configMap") or {}).get("name") == "opa-policy" for v in volumes)
-    base = _admits_api(kube.get("networkpolicy", OPA_INGRESS, namespace), namespace)
-    return OpaRendering(_mode(loads_disk, base or extra), extra, _mode(loads_disk, base))
+    return OpaRendering(_mode(loads_disk, _any([base, extra])), extra is True, _mode(loads_disk, base), unevaluable)
 
 
 def opa_rendered_for(kube: Kubernetes, namespace: str) -> bool | None:
@@ -927,9 +1014,17 @@ class Installation:
                     print(f"  written policies: restart pending: dg-risk-settings says RISK_WRITTEN_POLICIES="
                           f"{'on' if configured else 'off'}; the running {loaded}; OPA is rendered for {rendered}"
                           + (f" ({OPA_INGRESS_WRITTEN} still admits the API)" if leftover else ""))
-                    for line in mode_transition_steps(self.args, configured, running, opa.mode,
-                                                      extra_grant=opa.extra_grant, without_extra=opa.without_extra):
-                        print("    " + line)
+                    if opa.mode is None and opa.unevaluable:
+                        # Never a step (a deletion least of all) from a selector status could not evaluate.
+                        print("    OPA's ingress: cannot evaluate NetworkPolicy " + ", ".join(opa.unevaluable)
+                              + " against the live pod and namespace labels (a label that could not be read, or a "
+                              "selector operator status does not know): check by hand which policy admits the API "
+                              "to OPA")
+                    else:
+                        for line in mode_transition_steps(self.args, configured, running, opa.mode,
+                                                          extra_grant=opa.extra_grant,
+                                                          without_extra=opa.without_extra):
+                            print("    " + line)
                     ready = False
                 else:
                     print(f"  written policies: {'on' if configured else 'off'} (the running API, engine and alerts "
