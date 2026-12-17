@@ -17,8 +17,13 @@ for option in ("--context", "-n", "--namespace"):
         if option != "--context":
             namespace = args[index + 1]
         del args[index:index + 2]
+# An apply's log line names what it applied (Kind/name), so a test can tell the order workloads were applied in.
+stdin = sys.stdin.read() if args and args[0] == "apply" else None
+entry = {"args": args, "namespace": namespace}
+if stdin is not None:
+    entry["applied"] = [f"{doc['kind']}/{doc['metadata']['name']}" for doc in yaml.safe_load_all(stdin) if doc]
 with Path(os.environ["KUBECTL_LOG"]).open("a") as output:
-    output.write(json.dumps({"args": args, "namespace": namespace}) + "\n")
+    output.write(json.dumps(entry) + "\n")
 path = Path(os.environ["KUBE_STATE"])
 state = json.loads(path.read_text())
 aliases = {
@@ -28,7 +33,7 @@ aliases = {
     "storageclasses": "StorageClass", "storageclass": "StorageClass",
     "deployment": "Deployment", "deployments": "Deployment",
     "statefulset": "StatefulSet", "service": "Service", "gateway": "Gateway",
-    "pod": "Pod", "pods": "Pod",
+    "pod": "Pod", "pods": "Pod", "replicaset": "ReplicaSet", "replicasets": "ReplicaSet", "rs": "ReplicaSet",
     "networkpolicy": "NetworkPolicy", "networkpolicies": "NetworkPolicy",
 }
 
@@ -40,6 +45,9 @@ def key(kind, name, ns=namespace):
 
 def save():
     path.write_text(json.dumps(state))
+
+
+REVISION = "deployment.kubernetes.io/revision"
 
 
 def start_pod(deployment):
@@ -57,7 +65,18 @@ def start_pod(deployment):
                 value = ((state.get(key("ConfigMap", ref["name"], ns)) or {}).get("data") or {}).get(ref["key"])
                 if value is not None:
                     env[var["name"]] = value
-    labels = (template.get("metadata") or {}).get("labels", {})
+    # A new revision, as the Deployment controller makes on each rollout: its ReplicaSet, labelled with the
+    # template's hash, owned by the Deployment and annotated with the revision, whose pod replaces the last one.
+    annotations = deployment["metadata"].setdefault("annotations", {})
+    revision = str(int(annotations.get(REVISION, "0")) + 1)
+    annotations[REVISION] = revision
+    digest = hashlib.sha256((json.dumps(template, sort_keys=True) + revision).encode()).hexdigest()[:10]
+    labels = dict((template.get("metadata") or {}).get("labels", {})) | {"pod-template-hash": digest}
+    state[key("ReplicaSet", f"{name}-{digest}", ns)] = {
+        "apiVersion": "apps/v1", "kind": "ReplicaSet",
+        "metadata": {"name": f"{name}-{digest}", "namespace": ns, "labels": labels,
+                     "annotations": {REVISION: revision},
+                     "ownerReferences": [{"kind": "Deployment", "name": name, "controller": True}]}}
     state[key("Pod", name + "-pod", ns)] = {
         "apiVersion": "v1", "kind": "Pod", "metadata": {"name": name + "-pod", "namespace": ns, "labels": labels},
         "status": {"phase": "Running", "conditions": [{"type": "Ready", "status": "True"}]}, "fakeEnv": env}
@@ -100,7 +119,7 @@ elif args[0] == "get":
         print(json.dumps({"items": [value for name, value in state.items() if name.startswith(kind + "/")
                                     and selector.items() <= value.get("metadata", {}).get("labels", {}).items()]}))
 elif args[0] == "apply":
-    docs = [doc for doc in yaml.safe_load_all(sys.stdin.read()) if doc]
+    docs = [doc for doc in yaml.safe_load_all(stdin) if doc]
     if os.environ.get("FAIL_APPLY") == "1":
         fail("fixture admission rejected manifest")
     for doc in docs:
@@ -118,6 +137,9 @@ elif args[0] == "apply":
                    "spec": claim["spec"], "status": {"phase": "Pending" if os.environ.get("FAIL_PVC") == "1" else "Bound"}}
             state.setdefault(key(pvc["kind"], pvc["metadata"]["name"], ns), pvc)
         previous = state.get(key(kind, name, ns), {})
+        if kind == "Deployment" and REVISION in (previous.get("metadata", {}).get("annotations") or {}):
+            # The controller's revision annotation survives an apply that does not state it.
+            doc["metadata"].setdefault("annotations", {})[REVISION] = previous["metadata"]["annotations"][REVISION]
         doc["metadata"]["labels"] = previous.get("metadata", {}).get("labels", {}) | doc["metadata"].get("labels", {})
         state[key(kind, name, ns)] = doc
     for doc in docs:
@@ -133,6 +155,15 @@ elif args[:2] == ["rollout", "restart"]:
         deployment = state.get(key("Deployment", named.split("/")[-1]))
         if deployment is not None:
             start_pod(deployment)
+    save()
+elif args[:2] == ["wait", "--for=delete"]:
+    # Each named pod goes, as a Terminating pod does at the end of its grace period, but one marked fakeStuck,
+    # which outlives the timeout.
+    for named in (a for a in args[2:] if a.startswith("pod/")):
+        pod = state.get(key("Pod", named.removeprefix("pod/")))
+        if pod is not None and pod.get("fakeStuck"):
+            fail(f"error: timed out waiting for the condition on pods/{named.removeprefix('pod/')}")
+        state.pop(key("Pod", named.removeprefix("pod/")), None)
     save()
 elif args[0] == "label":
     label, value = args[3].split("=", 1)

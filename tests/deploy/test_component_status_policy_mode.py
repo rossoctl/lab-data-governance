@@ -63,6 +63,9 @@ def sandbox(tmp_path):
             "DG_OTLP_GRPC_PORT": str(grpc), "DG_OTLP_HTTP_PORT": str(http)}
 
     class Fixture:
+        # The fake kubectl's call log, one JSON object per call.
+        call_log = log
+
         def run(self, *args, **overrides):
             return subprocess.run(["bash", str(SCRIPT), *args], env=env | overrides,
                                   text=True, capture_output=True, timeout=60)

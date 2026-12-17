@@ -403,6 +403,59 @@ def running_written_policies(kube: Kubernetes, namespace: str, deployment_name: 
     return next(iter(modes.values()))
 
 
+# The workloads the installer applies last, once every other has rolled out with no pod of an earlier revision
+# left (#433 review 4, 1): the API, the only component that accepts and publishes written policies, and OPA, whose
+# written-mode configuration serves them. A released dg main (0033) leg-ready pod, the only caller of the engine's
+# compute, writes records with no rule origins, which this release reads as the operator's, so a written rule's
+# mask would pass the gate's default deny_on; a released verdict replica answers the raw soft outcome of a correctly
+# attributed record. Neither may still run when the first written policy can be accepted.
+PUBLISHERS = (API, OPA)
+REVISION = "deployment.kubernetes.io/revision"
+
+
+def drain(kube: Kubernetes, namespace: str, name: str, seconds: int) -> None:
+    """Wait until no pod of deployment *name* but its current ReplicaSet's is left, Terminating ones included:
+    ``rollout status`` counts only pods not being deleted, and a Terminating pod still runs through its grace
+    period. The current ReplicaSet is the Deployment's that carries its revision; a pod is its by the
+    ``pod-template-hash`` label. Run after ``rollout status`` succeeded, when the controller no longer creates
+    old pods; fails, naming the pods, when they outlive *seconds*. With no old pod (a fresh install), a no-op."""
+    deployment = kube.get("deployment", name, namespace)
+    if not deployment:
+        raise InstallError(f"deployment/{name} is missing in {namespace}")
+    labels = (deployment["spec"].get("selector") or {}).get("matchLabels") or {}
+    if not labels:
+        raise InstallError(f"deployment/{name} has no label selector: cannot tell its old pods")
+    selector = ",".join(f"{k}={v}" for k, v in sorted(labels.items()))
+    revision = (deployment["metadata"].get("annotations") or {}).get(REVISION)
+    sets = kube.call(["-n", namespace, "get", "replicasets", "-l", selector, "-o", "json"], json_output=True)
+    current = [rs for rs in sets.get("items", [])
+               if any(ref.get("kind") == "Deployment" and ref.get("name") == name
+                      for ref in rs["metadata"].get("ownerReferences") or [])
+               and (rs["metadata"].get("annotations") or {}).get(REVISION) == revision]
+    hashes = {(rs["metadata"].get("labels") or {}).get("pod-template-hash") for rs in current}
+    if revision is None or len(current) != 1 or None in hashes:
+        raise InstallError(f"cannot tell deployment/{name}'s current ReplicaSet (revision {revision!r}): its "
+                           "previous release's pods may still run")
+
+    def old() -> list[str]:
+        pods = kube.call(["-n", namespace, "get", "pods", "-l", selector, "-o", "json"], json_output=True)
+        return sorted(pod["metadata"]["name"] for pod in pods.get("items", [])
+                      if (pod["metadata"].get("labels") or {}).get("pod-template-hash") not in hashes)
+
+    left = old()
+    if left:
+        try:
+            kube.call(["-n", namespace, "wait", "--for=delete", *(f"pod/{pod}" for pod in left),
+                       f"--timeout={seconds}s"])
+        except InstallError as exc:
+            raise InstallError(f"deployment/{name} rolled out, but pods of its earlier revision are still there "
+                               f"({', '.join('pod/' + pod for pod in left)}): {exc}") from exc
+        left = old()
+        if left:
+            raise InstallError(f"deployment/{name} rolled out, but pods of its earlier revision are still there "
+                               f"({', '.join('pod/' + pod for pod in left)})")
+
+
 # OPA's port, by number and by its container port's name (deploy/k8s/95-opa.yaml).
 OPA_PORTS = (8181, "http")
 
@@ -919,13 +972,16 @@ class Installation:
             if "data-governance-receiver" in existing:
                 kube.call(["-n", args.namespace, "rollout", "restart", "deployment/data-governance-receiver"], capture=False)
             kube.wait("deployment", "data-governance-receiver", args.namespace, args.timeout)
-            kube.apply([doc for doc in deployments if doc not in receiver])
-            for doc in deployments:
-                name = doc["metadata"]["name"]
-                if name in existing and name != "data-governance-receiver":
-                    kube.call(["-n", args.namespace, "rollout", "restart", "deployment/" + name], capture=False)
-            for doc in deployments:
-                kube.wait("deployment", doc["metadata"]["name"], args.namespace, args.timeout)
+            # Staged (#433 review 4, 1): every other workload first, the API and OPA (PUBLISHERS) last.
+            rest = [doc for doc in deployments if doc not in receiver]
+            consumers = [doc for doc in rest if doc["metadata"]["name"] not in PUBLISHERS]
+            try:
+                self.roll_out(consumers, existing)
+            except InstallError as exc:
+                raise InstallError(f"{exc}. The API and OPA were not applied, so no written policy is published or "
+                                   "accepted while a pod of the previous release may still decide or answer "
+                                   "verdicts; re-run the install once it rolls out") from exc
+            self.roll_out([doc for doc in rest if doc not in consumers], existing)
             check_policy(kube, args, self.policy_hash, written=written_policies_on(self.docs))
             if args.for_rossoctl:
                 collector_tee(kube, args)
@@ -945,6 +1001,24 @@ class Installation:
             raise
         print(f"component install: done. mode={self.mode}; namespace={args.namespace}; context={kube.context}")
         self.access.report()
+
+    def roll_out(self, deployments: list[dict], existing: set[str]) -> None:
+        """Apply *deployments*, restart those that existed, and wait until each has rolled out and no pod of an
+        earlier revision is left (:func:`drain`)."""
+        args, kube = self.args, self.kube
+        kube.apply(deployments)
+        for doc in deployments:
+            if doc["metadata"]["name"] in existing:
+                kube.call(["-n", args.namespace, "rollout", "restart", "deployment/" + doc["metadata"]["name"]],
+                          capture=False)
+        for doc in deployments:
+            name = doc["metadata"]["name"]
+            try:
+                kube.wait("deployment", name, args.namespace, args.timeout)
+            except InstallError as exc:
+                raise InstallError(f"deployment/{name} did not finish rolling out within {args.timeout}s "
+                                   f"({exc})") from exc
+            drain(kube, args.namespace, name, args.timeout)
 
     def diagnostics(self) -> None:
         self.kube.call(["-n", self.args.namespace, "get", "pods,pvc"], capture=False)

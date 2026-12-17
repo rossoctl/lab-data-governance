@@ -88,6 +88,17 @@ deploy/k8s) and `--written-policies on|off`, and refuses a reinstall that would 
 overlay. Destination entries stored under a source name need a writer key of that name in
 `dg-writer-tokens` to be changed ([policy-text-rules.md](policy-text-rules.md)).
 
+Install and reinstall roll out in stages (#433 review 4, 1): the receiver (the migration), then every other
+workload but the API and OPA, each waited for with `rollout status` and until no pod of its earlier revision is
+left, Terminating ones included, and only then the API and OPA. The API is the only component that accepts and
+publishes written policies, and a released leg-ready pod still running would record a written rule's decision
+with no origin, which this release reads as the operator's (so a written `mask` would pass the gate's default
+`deny_on`), as a released verdict replica would answer it raw. A stage that does not finish within `--timeout`
+fails the install (`state=failed`), naming the workload or the old pods, with the API and OPA not applied. A
+running pod of released `main` has no written-policies setting and is read as off. With a plain `kubectl apply`,
+upgrade with written policies off, wait until no pod of the previous release is left, then switch them on
+([policy-text-rules.md](policy-text-rules.md), "Upgrading to the written-policy settings").
+
 To change a recorded shared collector or Gateway target, first uninstall with
 `--for-rossoctl --keep-data` using the original targets. Then reinstall with the
 new target options. This removes the old tee and route before replacing their

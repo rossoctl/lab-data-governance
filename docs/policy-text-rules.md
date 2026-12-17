@@ -437,6 +437,26 @@ Where it is tested:
   precedence over the overlay's own `RISK_WRITTEN_POLICIES`: when the two differ, a reinstall without the flag
   applies the recorded mode and warns, naming both values and the one that applies; pass `--written-policies
   manifests` to follow the overlay instead (#433 review 2, gap 4).
+- **The order of the rollout (#433 review 4, 1).** No pod of released dg `main` may decide or answer a verdict once a
+  written policy can be accepted. A `main` leg-ready pod (the engine's only writer of decisions) records no rule
+  origins, and this release reads a record with none as the operator's, so a written rule's `mask` would pass a gate
+  with the default `deny_on: [block]`; a `main` verdict replica answers a written rule's soft outcome raw, even from a
+  correctly attributed record. Only the API accepts and publishes written policies, so the installer applies it, and
+  OPA, whose written-mode configuration serves them, last:
+  1. the receiver, whose migrate init container takes the database to head; wait for its rollout;
+  2. every other workload (leg-ready, the verdict service, the alerts processor and the other processors); wait for
+     each `kubectl rollout status` and then until no pod of an earlier revision is left, Terminating ones included
+     (`rollout status` no longer counts a Terminating pod, which still runs through its grace period);
+  3. the API and OPA.
+
+  If step 2 does not finish within `--timeout`, the install fails (status: `state=failed`), naming the workload or
+  the old pods left, and neither the API nor OPA is applied; re-run it once they are gone. Every install and
+  reinstall runs in this order; on a fresh install there is no old pod and step 2 waits only for the rollouts.
+  **With a plain `kubectl apply`** keep the same order. The simplest way: upgrade with `RISK_WRITTEN_POLICIES: "off"`
+  first (the API then accepts and publishes no written policy, and OPA loads `/policies` as before), wait for
+  `kubectl --context "$DG_KUBE_CONTEXT" -n <ns> rollout status deployment/<name>` of every Deployment and until `kubectl --context "$DG_KUBE_CONTEXT" -n <ns> get pods` lists
+  no pod of the previous release (none `Terminating`), and only then turn the switch on (section 6). Or
+  apply everything but `40-ui.yaml`, `95-opa.yaml` and `written-policies/`, wait the same way, then apply those.
 - A destination source is its writer's own name: entries stored under another source name are changed or removed
   only by a writer whose key in `dg-writer-tokens` has that name.
 - Agent policies stored before name agents without a `:` and match no agent until written again (section 1,
