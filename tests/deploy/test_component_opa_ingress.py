@@ -344,3 +344,40 @@ def test_stock_renders_deploy_k8s_whatever_dg_k8s_dir_says(resources, tmp_path, 
         assert args.k8s_dir is None and not resources.written_policies_on(docs)
     else:
         assert args.k8s_dir == str(overlay) and resources.written_policies_on(docs)
+
+
+# --- the requested mode against every rendered consumer (#433 review 3) -------------------------------------
+
+
+def _literal_api_switch(tmp_path: Path, value: str) -> Path:
+    """An overlay whose API Deployment sets RISK_WRITTEN_POLICIES literally, not from dg-risk-settings."""
+    target = _k8s_dir(tmp_path, written=False)
+    path = target / "40-ui.yaml"
+    docs = list(yaml.safe_load_all(path.read_text()))
+    for doc in docs:
+        if doc and doc["kind"] == "Deployment":
+            for container in doc["spec"]["template"]["spec"]["containers"]:
+                for env in container.get("env", []):
+                    if env["name"] == "RISK_WRITTEN_POLICIES":
+                        env.pop("valueFrom", None)
+                        env["value"] = value
+    path.write_text(yaml.safe_dump_all(docs))
+    return target
+
+
+@pytest.mark.parametrize("for_rossoctl", [True, False], ids=["rossoctl", "standalone"])
+def test_a_render_whose_consumer_resolves_another_mode_is_refused(resources, for_rossoctl, tmp_path):
+    """An overlay sets the API's switch literally off; --written-policies on would update dg-risk-settings and leave
+    the API (and OPA, rendered for the API) off while the engine and the alerts read on: refused before any apply,
+    naming each consumer that disagrees. With the requested mode matching it renders."""
+    args = _args(for_rossoctl, _literal_api_switch(tmp_path, "off"))
+    args.written_policies, args.explicit_written_policies = "on", True
+    with pytest.raises(resources.InstallError) as refused:
+        resources.render(ROOT, args, "inst", {}, registry_delivery=False)
+    said = str(refused.value)
+    assert "disagree on the written-policies mode: dg-risk-settings installs on" in said
+    assert "data-governance-ui resolves RISK_WRITTEN_POLICIES to 'off'" in said
+    assert "opa loads /policies" in said
+    args.written_policies = "off"
+    docs, _ = resources.render(ROOT, args, "inst", {}, registry_delivery=False)
+    assert not resources.written_policies_on(docs)

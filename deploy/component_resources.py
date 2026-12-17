@@ -52,6 +52,42 @@ def written_policies_on(docs: list[dict]) -> bool:
     return False
 
 
+# The consumers of the written-policies switch (dg-risk-settings), which deploy/component.py restarts.
+CONSUMERS = (API, LEG_READY, "data-governance-risk-alerts")
+
+
+def check_rendered_mode(docs: list[dict]) -> None:
+    """Every consumer the render holds resolves ``RISK_WRITTEN_POLICIES`` to the mode the render installs (the
+    rendered ``dg-risk-settings``'s, the requested one when ``--written-policies`` is given), and OPA's policy source
+    is shaped for it (``/policies`` loaded only when off), else an :class:`InstallError` before anything is applied
+    (#433 review 3): an overlay may set a consumer's switch literally, leaving it in the other mode."""
+    settings = [doc for doc in docs if doc.get("kind") == "ConfigMap" and doc["metadata"]["name"] == RISK_SETTINGS]
+    if not settings:
+        return
+    wanted = (settings[0].get("data") or {}).get("RISK_WRITTEN_POLICIES") == "on"
+    word = {True: "on", False: "off"}
+    wrong = []
+    for doc in docs:
+        if doc.get("kind") != "Deployment":
+            continue
+        name = doc["metadata"]["name"]
+        pod = doc["spec"]["template"]["spec"]
+        if name in CONSUMERS:
+            values = [env_value(docs, env) for container in pod.get("containers", [])
+                      for env in container.get("env", []) if env.get("name") == "RISK_WRITTEN_POLICIES"]
+            got = {value == "on" for value in values} or {False}  # unset is off
+            if got != {wanted}:
+                wrong.append(f"{name} resolves RISK_WRITTEN_POLICIES to {', '.join(repr(v) for v in values) or 'unset'}")
+        elif name == "opa":
+            loads_disk = any((v.get("configMap") or {}).get("name") == "opa-policy" for v in pod.get("volumes", []))
+            if loads_disk is wanted:
+                wrong.append(f"opa {'loads' if loads_disk else 'does not load'} /policies (the opa-policy ConfigMap)")
+    if wrong:
+        raise InstallError(f"the rendered manifests disagree on the written-policies mode: {RISK_SETTINGS} installs "
+                           f"{word[wanted]}, but " + "; ".join(wrong) + ". Remove the overlay's literal setting, so "
+                           f"every consumer reads {RISK_SETTINGS}, or set it to {word[wanted]}")
+
+
 def opa_without_disk_policy(doc: dict) -> dict:
     """The OPA Deployment *doc* with no policy loaded from disk: with written policies on, dg's
     API is OPA's one policy source (it publishes the shipped and written rules together, at
@@ -263,4 +299,5 @@ def render(root: Path, args, installation: str, config: dict, *, registry_delive
         ])
     for doc in docs:
         doc["metadata"].setdefault("labels", {}).update(PART_OF | {OWNER: installation})
+    check_rendered_mode(docs)
     return docs, images

@@ -21,7 +21,8 @@ from pathlib import Path
 import yaml
 
 from component_access import Access
-from component_resources import API, OWNER, PART_OF, POSTGRES, RECORD, load_config, render, resource_key, written_policies_on
+from component_resources import (API, CONSUMERS, OWNER, PART_OF, POSTGRES, RECORD, load_config, render, resource_key,
+                                 written_policies_on)
 from image_delivery import Images, InstallError, image_name, kind_cluster_name, run
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -313,9 +314,8 @@ def installed_written_policies(kube: Kubernetes, namespace: str) -> bool:
     return False  # unset: the API's default, off
 
 
-# The three consumers that load the written-policies switch (dg-risk-settings, 38-risk-settings.yaml)
-# once, at start: the API, the risk engine and the alerts processor (#420 review 5, 3).
-CONSUMERS = (API, "data-governance-leg-ready", "data-governance-risk-alerts")
+# CONSUMERS (component_resources): the three that load the written-policies switch (dg-risk-settings,
+# 38-risk-settings.yaml) once, at start: the API, the risk engine and the alerts processor (#420 review 5, 3).
 OPA = "opa"
 OPA_INGRESS = "data-governance-opa-ingress"
 # The additive grant a plain apply uses for written policies (deploy/k8s/written-policies/
