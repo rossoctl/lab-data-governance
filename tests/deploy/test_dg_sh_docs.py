@@ -104,3 +104,26 @@ def test_playbook_documents_existing_proxy_only_contract() -> None:
     assert "authbridge-proxy" in low
     assert "never injects or replaces a sidecar" in low
     assert "fail" in low and "closed" in low
+
+
+# --- the written-policy guide's lifecycle examples (#433 review 3) -------------------------------------------
+
+
+def test_the_policy_guides_lifecycle_commands_carry_the_installation_mode() -> None:
+    """A lifecycle command on a Rossoctl-mode installation without --for-rossoctl is rejected before it acts, so
+    each reinstall and status the guide gives carries it (with the context and namespace), as cli.md says."""
+    guide = _read(REPO_ROOT / "docs" / "policy-text-rules.md")
+    joined = re.sub(r"\n\s+", " ", re.sub(r"\\\n\s*", " ", guide))  # a wrapped line, a continued one
+    commands = re.findall(r"\./deploy/dg\.sh component (?:reinstall|status)[^`\n]*", joined)
+    assert len(commands) >= 3, commands
+    for command in commands:
+        for flag in ("--for-rossoctl", "--context", "--namespace"):
+            assert flag in command, (flag, command)
+
+
+def test_the_policy_guide_says_resolve_exists_only_with_written_policies_on() -> None:
+    """`/risk/destinations/resolve` is mounted with the write routes (written policies on): the guide never promises
+    an off-mode edit there, and says where one is observed."""
+    guide = _read(REPO_ROOT / "docs" / "policy-text-rules.md")
+    assert "`/resolve` exists only with written policies on" in guide
+    assert "observe an edit in the engine's decisions" in guide

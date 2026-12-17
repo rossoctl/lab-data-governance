@@ -353,12 +353,15 @@ Endpoints: `GET /risk/destinations` lists every entry with its source; `PUT /ris
 The operator's source is the file (sentry's shipped `destinations.json`, `sentry/data/`, or
 `RISK_DESTINATIONS_SOURCE`) and is not written through the API. Written entries are stored in `destination_entries`;
 the risk engine reads them within `RISK_DESTINATIONS_TTL_SECONDS` (5) of a write. With `RISK_DESTINATIONS_SOURCE` set,
-an edit of that file reaches `/resolve` and the engine within the same TTL of reaching the file in the pod, with
-written policies off or on: the file is read again at every refresh and its entries checked again when its content
+an edit of that file reaches the engine within the same TTL of reaching the file in the pod, with written policies
+off or on, and `/resolve` too with them on. `/resolve` exists only with written policies on (the API mounts it with
+the write routes): with them off, observe an edit in the engine's decisions, the destination a new record of a call
+to that host is decided with (its risk level, its fired rules and the verdict). The file is read again at every refresh and its entries checked again when its content
 changed (compared by digest, never by its size or times, which rapid same-size edits can leave unchanged; #420 review
 5, 11; #433 review, 6; #433 review 2, 3). The TTL starts when the process can see the edit (#433 review 2, 12):
 
-- **An in-place edit** of a file the process reads is seen at once, so it reaches `/resolve` within the TTL.
+- **An in-place edit** of a file the process reads is seen at once, so it reaches the engine (and `/resolve`, with
+  written policies on) within the TTL.
 - **A ConfigMap update** reaches the pod only when the kubelet projects it into the mounted volume: after its sync
   period and its ConfigMap cache, typically up to a minute or more, before dg's TTL starts. Mount the ConfigMap as a
   directory (a `configMap` volume, `RISK_DESTINATIONS_SOURCE` naming the file inside it), never with `subPath`: a
@@ -477,8 +480,10 @@ The catalogue the API and the alerts read (`RISK_RULES_SOURCE`) is the `rules_so
 `opa-policy` ConfigMap, and with written policies off OPA's policy is that ConfigMap's `data_governance.rego`. Publish
 the operator's actual file, never sentry's shipped JSON in its place:
 
-- **With the component installer (either mode).** `./deploy/dg.sh component reinstall --namespace <ns> --no-build
-  --rules-source <catalog.json>` (or `DG_RULES_SOURCE=<catalog.json>`) compiles that file into `opa-policy` and
+- **With the component installer (either mode).** `./deploy/dg.sh component reinstall --context "$DG_KUBE_CONTEXT"
+  --namespace <ns> --for-rossoctl --no-build --rules-source <catalog.json>` (drop `--for-rossoctl` on a standalone
+  installation: a lifecycle command must carry the installation's mode, [cli.md](cli.md); or
+  `DG_RULES_SOURCE=<catalog.json>`) compiles that file into `opa-policy` and
   restarts the API, the engine, the alerts processor and OPA. It keeps the installed written-policies mode
   (#433 review 2, 8): the installer reuses the manifest overlay and the `--written-policies` it recorded, and refuses,
   before any change, a reinstall whose manifests would change the mode the installation runs (written policies
@@ -638,10 +643,11 @@ engine, the alerts processor and OPA. Name the mode on the reinstall: it is appl
 so later reinstalls keep it (#433 review 2, 8):
 
 ```sh
-# re-run the installer for that mode, in the component's context and namespace
-./deploy/dg.sh component reinstall --context "$DG_KUBE_CONTEXT" --namespace <ns> --no-build \
-    --written-policies on      # or off; add --for-rossoctl for that mode
-./deploy/dg.sh component status --context "$DG_KUBE_CONTEXT" --namespace <ns>
+# re-run the installer for that mode, in the component's context, namespace and installation mode
+# (drop --for-rossoctl on a standalone installation, in both commands)
+./deploy/dg.sh component reinstall --context "$DG_KUBE_CONTEXT" --namespace <ns> --for-rossoctl --no-build \
+    --written-policies on      # or off
+./deploy/dg.sh component status --context "$DG_KUBE_CONTEXT" --namespace <ns> --for-rossoctl
 ```
 
 When OPA is already rendered for the mode and only a consumer runs the old one, status prints its restart instead,
