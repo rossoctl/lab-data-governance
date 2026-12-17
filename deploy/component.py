@@ -271,51 +271,6 @@ WRITTEN_POLICY_CHECK = (
 )
 
 
-# Run in dg's API pod (it holds DATABASE_URL): the records the intermediate #433 build e53f09a may have
-# misclassified (data_governance/risk/origin_recovery.py; #433 review 2, 1). Read-only.
-ORIGIN_CHECK = ["python", "-m", "data_governance.risk.origin_recovery", "check"]
-
-
-def _origin_count(output: str, name: str) -> int:
-    said = [line.removeprefix(name + "=") for line in output.splitlines() if line.startswith(name + "=")]
-    if len(said) != 1 or not said[0].isdigit():
-        raise InstallError("cannot check the recorded rule origins: the API pod did not state the count")
-    return int(said[0])
-
-
-def origin_check_lines(kube: Kubernetes, args) -> list[str]:
-    """Status's report of :data:`ORIGIN_CHECK`: nothing when no record is suspect nor possible; else a warning
-    for each count, the possible one as unconfirmed (#433 review 2, gap 2), with the opt-in recovery command, in
-    the same context and namespace. Raises :class:`InstallError` when the check cannot run."""
-    output = kube.call(["-n", args.namespace, "exec", f"deployment/{API}", "--", *ORIGIN_CHECK])
-    count = _origin_count(output, "MISCLASSIFIED_WRITTEN_SUSPECTS")
-    possible = _origin_count(output, "MISCLASSIFIED_WRITTEN_POSSIBLE")
-    command = (f"  kubectl --context {kube.context} -n {args.namespace} exec deployment/{API} -- "
-               + " ".join(ORIGIN_CHECK[:-1]) + " reclassify --yes")
-    lines = []
-    if count:
-        lines += [
-            f"WARNING: rule origins: this database may hold misclassified written rules: {count} record(s) record a "
-            "namespace-qualified written rule (agent/<namespace>:<name>/<rule>), with its stored sentence, as an "
-            "operator's, as the intermediate #433 build e53f09a's migration 0037 did, or record as an operator's a "
-            "rule OPA's cached decision stated written, as 9f0950f's 0038 did. Those builds are outside the "
-            "supported upgrade set; see docs/policy-text-rules.md, \"Upgrading\". To record those rules as written, "
-            "after confirming none is an operator's rule:",
-            command,
-        ]
-    if possible:
-        lines += [
-            f"WARNING: rule origins: possible, unconfirmed misclassified written rules: {possible} record(s) record as "
-            "an operator's a namespace-qualified written-format rule with no stored sentence, or a rule outside every "
-            "written format with one, which an operator's rule with such an id and sentence also does: records written "
-            "after the upgrade whose decision was not cached are counted too, so on a clean installation these may "
-            "all be operator rules; see docs/policy-text-rules.md, \"Upgrading\". Use --include-possible only after "
-            "checking that none is an operator's rule; to record those as written too:",
-            command + " --include-possible",
-        ]
-    return lines
-
-
 def installed_written_policies(kube: Kubernetes, namespace: str) -> bool:
     """Whether the INSTALLED API runs written policies: ``RISK_WRITTEN_POLICIES`` as the live
     API Deployment gets it, from the live ConfigMap its ``configMapKeyRef`` names
@@ -958,9 +913,6 @@ class Installation:
                           "processor's, and OPA's)")
                 try:
                     check_policy(self.kube, self.args, self.saved["policy_sha256"], written=running[API])
-                    # A warning, not a failure: the records are the operator's to confirm (#433 review 2, 1).
-                    for line in origin_check_lines(self.kube, self.args):
-                        print("  " + line)
                     self.access.verify_ui()
                 except InstallError as exc:
                     print(str(exc))
