@@ -12,11 +12,12 @@ it is stored with the decision, as the sentences are (migration 0035):
   service reads.
 
 Both a JSON object of rule id to origin, or NULL: a row written before this
-migration has no origin recorded. A record with none is read by its keys' prefix, as
-the code that wrote it decided, and 0037 fills the records so (#420 review 4, 7).
-A cached decision with none is not reused
-(the engine asks OPA again), so a decision made after the upgrade always states
-its rules' origins.
+migration has no origin recorded, and is read as the operator's. The supported
+upgrade is from dg main (0033), which has no written rules, so every such row is
+an operator's decision and nothing is backfilled. (A database from a PR build of
+#419, #420 or #433 is not upgraded: it is reinstalled, docs/policy-text-rules.md.)
+A cached decision with none is not reused (the engine asks OPA again), so a
+decision made after the upgrade always states its rules' origins.
 
 Revision ID: 0036_rule_origins
 Revises: 0035_decision_sentences

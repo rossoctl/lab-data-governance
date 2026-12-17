@@ -396,44 +396,6 @@ def test_a_rule_is_told_written_by_its_origin_never_its_id(serve, configured_db)
             assert _get(base, 0, exchange=exchange).json()["verdict"] == verdict, exchange
 
 
-@pytest.mark.parametrize("rule", ["org/R1", "agent/team1:qa-bot/R1"])
-@pytest.mark.parametrize("route", ["0035 to head", "through #420's 0037"])
-def test_a_written_mask_recorded_before_0036_is_served_as_written_after_the_upgrade(serve, configured_db,
-                                                                                  monkeypatch, rule,
-                                                                                  route) -> None:
-    """#420 review 4, 7: a 0035 record holds a written mask and its sentence, and no origins. After the upgrade
-    (0036, then 0037's backfill and 0038's correction) it is served as written: a block, its outcome and its
-    sentence. #433 review, 8: so is an agent's written mask keyed by its namespace-qualified name, as dg keyed it
-    from 8b03cf3 on, at schema 0035, by either route: 0035 to head, or through #420's first 0037."""
-    from alembic import command
-
-    from data_governance.db.migrate import _alembic_config
-    from tests.db.test_rule_origins_migration import upgrade_through_420s_0037
-
-    monkeypatch.setenv("DATABASE_URL", configured_db)
-    cfg = _alembic_config()
-    command.downgrade(cfg, "0035_decision_sentences")
-    _seed(configured_db)
-    with psycopg.connect(configured_db) as conn:
-        conn.execute(
-            "INSERT INTO interaction_risk_records (interaction_id, trace_id, caller_entity_id, callee_entity_id, "
-            "version, computed_at, risk_level, enforcement_type, policy_event_count, triggered_rule_ids, "
-            "legs_evidenced, rule_sentences) VALUES (%s, %s, 'ent-caller', 'ent-callee', 1, now(), 'high', 'mask', "
-            "1, %s::text[], '{request}', %s::jsonb)",
-            (_IID, _TRACE, "{" + rule + "}", json.dumps({rule: "Personal data is masked."})))
-        conn.commit()
-    if route == "through #420's 0037":
-        upgrade_through_420s_0037(cfg, configured_db)
-    command.upgrade(cfg, "head")
-    with psycopg.connect(configured_db) as conn:
-        (origins,) = conn.execute("SELECT rule_origins FROM interaction_risk_records").fetchone()
-    assert origins == {rule: "written"}
-    with serve() as (base, _app):
-        body = _get(base, 0).json()
-    assert body["verdict"] == "block" and body["outcome"] == "mask"
-    assert body["sentences"] == ["Personal data is masked."]
-
-
 def test_a_null_origin_record_quotes_its_prefixed_rules_sentences_only(serve, configured_db) -> None:
     """#420 review 4, 7: a record with no origins quotes the sentences of its prefixed rules, read as written,
     and an operator rule's stored text never; one with origins quotes by them."""

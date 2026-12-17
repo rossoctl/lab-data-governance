@@ -228,3 +228,59 @@ def test_adoption_refuses_other_or_incomplete_schemas_without_changing_the_stamp
             conn.execute(adoption.read_text())
     with psycopg.connect(pg_dsn) as conn:
         assert conn.execute("SELECT version_num FROM alembic_version").fetchall() == [(revision,)]
+
+
+# --- the supported upgrade: dg main (0033) to head -------------------------------------------------------------
+
+_MAIN = "0033_interaction_risk_tiers"
+
+
+def test_the_migration_history_is_linear_from_main_to_head() -> None:
+    """One head, and every revision after main's has exactly one parent, ending at main's 0033."""
+    from alembic.script import ScriptDirectory
+
+    script = ScriptDirectory.from_config(_alembic_config())
+    assert len(script.get_heads()) == 1
+    after_main = []
+    for rev in script.iterate_revisions("head", _MAIN):
+        if rev.revision == _MAIN:
+            break
+        assert isinstance(rev.down_revision, str), rev.revision
+        after_main.append(rev.revision)
+    assert after_main[-1] == "0034_policy_text_rules"
+    assert after_main[0] == script.get_current_head()
+
+
+def test_upgrade_from_main_preserves_evidence_and_reads_every_record_as_the_operators(
+    pg_dsn: str, monkeypatch,
+) -> None:
+    """dg main has no written rules: its records and cached decisions reach head unchanged, with no origin
+    (NULL, the operator's) and no sentences, and the upgrade can be repeated."""
+    monkeypatch.setenv("DATABASE_URL", pg_dsn)
+    command.upgrade(_alembic_config(), _MAIN)
+    seed_evidence(pg_dsn, risk=True)
+    before = evidence_snapshot(pg_dsn, risk=True)
+    command.upgrade(_alembic_config(), "head")
+    assert_combined_schema(pg_dsn)
+    assert evidence_snapshot(pg_dsn, risk=True) == before
+    with psycopg.connect(pg_dsn) as conn:
+        for table in ("interaction_risk_records", "interaction_policy_decisions"):
+            assert conn.execute(f"SELECT rule_origins, rule_sentences FROM {table}").fetchall() == [(None, {})]
+        assert conn.execute("SELECT count(*) FROM written_rules").fetchone() == (0,)
+    command.upgrade(_alembic_config(), "head")
+    assert evidence_snapshot(pg_dsn, risk=True) == before
+
+
+def test_upgrade_sql_from_main_emits_each_schema_migration(pg_dsn: str, monkeypatch, capsys) -> None:
+    """``alembic upgrade --sql 0033:head`` (offline) emits main to head: the two tables, the two columns, and the
+    head's stamp."""
+    from alembic.script import ScriptDirectory
+
+    monkeypatch.setenv("DATABASE_URL", pg_dsn)
+    cfg = _alembic_config()
+    command.upgrade(cfg, f"{_MAIN}:head", sql=True)
+    out = capsys.readouterr().out
+    assert "CREATE TABLE written_rules" in out and "CREATE TABLE destination_entries" in out
+    assert "ADD COLUMN rule_sentences" in out and "ADD COLUMN rule_origins" in out
+    head = ScriptDirectory.from_config(cfg).get_current_head()
+    assert f"UPDATE alembic_version SET version_num='{head}'" in out
