@@ -73,7 +73,12 @@ policies it wrote and only its own destination source (`/risk/destinations/<writ
 without a valid token is refused (401). With no token in the Secret, or no Secret, every write is
 refused (403) and the API logs why; reads need no token.
 
-Upgrading: `RISK_WRITTEN_POLICIES` now lives in ConfigMap `dg-risk-settings`. If it was set with
+Upgrading: the supported upgrade is from dg `main` (alembic `0033_interaction_risk_tiers`). A database a PR
+build of #419, #420 or #433 made (its alembic version past 0033 before this release) is reinstalled, data
+included (`component uninstall` without `--keep-data`, then `install`); one whose revision is not on this
+release's chain is refused by the migrate init container and the services' start-up check, naming the revision
+([policy-text-rules.md](policy-text-rules.md), "Which databases upgrade"). `RISK_WRITTEN_POLICIES` now lives in
+ConfigMap `dg-risk-settings`. If it was set with
 `kubectl set env`, remove it first (`kubectl -n data-governance set env deploy/data-governance-ui
 RISK_WRITTEN_POLICIES-`). A reinstall applies the manifests' `dg-risk-settings` but keeps the installed
 written-policies mode: it reuses the recorded manifest overlay (`--k8s-dir`, `DG_K8S_DIR`; `stock` restores

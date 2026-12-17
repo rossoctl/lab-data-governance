@@ -220,40 +220,15 @@ the agent named `namespace/name`, the displayed form, or `namespace:name`, sentr
   `RISK_RULES_SOURCE`) is `operator`. OPA states each fired rule's origin in every decision (`rule_origins`), and dg
   stores it with the decision and the record (migration 0036). Whether a written rule fired is read from that, never
   from the id: an operator's catalogue may name a rule `org/legacy`, with written policies off or on, and its outcome is
-  answered as it is. A record that states no origin (one from before migration 0036, or one an older pod writes
-  during the rollout) was written by code that told a written rule by its id, whose complete format an operator's
-  rule could not take then, so it is read that way (#420 review 5, 9): a rule whose id is `org/<rule>` or
-  `agent/<agent>/<rule>`, `<rule>` 1 to 64 letters, digits, `.`, `_` or `-` (no `/`) and `<agent>` either spelling dg
-  stored: a bare name of the same characters, at most 253 (`agent/qa-bot/R1`), or one qualified by its Kubernetes
-  namespace, `<namespace>:<name>`, at most 185 characters in all (`agent/team1:qa-bot/R1`, written from schema 0035
-  on; #433 review, 8; #433 review 2, 10), with no `/` and no second `:`, is written (its outcome a block, its sentence quoted), any other an operator's.
-  That fails closed: an operator's `org/legacy` in such a record gates as a block, as it did then; an operator's
-  `org/platform/retention`, which no written rule could have had, keeps its outcome. Migration 0037 stores that reading in the records already there, in batches up to the highest record when it starts (so ingestion during the
-  upgrade never keeps it running; #433 review, 3), and migration 0038 corrects an installation that ran #420's first
-  0037, which read every `org/` or `agent/` id as written: a `written` origin it could have set (a fired rule's, its
-  id beginning `org/` or `agent/`) on an id outside the format above becomes `operator`, and every other origin is
-  kept, `X1` stated `written` included (#433 review, 2; #433 review 2, 2), and so is a `written` origin that the
-  interaction's latest cached decision at or before the record states `written` for that rule, which is OPA's, not a
-  misreading (overnight r2, 1; 0039 skips it too). Migration 0039 corrects a database that
-  ran #433's build `9f0950f`, whose 0037 and 0038 read a qualified agent with up to 253 characters after the
-  namespace as written: a `written` origin on a fired rule whose id begins `agent/`, has a `:` in its agent part and
-  that build's qualified shape, and whose `<namespace>:<name>` exceeds 185 characters (no written rule had one; that
-  database is stamped at 0038, so 0038 does not run there again) becomes `operator`, in batches up to the highest
-  record when it starts; a 185-character one stays written (#433 review 2, gap 3). That build's 0038 also made the
-  operator's a `written` that OPA stated on an id outside its format, which 0039 cannot tell from an operator's: see
-  "A database that ran #433's build 9f0950f" below. A database that ran the intermediate
-  #433 build `e53f09a` is outside the supported upgrade set: see "A database that ran #433's build e53f09a" below. A decision cached before
-  0036 is not reused (the engine asks OPA again). Right after an upgrade, OPA can still serve
-  the policy the previous sentry compiled, which states no origins and no `policy_revision`, until the API
-  republishes: with written policies on, its literal `block` is the decision (not cached: whatever its rules' origins,
-  a block is the verdict). So is any other outcome, an operator's `allow` under `first_fires` included, when any rule
-  it fired is written (#420 review 5, 8; #433 review, 1): each rule's origin is the one the answer states (sentry
-  stated `rule_origins` before it stated `policy_revision`, so an operator's mask stays the operator's; #433 review,
-  5), else read by the test above. Judged by its complete fired-rule list as that stored record would be, it is a
-  refusal (the gate's `block`, its outcome kept and its sentence quoted), not cached. Any other answer is deferred (the gate's
-  fallback) until then, but it never hides a refusal another question gives (overnight r2, 2): in a held call
-  whose verified flow answers so, the callee's flow is still asked, and when the full evidence answers so, the lower
-  tiers still are; a refusal either gives is the decision, its outcome and sentence kept, not cached. **One id, two rules:** a written rule whose key
+  answered as it is. A record that states no origin (one written before migration 0036, by dg `main` or by one of its pods during
+  the rollout) is the operator's: dg `main` has no written rules, and it is the only supported upgrade ("Upgrading"
+  below). A decision cached before 0036 is not reused (the engine asks OPA again). Right after the upgrade, OPA
+  still serves `main`'s policy, which states no `policy_revision` and has no written rules, until the API
+  publishes: with written policies on, its rules are the operator's, its literal `block` is the decision (not
+  cached), and any other answer is deferred (the gate's fallback) until then. It never hides a refusal another
+  question gives (overnight r2, 2): in a held call whose verified flow answers so, the callee's flow is still asked,
+  and when the full evidence answers so, the lower tiers still are; a refusal either gives is the decision, not
+  cached. **One id, two rules:** a written rule whose key
   is also an operator rule's id (an operator's `agent/team1:bot/R1` while that agent writes `R1`) is refused with a
   422 naming the id (fail closed: one id cannot name two rules of two origins); rename the operator's rule or write
   the rule under another id. Should a catalogue changed later collide with a stored write, the policy is not composed:
@@ -472,94 +447,29 @@ Where it is tested:
   namespace (...)`), and the rest follow as `rule catalogue: agent names with no namespace, 21 to 40 of N: ...`
   (#433 review, 14).
 
-### A database that ran #433's build e53f09a (#433 review 2, 1)
+### Which databases upgrade (#433 review 3)
 
-Upgrades are supported from dg `main` (0033), from #420's states (0036 and #420's 0037), and from earlier PR builds
-at schema 0035. The intermediate #433 build `e53f09a` is not among them: its migration 0037 read a 0035 written rule
-of a namespace-qualified agent, `agent/<namespace>:<name>/<rule>`, as an operator's, and neither today's 0037
-(alembic does not run a stamped revision again) nor 0038 (which changes no `operator` origin) corrects it. Such a
-record's written `mask` is answered as an operator's, without the gate's block or its sentence. dg does not guess
-which records these are on its own; it finds them, and recovers them when the operator says so.
+The supported upgrade is from dg `main`, at alembic revision `0033_interaction_risk_tiers`. The migrate init
+container (`python -m data_governance.db.migrate`) runs 0034 (`written_rules`, `destination_entries`), 0035
+(`rule_sentences`) and 0036 (`rule_origins`), and the records `main` wrote keep no origin, which is read as the
+operator's: `main` has no written rules, so nothing is backfilled.
 
-- **Identify.** `./deploy/dg.sh component status` runs a read-only check in the API pod and, when a record holds
-  one, warns `this database may hold misclassified written rules: N record(s)`. The evidence is the record itself:
-  an `operator` origin for one of its fired rules whose id has the qualified written format above, with a sentence
-  stored for that rule (`rule_sentences`, migration 0035), which a rule written from text always has and an operator's catalogue rule only when it carries a `source_text` of its own. The
-  check alone, in the API pod:
+A database made by a PR build of #419, #420 or #433 (their test installations) is **not** supported: reinstall it,
+data included (`./deploy/dg.sh component uninstall` without `--keep-data`, then `install`, with the installation's
+`--context`, `--namespace` and `--for-rossoctl`). How to tell: its alembic version was past 0033 before this
+release was installed. Read it in the API pod:
 
-  ```sh
-  kubectl --context "$DG_KUBE_CONTEXT" -n <ns> exec deployment/data-governance-ui -- \
-      python -m data_governance.risk.origin_recovery check
-  ```
-- **Recover.** Either reinstall that (test) database, or, once you have confirmed that no operator catalogue rule
-  of yours has such an id and a sentence, record those rules as written. Without `--yes` the command prints the count
-  and changes nothing; with it, it changes only those origins, in batches, and is safe to run again:
+```sh
+kubectl --context "$DG_KUBE_CONTEXT" -n <ns> exec deployment/data-governance-ui -- python -c \
+    "import os, psycopg; print(psycopg.connect(os.environ['DATABASE_URL']).execute('SELECT version_num FROM alembic_version').fetchone()[0])"
+```
 
-  ```sh
-  kubectl --context "$DG_KUBE_CONTEXT" -n <ns> exec deployment/data-governance-ui -- \
-      python -m data_governance.risk.origin_recovery reclassify --yes
-  ```
-- **Possible, unconfirmed (#433 review 2, gap 2).** The evidence above needs the stored sentence. A record can
-  hold the same `operator` origin for a fired rule with the qualified written format and no sentence stored for it
-  (a sentence that was never stored); it may be a misclassified written rule, but an operator's catalogue rule
-  with that id looks the same. `check` prints that count apart, `MISCLASSIFIED_WRITTEN_SUSPECTS=N` for the evidenced
-  set and `MISCLASSIFIED_WRITTEN_POSSIBLE=M` for this one, and status warns of it as "possible, unconfirmed".
-  Neither count includes a rule OPA itself stated `operator` for: one the interaction's latest cached decision at
-  or before the record states `operator` (overnight r1, 3), so a clean installation's operator rule with such an id
-  is not counted when its decision was cached. One whose decision was not cached (a held call's partial answer, two
-  revisions, a policy compiled before origins) is still counted as possible: records store no revision of the
-  policy that answered, so nothing tells it from a misclassified one, and on a clean installation the possible count
-  may be only operator rules. `reclassify --yes` changes only the evidenced set; use `--include-possible` only once
-  you have checked that none of the possible ones is an operator's rule, to record those as written too:
-
-  ```sh
-  kubectl --context "$DG_KUBE_CONTEXT" -n <ns> exec deployment/data-governance-ui -- \
-      python -m data_governance.risk.origin_recovery reclassify --yes --include-possible
-  ```
-
-### A database that ran #433's build 9f0950f (overnight r1, 2)
-
-0039 corrects what that build's 0037 and 0038 labelled `written` on a qualified id over 185 characters. It does not
-give back what that build's 0038 took the other way: it made `operator` every `written` origin on an id outside its
-written format, one OPA stated included. OPA states `written` for such an id only for a rule of an operator's
-catalogue that stated `rule_origin: "written"` (`X1`, say); the sentry dg pins from overnight r1 on refuses such a
-catalogue (a catalogue cannot state a rule's origin), but a database that ran 9f0950f while OPA served one keeps the
-loss, and a stored `mask` of that rule is answered as the operator's, without the gate's block. Nothing at head
-corrects it on its own.
-
-- **What status reports.** `origin_recovery check` (and status's warnings, as above) counts it from what evidence is
-  left. A suspect when the interaction's decision cache, which no migration changed, still states `written` for the
-  rule in its latest decision at or before the record (`MISCLASSIFIED_WRITTEN_SUSPECTS`); a possible, unconfirmed one
-  when no cached decision states it but a sentence is stored for the rule (`MISCLASSIFIED_WRITTEN_POSSIBLE`: a rule
-  written from text always has one, an operator's catalogue rule only with a `source_text` of its own).
-- **What it does not.** A rule with neither, no cached decision (an uncacheable answer) and no sentence, leaves no
-  evidence: its record looks exactly like an operator's rule's and is not counted. If OPA served such a catalogue
-  while that build ran, reinstall that (test) database, or reclassify its records by hand.
-- **Recover.** As for e53f09a above: `reclassify --yes` records the suspects as written, and `--include-possible` the
-  possible ones too, once you have confirmed none is an operator's rule.
-
-### On the #420 route: a `written` origin a #420 build's OPA stated (overnight r2, 1)
-
-The same loss can happen on a supported route. #420's builds, and every build before the one that refuses a
-catalogue stating a rule's origin (overnight r1, 1), compiled an operator's catalogue's `rule_origin: "written"`, so
-OPA could state `written` for a rule whose id is outside the written format (an `org/` or `agent/` id 0038 selects:
-`org/platform/retention`), or a qualified one over 185 characters (0039's). The record OPA wrote from that answer
-holds the same `written` that #420's 0037 set by prefix, and nothing in the record tells the two apart.
-
-- **What 0038 and 0039 keep.** Each first asks the decision cache, as `origin_recovery` does: an origin that the
-  interaction's latest cached decision at or before the record states `written` for that rule is OPA's, and is
-  kept, online and in the SQL `alembic upgrade --sql` emits. A cached decision made after the record is not the
-  one it came from and does not count.
-- **What they still change (the residual).** A record with a stated `written` that has no cached decision stating
-  the rule's origin (an uncacheable answer: a held call's partial answer, two revisions) is made `operator` by 0038
-  or 0039, as #420's 0037's misreading is: nothing left in the record tells it apart, and keeping every such
-  `written` would leave #420's misread operator rules gating as written blocks. Its stored `mask` is then answered
-  as the operator's, without the gate's block, until it is recovered.
-- **What status reports.** `origin_recovery check` (status's warnings) counts what evidence is left, as for 9f0950f
-  above: with a sentence stored for the rule, it is a possible, unconfirmed one (`MISCLASSIFIED_WRITTEN_POSSIBLE`),
-  recorded as written again by `reclassify --yes --include-possible` once you have confirmed none is an operator's
-  rule. With neither a cached decision nor a sentence it leaves no evidence and is not counted: if OPA served such a
-  catalogue before the upgrade, reinstall that (test) database, or reclassify its records by hand.
+- **A revision that is not on head's chain** (`0037_backfill_rule_origins`, `0038_correct_rule_origins`,
+  `0039_correct_qualified_origins`: those builds' migrations, gone from this release) is refused: the migrate init
+  container exits with `database is at alembic revision '...', which is not on this release's migration chain`
+  and the instruction to reinstall, and every service's start-up schema check says the same.
+- **0034, 0035 or 0036 from such a build** migrates, but the written rules its records hold then read as the
+  operator's (no origin): reinstall it too.
 
 ### Publishing an edited operator catalogue (#433 review, 10)
 
