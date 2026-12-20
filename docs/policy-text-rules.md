@@ -452,8 +452,8 @@ Where it is tested:
   If step 2 does not finish within `--timeout`, the install fails (status: `state=failed`), naming the workload or
   the old pods left, and neither the API nor OPA is applied; re-run it once they are gone. Every install and
   reinstall runs in this order; on a fresh install there is no old pod and step 2 waits only for the rollouts.
-  **With a plain `kubectl apply`** keep the same order, deliver the images and replace every pod yourself:
-  see "A manual upgrade with `kubectl apply`" below.
+  **With a plain `kubectl apply`** keep the same order, deliver the images and replace every pod yourself, and
+  keep the live Postgres credentials: see "A manual upgrade with `kubectl apply`" below.
 - A destination source is its writer's own name: entries stored under another source name are changed or removed
   only by a writer whose key in `dg-writer-tokens` has that name.
 - Agent policies stored before name agents without a `:` and match no agent until written again (section 1,
@@ -485,6 +485,13 @@ Where it is tested:
 - **Replaced means no pod of the previous release is left**, Terminating ones included: `rollout status` no longer
   counts a Terminating pod, which still runs through its grace period. A pod is the current release's when its
   `pod-template-hash` is that of the Deployment's one ReplicaSet with replicas wanted, after `rollout status`.
+- **Keep the live credentials: never apply `10-postgres-secret.yaml` in an upgrade.** It holds the demo placeholder
+  password (`change-me`). Applying it overwrites a generated or rotated `data-governance-postgres` Secret, while the
+  database on the retained volume still expects the real password (Postgres sets it once, when it initialises the
+  volume), so every workload then fails to connect. The component installer never applies it either: it renders no
+  Secret from the manifests (`render` in `deploy/component_resources.py` drops them) and creates its generated
+  credentials only when absent, keeping a live Secret as it is.
+
 The steps, with written policies off for the upgrade (`RISK_WRITTEN_POLICIES: "off"` in `38-risk-settings.yaml`):
 
 ```sh
@@ -493,8 +500,8 @@ k() { kubectl --context "$ctx" -n "$ns" "$@"; }
 upgraded="data-governance-receiver data-governance-interactions data-governance-classification
   data-governance-leg-ready data-governance-data-lineage data-governance-risk-trace-trigger
   data-governance-risk-alerts data-governance-label-lineage data-governance-verdict data-governance-ui opa"
-# 1. Everything.
-for f in deploy/k8s/*.yaml; do k apply -f "$f"; done
+# 1. Everything but the credential manifest.
+for f in deploy/k8s/*.yaml; do [ "${f##*/}" = 10-postgres-secret.yaml ] || k apply -f "$f"; done
 # 2. Replace every pod, changed template or not, and wait.
 for d in $upgraded; do k rollout restart deployment/$d; done
 for d in $upgraded; do k rollout status deployment/$d --timeout=300s; done
@@ -511,7 +518,7 @@ Repeat step 3 until it lists no pod; a pod it lists is of the previous release (
 hashes run together then, and every pod is listed). Only then turn written policies on (section 6).
 
 **Or the staged alternative**: with written policies on from the start, hold back the API and OPA. Apply
-everything but `40-ui.yaml`, `95-opa.yaml` and `written-policies/`, and run steps 2 and 3
+everything but `10-postgres-secret.yaml`, `40-ui.yaml`, `95-opa.yaml` and `written-policies/`, and run steps 2 and 3
 with `upgraded` naming only the workloads applied (every one above but `data-governance-ui` and `opa`): the old API
 and OPA are deliberately still running then, so a check over the whole namespace would never pass. Once that
 check lists no pod, apply `40-ui.yaml`, `95-opa.yaml` and `written-policies/`, and run steps 2 and 3 with

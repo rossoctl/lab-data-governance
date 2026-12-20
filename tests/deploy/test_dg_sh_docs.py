@@ -161,3 +161,25 @@ def test_the_manual_upgrade_delivers_the_images_restarts_every_workload_and_veri
     assert "every one above but `data-governance-ui` and `opa`" in staged
     assert 'upgraded="data-governance-ui opa"' in staged
 
+
+def test_the_manual_upgrade_keeps_the_live_postgres_secret(monkeypatch) -> None:
+    """Applying 10-postgres-secret.yaml would put the demo placeholder over generated or rotated credentials: the
+    procedure leaves it out of every apply, as the installer's render leaves every Secret out."""
+    import importlib
+    import types
+
+    text = _manual_upgrade()
+    assert "never apply `10-postgres-secret.yaml` in an upgrade" in text
+    assert '[ "${f##*/}" = 10-postgres-secret.yaml ] || k apply -f "$f"' in text
+    assert "everything but `10-postgres-secret.yaml`, `40-ui.yaml`" in text
+    guide = _read(REPO_ROOT / "docs" / "policy-text-rules.md")
+    assert "apply everything but `40-ui.yaml`, `95-opa.yaml` and `written-policies/`" not in guide
+    # The reason given holds: the installer renders no Secret from the manifests.
+    monkeypatch.syspath_prepend(str(REPO_ROOT / "deploy"))
+    resources = importlib.import_module("component_resources")
+    args = types.SimpleNamespace(
+        k8s_dir=None, namespace="data-governance", for_rossoctl=False, image_repo="localhost/dg", image_tag="t",
+        gateway_namespace="gw", gateway_name="gw", ui_hostname="dg.example", collector_namespace="rossoctl-system",
+        telemetry_namespace=["team1"], storage_size="1Gi", storage_class=None)
+    docs, _ = resources.render(REPO_ROOT, args, "id", {}, registry_delivery=True)
+    assert not [doc for doc in docs if doc["kind"] == "Secret"]
