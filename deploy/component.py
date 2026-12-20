@@ -21,8 +21,8 @@ from pathlib import Path
 import yaml
 
 from component_access import Access
-from component_resources import (API, CONSUMERS, OWNER, PART_OF, POSTGRES, RECORD, load_config, render, resource_key,
-                                 written_policies_on)
+from component_resources import (API, CONSUMERS, LEG_READY, OWNER, PART_OF, POSTGRES, RECORD, load_config, render,
+                                 resource_key, written_policies_on)
 from image_delivery import Images, InstallError, image_name, kind_cluster_name, run
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -411,6 +411,31 @@ def running_written_policies(kube: Kubernetes, namespace: str, deployment_name: 
 # attributed record. Neither may still run when the first written policy can be accepted.
 PUBLISHERS = (API, OPA)
 REVISION = "deployment.kubernetes.io/revision"
+
+# The decision workloads (#433 review 5, 1): the Deployments whose process computes, records or reads decisions or
+# their rule origins, by the module each runs (a stock Deployment's whose module references data_governance.risk):
+# leg-ready (the engine's only caller), the trace trigger (it recomputes a trace's rollup), the alerts processor
+# and the verdict service (they read the outcomes), and the API; and OPA, which answers decisions itself. A
+# released one left running beside the new API and OPA is the hazard the staged rollout drains, so one installed
+# but missing from the render is refused (Installation.check_decision_workloads).
+DECISION_MODULES = {
+    "data_governance.processors.leg_ready": LEG_READY,
+    "data_governance.processors.risk.trace_trigger": "data-governance-risk-trace-trigger",
+    "data_governance.processors.risk.alerts": "data-governance-risk-alerts",
+    "data_governance.risk.api.verdict_app": "data-governance-verdict",
+    "data_governance.api": API,
+}
+DECISION_WORKLOADS = (*DECISION_MODULES.values(), OPA)
+
+
+def runs_decision_module(deployment: dict) -> bool:
+    """Whether a container of *deployment* runs one of :data:`DECISION_MODULES` (``python -m <module>``)."""
+    spec = ((deployment.get("spec") or {}).get("template") or {}).get("spec") or {}
+    for container in spec.get("containers") or []:
+        argv = [*(container.get("command") or []), *(container.get("args") or [])]
+        if any(word in DECISION_MODULES for word in argv):
+            return True
+    return False
 
 
 def drain(kube: Kubernetes, namespace: str, name: str, seconds: int) -> None:
@@ -919,10 +944,53 @@ class Installation:
                 f"{word[installed]} (dg-risk-settings), and {source} say {word[rendered]}. Pass --written-policies "
                 f"{word[installed]} to keep the installed mode, or --written-policies {word[rendered]} to change it")
 
+    def check_decision_workloads(self) -> None:
+        """Refuse, before anything is applied or the inventory replaced, an install whose render leaves out a
+        decision workload that is installed (#433 review 5, 1). The staged rollout upgrades and drains only what
+        the render holds; ``kubectl apply`` prunes nothing, so a left-out one would keep its previous release's
+        replicas (and Service) beside the new API and OPA, and the new inventory would no longer list it.
+
+        Installed means live, or listed by the saved inventory: a Deployment named as one of
+        :data:`DECISION_WORKLOADS`, or one owned by this installation that runs a :data:`DECISION_MODULES` module
+        (an earlier overlay may have renamed it). One is removed only when its Deployment and every pod of it
+        (``app.kubernetes.io/name``, Terminating ones included) are gone. Refusing, not deleting: an overlay that
+        drops a workload may be a mistake, and deleting a gate's verdict service is an outage the operator
+        should choose."""
+        args, kube = self.args, self.kube
+        rendered = {doc["metadata"]["name"] for doc in self.docs if doc["kind"] == "Deployment"}
+        candidates = {name for name in DECISION_WORKLOADS}
+        candidates |= {item["name"] for item in self.saved.get("inventory", [])
+                       if item.get("kind") == "Deployment" and item.get("name") in DECISION_WORKLOADS}
+        owned = kube.call(["-n", args.namespace, "get", "deployments", "-l", f"{OWNER}={self.id}", "-o", "json"],
+                          json_output=True)
+        candidates |= {item["metadata"]["name"] for item in owned.get("items", []) if runs_decision_module(item)}
+        problems, names = [], []
+        for name in sorted(candidates - rendered):
+            if kube.get("deployment", name, args.namespace):
+                problems.append(f"deployment/{name} is installed")
+                names.append(name)
+                continue
+            pods = kube.call(["-n", args.namespace, "get", "pods", "-l", f"app.kubernetes.io/name={name}",
+                              "-o", "json"], json_output=True).get("items", [])
+            if pods:
+                problems.append(f"deployment/{name} is deleted but its pods remain ("
+                                + ", ".join(sorted("pod/" + pod["metadata"]["name"] for pod in pods)) + ")")
+                names.append(name)
+        if problems:
+            raise InstallError(
+                "the manifests to install leave out a decision workload that is still in the cluster: "
+                + "; ".join(problems) + ". Its previous release would keep deciding or answering verdicts beside "
+                "the new API and OPA, which an upgrade neither replaces nor drains. Nothing was applied and the "
+                "installation record is unchanged. Either include it in the manifests (--k8s-dir), or remove it "
+                f"explicitly (kubectl -n {args.namespace} --context {kube.context} delete deployment,service "
+                f"--ignore-not-found {' '.join(names)}, then wait until no pod labelled app.kubernetes.io/name="
+                "<that name> is left) and re-run")
+
     def install(self) -> None:
         args, kube = self.args, self.kube
         self.check_mode()
         existing = self.preflight()
+        self.check_decision_workloads()
         images = Images(kube, kind_cluster=args.kind_cluster, tool=args.container_tool,
                         no_build=args.no_build, push=args.push)
         if not args.no_build:

@@ -93,7 +93,12 @@ workload but the API and OPA, each waited for with `rollout status` and until no
 left, Terminating ones included, and only then the API and OPA. The API is the only component that accepts and
 publishes written policies, and a released leg-ready pod still running would record a written rule's decision
 with no origin, which this release reads as the operator's (so a written `mask` would pass the gate's default
-`deny_on`), as a released verdict replica would answer it raw. A stage that does not finish within `--timeout`
+`deny_on`), as a released verdict replica would answer it raw. Before anything is applied, a reinstall whose
+manifests leave out a decision workload that is still installed (leg-ready, the verdict service, the alerts
+processor, the trace trigger, the API or OPA, found by name, by the saved inventory, or as an owned Deployment
+running one of their modules) is refused, naming it, with the installation record unchanged (#433 review 5, 1):
+`kubectl apply` prunes nothing, so its previous release would keep running unseen. Include it in the overlay, or
+delete its Deployment and Service and wait until its pods are gone, then re-run. A stage that does not finish within `--timeout`
 fails the install (`state=failed`), naming the workload or the old pods, with the API and OPA not applied. A
 running pod of released `main` has no written-policies setting and is read as off. With a plain `kubectl apply`,
 upgrade with written policies off, wait until no pod of the previous release is left, then switch them on
