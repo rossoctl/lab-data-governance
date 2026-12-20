@@ -189,7 +189,17 @@ elif args[0] == "patch":
     state[key(args[1], args[2])].setdefault("data", {}).update(patch.get("data", {}))
     save()
 elif args[0] == "delete":
-    state.pop(key(args[1], args[2]), None)
+    # Garbage collection, as Kubernetes' (background propagation): what the deleted object owns goes too, and
+    # what that owns (a Deployment's ReplicaSets and their pods, a CronJob's Jobs and theirs).
+    gone = [key(args[1], args[2])]
+    while gone:
+        deleted = gone.pop()
+        if state.pop(deleted, None) is None:
+            continue
+        kind, ns, name = deleted.split("/", 2)
+        gone += [held for held, obj in state.items() if held.split("/", 2)[1] == ns
+                 and any((ref.get("kind"), ref.get("name")) == (kind, name)
+                         for ref in (obj.get("metadata") or {}).get("ownerReferences") or [])]
     save()
 elif args[0] == "exec" and "RISK_WRITTEN_POLICIES_ON=" in args[-1]:
     # dg's own check, run in the pod: data_governance.risk.config.WRITTEN_POLICIES, the value exactly
