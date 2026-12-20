@@ -1,11 +1,12 @@
-"""An upgrade whose manifests leave out an installed decision workload is refused (#433 review 5, 1).
+"""An upgrade whose manifests leave out an installed workload that may decide is refused (#433 review 5, 1).
 
 The staged rollout drains the workloads the new render holds. One it leaves out (an overlay without
 45-verdict.yaml, say) keeps its released replicas and Service: ``kubectl apply`` prunes nothing, and the saved
 inventory would lose it. A released verdict replica answers a written mask raw, a released leg-ready pod writes
 records with no rule origins. So before the API and OPA are applied, and before the inventory is replaced, every
-decision writer or reader installed (live, or in the saved inventory) must be in the render or be gone, its
-Deployment and pods. Drives the real dg.sh against the process-boundary fake kubectl."""
+workload installed (in the saved inventory, or labelled as this installation's or a legacy one's) must be in the
+render, be gone (it and its pods), or be a stock workload known not to decide (component.NON_DECIDING). Nothing
+is recognised by the command it runs. Drives the real dg.sh against the process-boundary fake kubectl."""
 from __future__ import annotations
 
 import importlib
@@ -104,38 +105,213 @@ def test_a_pod_left_by_a_deleted_deployment_is_not_yet_removed(sandbox, tmp_path
     assert sandbox.state()[RECORD] == before
 
 
-def test_a_renamed_decision_workload_is_found_by_what_it_runs(sandbox, tmp_path):
-    """An owned Deployment under another name (an earlier overlay's) that runs the verdict service counts too."""
-    _released(sandbox)
+V = "data-governance-verdict"
+
+
+def _record(state) -> dict:
+    return json.loads(state[RECORD]["data"]["installation.json"])
+
+
+def _set_record(state, data):
+    state[RECORD]["data"]["installation.json"] = json.dumps(data)
+
+
+def _copy(sandbox, src, new, *, kind="Deployment", mutate=None, inventory=False, unlabel=False):
+    """Add a live copy of stock Deployment *src* as *kind*/*new* (an earlier overlay's renamed workload), with
+    a ready pod; listed in the saved inventory with *inventory*; with no installer label at all with *unlabel*."""
     state = sandbox.state()
-    renamed = json.loads(json.dumps(state[f"Deployment/{NS}/data-governance-verdict"]))
-    renamed["metadata"]["name"] = "team-verdict"
-    state[f"Deployment/{NS}/team-verdict"] = renamed
+    doc = json.loads(json.dumps(state[f"Deployment/{NS}/{src}"]))
+    doc["kind"], doc["metadata"]["name"] = kind, new
+    if unlabel:
+        for labels in (doc["metadata"]["labels"], doc["spec"]["template"]["metadata"]["labels"]):
+            labels.pop(OWNER_LABEL, None)
+            labels.pop("app.kubernetes.io/part-of", None)
+    if mutate:
+        mutate(doc)
+    state[f"{kind}/{NS}/{new}"] = doc
+    state[f"Pod/{NS}/{new}-0"] = {"apiVersion": "v1", "kind": "Pod", "metadata": {
+        "name": f"{new}-0", "namespace": NS, "labels": {"app.kubernetes.io/name": new},
+        "ownerReferences": [{"kind": kind, "name": new, "controller": True}]}, "status": {"phase": "Running"}}
+    if inventory:
+        data = _record(state)
+        data["inventory"].append({"apiVersion": "apps/v1", "kind": kind, "name": new, "namespace": NS})
+        _set_record(state, data)
     sandbox.write(state)
-    result = sandbox.run("component", "reinstall", "--no-build", "--written-policies", "on", "--timeout", "5")
+
+
+def _plain_reinstall(sandbox, *extra):
+    start = len(_calls(sandbox))
+    result = sandbox.run("component", "reinstall", "--no-build", "--written-policies", "on", "--timeout", "5", *extra)
+    return result, _calls(sandbox)[start:]
+
+
+def _refused(sandbox, before, result, calls, workload):
     said = result.stdout + result.stderr
     assert result.returncode != 0, said
-    assert "deployment/team-verdict" in said, said
+    assert workload in said and "include it in the manifests" in said, said
+    assert not [c for c in calls if c["args"][0] == "apply"], said
+    after = sandbox.state()
+    assert after[RECORD] == before[RECORD]
+    assert after[f"Deployment/{NS}/{API}"] == before[f"Deployment/{NS}/{API}"]
+    assert after[f"Deployment/{NS}/{OPA}"] == before[f"Deployment/{NS}/{OPA}"]
 
 
-def test_the_decision_workloads_are_the_stock_deployments_whose_process_reads_risk(monkeypatch):
-    """Derived from the code: a stock Deployment counts when the module it runs references data_governance.risk
-    (the engine, its rules or its verdict API), and OPA, which answers decisions itself."""
+OWNER_LABEL = "data-governance.io/installation"
+
+
+def test_an_owned_renamed_workload_is_refused_whatever_it_runs(sandbox, tmp_path):
+    """An owned Deployment under another name (an earlier overlay's), its module hidden behind a shell."""
+    _released(sandbox)
+    def wrap(doc):
+        for container in doc["spec"]["template"]["spec"]["containers"]:
+            if container.get("command"):
+                container["command"] = ["sh", "-c", "exec " + " ".join(container["command"])]
+    _copy(sandbox, V, "team-verdict", mutate=wrap)
+    before = sandbox.state()
+    result, calls = _plain_reinstall(sandbox)
+    _refused(sandbox, before, result, calls, "deployment/team-verdict")
+
+
+@pytest.mark.parametrize("form", ["sh", "args", "uvicorn"])
+def test_a_renamed_verdict_the_inventory_lists_is_refused_in_any_command_form(sandbox, form):
+    """A 0033 overlay named the verdict team-verdict (the saved inventory lists it in place of the stock one)
+    and starts it in another form than ``python -m <module>``; the stock upgrade leaves it out."""
+    _released(sandbox)
+    def command(doc):
+        for container in doc["spec"]["template"]["spec"]["containers"]:
+            if container.get("command"):
+                if form == "sh":
+                    container["command"] = ["sh", "-c", "exec python -m data_governance.risk.api.verdict_app"]
+                elif form == "args":
+                    container["command"] = ["python"]
+                    container["args"] = ["-m", "data_governance.risk.api.verdict_app:main"]
+                else:
+                    container["command"] = ["uvicorn", "data_governance.risk.api.verdict_app:app"]
+    _copy(sandbox, V, "team-verdict", mutate=command)
+    state = sandbox.state()
+    for key in [k for k in state if k == f"Deployment/{NS}/{V}" or k.startswith((f"ReplicaSet/{NS}/{V}-",
+                                                                                   f"Pod/{NS}/{V}-"))]:
+        state.pop(key)
+    data = _record(state)
+    for item in data["inventory"]:
+        if item["kind"] == "Deployment" and item["name"] == V:
+            item["name"] = "team-verdict"
+    _set_record(state, data)
+    sandbox.write(state)
+    before = sandbox.state()
+    result, calls = _plain_reinstall(sandbox)
+    _refused(sandbox, before, result, calls, "deployment/team-verdict")
+    assert "team-verdict" in [i["name"] for i in _record(sandbox.state())["inventory"]]
+
+
+def test_a_renamed_opa_the_inventory_lists_is_refused(sandbox):
+    """OPA runs no dg module at all: only the inventory (here, with no installer label) tells it is ours."""
+    _released(sandbox)
+    _copy(sandbox, OPA, "team-opa", inventory=True, unlabel=True)
+    before = sandbox.state()
+    result, calls = _plain_reinstall(sandbox)
+    _refused(sandbox, before, result, calls, "deployment/team-opa")
+
+
+def test_an_unlabelled_renamed_copy_the_inventory_lists_is_refused(sandbox):
+    """An --adopt-existing legacy install's renamed verdict, with no installer label, that the inventory lists."""
+    _released(sandbox)
+    _copy(sandbox, V, "team-verdict", inventory=True, unlabel=True)
+    before = sandbox.state()
+    result, calls = _plain_reinstall(sandbox)
+    _refused(sandbox, before, result, calls, "deployment/team-verdict")
+
+
+def test_a_legacy_unowned_workload_is_refused(sandbox):
+    """A legacy (part-of data-governance, no ownership label) renamed verdict the inventory does not list: what
+    --adopt-existing would adopt, so it counts as this installation's."""
+    _released(sandbox)
+    _copy(sandbox, V, "team-verdict", mutate=lambda doc: doc["metadata"]["labels"].pop(OWNER_LABEL))
+    before = sandbox.state()
+    result, calls = _plain_reinstall(sandbox, "--adopt-existing")
+    _refused(sandbox, before, result, calls, "deployment/team-verdict")
+
+
+def test_a_statefulset_running_the_verdict_is_refused(sandbox):
+    _released(sandbox)
+    _copy(sandbox, V, "team-verdict-sts", kind="StatefulSet")
+    before = sandbox.state()
+    result, calls = _plain_reinstall(sandbox)
+    _refused(sandbox, before, result, calls, "statefulset/team-verdict-sts")
+
+
+def test_the_pods_of_a_deleted_statefulset_are_found_by_their_owner(sandbox):
+    """Its pods carry no stock name label: the controller's owner reference still ties them to it."""
+    _released(sandbox)
+    _copy(sandbox, V, "team-verdict-sts", kind="StatefulSet", inventory=True)
+    state = sandbox.state()
+    state.pop(f"StatefulSet/{NS}/team-verdict-sts")
+    state[f"Pod/{NS}/team-verdict-sts-0"]["metadata"]["labels"] = {"app": "team"}
+    state[f"Pod/{NS}/team-verdict-sts-0"]["metadata"]["deletionTimestamp"] = "2026-12-20T00:00:00Z"
+    sandbox.write(state)
+    before = sandbox.state()
+    result, calls = _plain_reinstall(sandbox)
+    _refused(sandbox, before, result, calls, "pod/team-verdict-sts-0")
+
+
+def test_a_render_with_a_statefulset_running_the_verdict_is_refused(sandbox, tmp_path):
+    """The staged rollout drains Deployments only: a render that runs the verdict as a StatefulSet is refused."""
+    _released(sandbox)
+    target = _overlay(tmp_path, "45-verdict.yaml")
+    docs = list(yaml.safe_load_all((ROOT / "deploy/k8s/45-verdict.yaml").read_text()))
+    for doc in docs:
+        if doc and doc["kind"] == "Deployment":
+            doc["kind"] = "StatefulSet"
+            doc["spec"]["serviceName"] = V
+            doc["spec"].pop("strategy", None)
+    (target / "45-verdict.yaml").write_text(yaml.safe_dump_all([d for d in docs if d]))
+    before = sandbox.state()
+    start = len(_calls(sandbox))
+    result = sandbox.run("component", "reinstall", "--no-build", "--written-policies", "on", "--timeout", "5",
+                         "--k8s-dir", str(target))
+    said = result.stdout + result.stderr
+    assert result.returncode != 0, said
+    assert f"StatefulSet/{V}" in said and "only Deployments" in said, said
+    assert not [c for c in _calls(sandbox)[start:] if c["args"][0] == "apply"], said
+    assert sandbox.state()[RECORD] == before[RECORD]
+
+
+def test_an_omitted_non_deciding_stock_workload_still_proceeds(sandbox, tmp_path):
+    """Label lineage decides nothing: leaving it out proceeds as before (it keeps running, unmanaged, and the
+    new inventory no longer lists it)."""
+    name = "data-governance-label-lineage"
+    _released(sandbox)
+    result = sandbox.run("component", "reinstall", "--no-build", "--written-policies", "on", "--timeout", "5",
+                         "--k8s-dir", str(_overlay(tmp_path, "93-label-lineage.yaml")))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert name not in [item["name"] for item in _record(sandbox.state())["inventory"]]
+
+
+def test_the_non_deciding_workloads_are_the_stock_ones_whose_process_reads_no_decision(monkeypatch):
+    """Derived from the code and the manifests: a stock workload running ``python -m <module>`` decides when the
+    module references data_governance.risk (the engine, its rules or its verdict API) or the decision table;
+    OPA answers decisions itself; Postgres stores records and answers nothing. The rest are NON_DECIDING."""
     monkeypatch.syspath_prepend(str(ROOT / "deploy"))
     component = importlib.import_module("component")
-    expected = {OPA}
+    stock, deciding = set(), {("Deployment", OPA)}
     for path in sorted((ROOT / "deploy/k8s").glob("*.yaml")):
         for doc in yaml.safe_load_all(path.read_text()):
-            if not doc or doc.get("kind") != "Deployment":
+            if not doc or doc.get("kind") not in component.WORKLOAD_KINDS:
                 continue
+            workload = (doc["kind"], doc["metadata"]["name"])
+            stock.add(workload)
             for container in doc["spec"]["template"]["spec"]["containers"]:
                 command = container.get("command") or []
                 if command[:2] != ["python", "-m"]:
+                    assert workload in {("Deployment", OPA), ("StatefulSet", "data-governance-postgres")}, workload
                     continue
                 module = ROOT / command[2].replace(".", "/")
                 files = list(module.rglob("*.py")) if module.is_dir() else [module.with_suffix(".py")]
-                if any(re.search(r"data_governance\.risk\b", f.read_text()) for f in files):
-                    expected.add(doc["metadata"]["name"])
-    assert set(component.DECISION_WORKLOADS) == expected
-    assert {"data-governance-leg-ready", "data-governance-verdict", "data-governance-risk-alerts",
-            "data-governance-risk-trace-trigger", API} <= expected
+                if any(re.search(r"data_governance\.risk\b|policy_decisions", f.read_text()) for f in files):
+                    deciding.add(workload)
+    assert component.NON_DECIDING == stock - deciding
+    assert {name for _, name in component.NON_DECIDING} == {
+        "data-governance-receiver", "data-governance-interactions", "data-governance-classification",
+        "data-governance-data-lineage", "data-governance-label-lineage", "data-governance-postgres"}
+    assert {("Deployment", n) for n in ("data-governance-leg-ready", V, "data-governance-risk-alerts",
+                                        "data-governance-risk-trace-trigger", API, OPA)} <= deciding

@@ -21,7 +21,7 @@ from pathlib import Path
 import yaml
 
 from component_access import Access
-from component_resources import (API, CONSUMERS, LEG_READY, OWNER, PART_OF, POSTGRES, RECORD, load_config, render,
+from component_resources import (API, CONSUMERS, OWNER, PART_OF, POSTGRES, RECORD, load_config, render,
                                  resource_key, written_policies_on)
 from image_delivery import Images, InstallError, image_name, kind_cluster_name, run
 
@@ -412,30 +412,41 @@ def running_written_policies(kube: Kubernetes, namespace: str, deployment_name: 
 PUBLISHERS = (API, OPA)
 REVISION = "deployment.kubernetes.io/revision"
 
-# The decision workloads (#433 review 5, 1): the Deployments whose process computes, records or reads decisions or
-# their rule origins, by the module each runs (a stock Deployment's whose module references data_governance.risk):
-# leg-ready (the engine's only caller), the trace trigger (it recomputes a trace's rollup), the alerts processor
-# and the verdict service (they read the outcomes), and the API; and OPA, which answers decisions itself. A
-# released one left running beside the new API and OPA is the hazard the staged rollout drains, so one installed
-# but missing from the render is refused (Installation.check_decision_workloads).
-DECISION_MODULES = {
-    "data_governance.processors.leg_ready": LEG_READY,
-    "data_governance.processors.risk.trace_trigger": "data-governance-risk-trace-trigger",
-    "data_governance.processors.risk.alerts": "data-governance-risk-alerts",
-    "data_governance.risk.api.verdict_app": "data-governance-verdict",
-    "data_governance.api": API,
-}
-DECISION_WORKLOADS = (*DECISION_MODULES.values(), OPA)
+# The workload kinds the installer checks a render against what is installed (#433 review 5, 1).
+WORKLOAD_KINDS = ("Deployment", "StatefulSet", "DaemonSet")
+
+# The stock workloads known NOT to compute, record or read decisions or their rule origins (#433 review 5, 1;
+# re-derived from the code and the manifests by tests/deploy/test_component_omitted_decision_workload.py): the
+# receiver (OTLP ingest and the migration), interactions, classification, data lineage and label lineage, none of
+# whose modules references data_governance.risk or the decision tables, and Postgres, which stores records but
+# answers no gate. Every other workload, whatever it runs (the API, OPA, leg-ready, the verdict service, the alerts
+# processor, the trace trigger, and any renamed or unknown one), may decide or answer verdicts, so one that is
+# installed but missing from the render is refused (Installation.check_decision_workloads). The shared Rossoctl
+# collector lives in its own namespace and is never in the inventory, so it is outside the check altogether.
+NON_DECIDING = frozenset({
+    ("Deployment", "data-governance-receiver"),
+    ("Deployment", "data-governance-interactions"),
+    ("Deployment", "data-governance-classification"),
+    ("Deployment", "data-governance-data-lineage"),
+    ("Deployment", "data-governance-label-lineage"),
+    ("StatefulSet", POSTGRES),
+})
 
 
-def runs_decision_module(deployment: dict) -> bool:
-    """Whether a container of *deployment* runs one of :data:`DECISION_MODULES` (``python -m <module>``)."""
-    spec = ((deployment.get("spec") or {}).get("template") or {}).get("spec") or {}
-    for container in spec.get("containers") or []:
-        argv = [*(container.get("command") or []), *(container.get("args") or [])]
-        if any(word in DECISION_MODULES for word in argv):
-            return True
-    return False
+def _pods_of(pods: list[dict], kind: str, name: str) -> list[str]:
+    """The names of the *pods* that belong to workload *kind*/*name*, once the workload itself is gone (and its
+    selector with it): its controller's owner reference (the StatefulSet or DaemonSet itself, or a Deployment's
+    ReplicaSet ``<name>-<pod-template-hash>``), or the stock ``app.kubernetes.io/name`` label."""
+    found = []
+    for pod in pods:
+        meta = pod.get("metadata") or {}
+        labels = meta.get("labels") or {}
+        owners = {(ref.get("kind"), ref.get("name")) for ref in meta.get("ownerReferences") or []}
+        if (labels.get("app.kubernetes.io/name") == name or (kind != "Deployment" and (kind, name) in owners)
+                or (kind == "Deployment" and "pod-template-hash" in labels
+                    and ("ReplicaSet", f"{name}-{labels['pod-template-hash']}") in owners)):
+            found.append(meta["name"])
+    return sorted(found)
 
 
 def drain(kube: Kubernetes, namespace: str, name: str, seconds: int) -> None:
@@ -944,50 +955,76 @@ class Installation:
                 f"{word[installed]} (dg-risk-settings), and {source} say {word[rendered]}. Pass --written-policies "
                 f"{word[installed]} to keep the installed mode, or --written-policies {word[rendered]} to change it")
 
+    def check_render_workloads(self) -> None:
+        """Refuse, before anything is read or applied, a render holding a StatefulSet or DaemonSet other than
+        Postgres (#433 review 5, 1): the staged rollout rolls out and drains, before the API and OPA, only
+        Deployments, so one running a decision module would keep a previous release's pods deciding beside them,
+        and the installer does not tell by its command which ones do."""
+        unstaged = sorted(f"{doc['kind']}/{doc['metadata']['name']}" for doc in self.docs
+                          if doc["kind"] in {"StatefulSet", "DaemonSet"}
+                          and (doc["kind"], doc["metadata"]["name"]) != ("StatefulSet", POSTGRES))
+        if unstaged:
+            raise InstallError(
+                f"the manifests to install hold {', '.join(unstaged)}: the installer rolls out and drains, before "
+                "the API and OPA, only Deployments (and the Postgres StatefulSet), so a previous release of it "
+                "could keep deciding or answering verdicts. Nothing was applied and the installation record is "
+                "unchanged. Run it as a Deployment in the manifests (--k8s-dir)")
+
     def check_decision_workloads(self) -> None:
         """Refuse, before anything is applied or the inventory replaced, an install whose render leaves out a
-        decision workload that is installed (#433 review 5, 1). The staged rollout upgrades and drains only what
-        the render holds; ``kubectl apply`` prunes nothing, so a left-out one would keep its previous release's
-        replicas (and Service) beside the new API and OPA, and the new inventory would no longer list it.
+        workload that is installed and may decide (#433 review 5, 1). The staged rollout upgrades and drains only
+        what the render holds; ``kubectl apply`` prunes nothing, so a left-out one would keep its previous
+        release's replicas (and Service) beside the new API and OPA, and the new inventory would no longer list it.
 
-        Installed means live, or listed by the saved inventory: a Deployment named as one of
-        :data:`DECISION_WORKLOADS`, or one owned by this installation that runs a :data:`DECISION_MODULES` module
-        (an earlier overlay may have renamed it). One is removed only when its Deployment and every pod of it
-        (``app.kubernetes.io/name``, Terminating ones included) are gone. Refusing, not deleting: an overlay that
-        drops a workload may be a mistake, and deleting a gate's verdict service is an outage the operator
-        should choose."""
+        No workload is recognised by what it runs (a shell wrapper, ``args`` or another server hides a module).
+        Installed means a Deployment, StatefulSet or DaemonSet in the namespace that the saved inventory lists, or
+        that carries this installation's ownership label, or a legacy one labelled ``app.kubernetes.io/part-of:
+        data-governance`` with no ownership label (what ``--adopt-existing`` adopts). Each the render leaves out is
+        refused unless it is one of :data:`NON_DECIDING`, by kind and name. A workload with none of those labels
+        that the inventory does not list either cannot be told from someone else's, and is not seen. One is
+        removed only when the workload and every pod of it (:func:`_pods_of`, Terminating ones included) are gone.
+        Refusing, not deleting: an overlay that drops a workload may be a mistake, and deleting a gate's verdict
+        service is an outage the operator should choose. (A render's own StatefulSets and DaemonSets:
+        :meth:`check_render_workloads`.)"""
         args, kube = self.args, self.kube
-        rendered = {doc["metadata"]["name"] for doc in self.docs if doc["kind"] == "Deployment"}
-        candidates = {name for name in DECISION_WORKLOADS}
-        candidates |= {item["name"] for item in self.saved.get("inventory", [])
-                       if item.get("kind") == "Deployment" and item.get("name") in DECISION_WORKLOADS}
-        owned = kube.call(["-n", args.namespace, "get", "deployments", "-l", f"{OWNER}={self.id}", "-o", "json"],
-                          json_output=True)
-        candidates |= {item["metadata"]["name"] for item in owned.get("items", []) if runs_decision_module(item)}
+        rendered = {(doc["kind"], doc["metadata"]["name"]) for doc in self.docs if doc["kind"] in WORKLOAD_KINDS}
+        candidates = {(item["kind"], item["name"]) for item in self.saved.get("inventory", [])
+                      if item.get("kind") in WORKLOAD_KINDS and item.get("namespace", args.namespace) == args.namespace}
+        for kind in WORKLOAD_KINDS:
+            for selector in (f"{OWNER}={self.id}", "app.kubernetes.io/part-of=data-governance"):
+                live = kube.call(["-n", args.namespace, "get", kind.lower() + "s", "-l", selector, "-o", "json"],
+                                 json_output=True)
+                candidates |= {(kind, item["metadata"]["name"]) for item in live.get("items", [])
+                               if (item["metadata"].get("labels") or {}).get(OWNER) in {self.id, None}}
+        left_out = sorted(candidates - rendered - NON_DECIDING)
+        if not left_out:
+            return
+        pods = kube.call(["-n", args.namespace, "get", "pods", "-o", "json"], json_output=True).get("items", [])
         problems, names = [], []
-        for name in sorted(candidates - rendered):
-            if kube.get("deployment", name, args.namespace):
-                problems.append(f"deployment/{name} is installed")
-                names.append(name)
+        for kind, name in left_out:
+            workload = f"{kind.lower()}/{name}"
+            if kube.get(kind.lower(), name, args.namespace):
+                problems.append(f"{workload} is installed")
+                names.append(workload)
                 continue
-            pods = kube.call(["-n", args.namespace, "get", "pods", "-l", f"app.kubernetes.io/name={name}",
-                              "-o", "json"], json_output=True).get("items", [])
-            if pods:
-                problems.append(f"deployment/{name} is deleted but its pods remain ("
-                                + ", ".join(sorted("pod/" + pod["metadata"]["name"] for pod in pods)) + ")")
-                names.append(name)
+            remaining = _pods_of(pods, kind, name)
+            if remaining:
+                problems.append(f"{workload} is deleted but its pods remain ("
+                                + ", ".join("pod/" + pod for pod in remaining) + ")")
+                names.append(workload)
         if problems:
+            services = " ".join(f"service/{name.split('/', 1)[1]}" for name in names)
             raise InstallError(
-                "the manifests to install leave out a decision workload that is still in the cluster: "
-                + "; ".join(problems) + ". Its previous release would keep deciding or answering verdicts beside "
+                "the manifests to install leave out a workload that is still in the cluster and may decide or "
+                "answer verdicts: " + "; ".join(problems) + ". Its previous release would keep running beside "
                 "the new API and OPA, which an upgrade neither replaces nor drains. Nothing was applied and the "
                 "installation record is unchanged. Either include it in the manifests (--k8s-dir), or remove it "
-                f"explicitly (kubectl -n {args.namespace} --context {kube.context} delete deployment,service "
-                f"--ignore-not-found {' '.join(names)}, then wait until no pod labelled app.kubernetes.io/name="
-                "<that name> is left) and re-run")
+                f"explicitly (kubectl -n {args.namespace} --context {kube.context} delete --ignore-not-found "
+                f"{' '.join(names)} {services}, then wait until no pod of it is left) and re-run")
 
     def install(self) -> None:
         args, kube = self.args, self.kube
+        self.check_render_workloads()
         self.check_mode()
         existing = self.preflight()
         self.check_decision_workloads()

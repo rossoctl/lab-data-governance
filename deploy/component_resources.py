@@ -264,7 +264,8 @@ def render(root: Path, args, installation: str, config: dict, *, registry_delive
                 if type(replicas) is not int or replicas < 1 or (meta["name"] not in multi and replicas != 1):
                     raise InstallError(f"unsupported replica count for {meta['name']} (singleton processors must stay at 1)")
                 doc["spec"]["replicas"] = replicas
-            if doc["kind"] == "StatefulSet":
+            # Postgres's claim; an install refuses any other StatefulSet (component.check_render_workloads).
+            if doc["kind"] == "StatefulSet" and doc["spec"].get("volumeClaimTemplates"):
                 claim = doc["spec"]["volumeClaimTemplates"][0]
                 claim["metadata"].setdefault("labels", {}).update(PART_OF | {OWNER: installation})
                 claim["spec"]["resources"]["requests"]["storage"] = args.storage_size

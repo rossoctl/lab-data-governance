@@ -32,7 +32,8 @@ aliases = {
     "secret": "Secret", "secrets": "Secret", "pvc": "PersistentVolumeClaim",
     "storageclasses": "StorageClass", "storageclass": "StorageClass",
     "deployment": "Deployment", "deployments": "Deployment",
-    "statefulset": "StatefulSet", "service": "Service", "gateway": "Gateway",
+    "statefulset": "StatefulSet", "statefulsets": "StatefulSet", "daemonset": "DaemonSet", "daemonsets": "DaemonSet",
+    "service": "Service", "gateway": "Gateway",
     "pod": "Pod", "pods": "Pod", "replicaset": "ReplicaSet", "replicasets": "ReplicaSet", "rs": "ReplicaSet",
     "networkpolicy": "NetworkPolicy", "networkpolicies": "NetworkPolicy",
 }
