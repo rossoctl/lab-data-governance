@@ -31,6 +31,7 @@ import logging
 import threading
 from typing import Any
 
+from sentry.data_rules.written import AGENT_NAME_FORM, agent_name_ok
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 from starlette.responses import Response
@@ -88,13 +89,15 @@ def _write_owned(body: dict, *, writer: str, scope_kind: str, agent_name: str) -
 
 
 def _write_errors(body: dict, writer: str, scope_kind: str, agent_name: str, known: list[str]) -> list[str]:
-    """The write check's reasons for *body* (sentry's ``check_write``: shape, schema, scope), but
-    those already in *known*; nothing is composed, published or stored."""
-    try:
-        written.check_write({**body, "writer": writer}, scope_kind=scope_kind, agent_name=agent_name)
-    except written.WriteRefused as exc:
-        return [e for e in exc.errors if e not in known]
-    return []
+    """The reasons a write refuses *body* (:func:`written.refusals`: the write check's, shape,
+    schema, scope, and the compile stage's for the rules that pass it, a rule id clashing with the
+    catalogue's, say; overnight r3, 2), but those already in *known*; nothing is published or
+    stored. Checked as :data:`_NO_AGENT` (no agent known), only the compile checks that do not
+    depend on the scope run: a key made from the stand-in names no rule the request named
+    (#433 review 3)."""
+    return [e for e in written.refusals({**body, "writer": writer}, scope_kind=scope_kind, agent_name=agent_name,
+                                        scope_known=agent_name != _NO_AGENT)
+            if e not in known]
 
 
 async def _body(request: Request) -> Any:
@@ -111,9 +114,9 @@ def _refused(errors: list[str]) -> Response:
     return Response(json.dumps({**body, "errors": errors}), status_code=422, media_type="application/json")
 
 
-def _scope_agent(body: Any) -> str:
-    """The agent a write's own scope names, stored (``namespace:name``), or ``""`` when it names
-    none, or one that is no workload identity."""
+def _named_scope_agent(body: Any) -> str:
+    """The agent a write's own scope names, stored (``namespace:name``), whatever its length, or
+    ``""`` when it names none, or one that is no workload identity."""
     scope = body.get("scope") if isinstance(body, dict) else None
     named = scope.get("processing_agents") if isinstance(scope, dict) else None
     if not (isinstance(named, list) and len(named) == 1 and isinstance(named[0], str)):
@@ -121,6 +124,14 @@ def _scope_agent(body: Any) -> str:
     namespace, separator, name = named[0].partition(agents.SEPARATOR)  # as stored_body left it
     found = agents.identity(namespace, name) if separator else agents.UNKNOWN_AGENT
     return "" if found == agents.UNKNOWN_AGENT else found
+
+
+def _scope_agent(body: Any) -> str:
+    """:func:`_named_scope_agent`, when it is an agent name a write can have (sentry's length-aware
+    ``agent_name_ok``), else ``""``: an overlength scope agent is no agent known, so a rule's own
+    agent errors are still named and no mismatch with it is made up (#433 review 2, 11)."""
+    found = _named_scope_agent(body)
+    return found if agent_name_ok(found) else ""
 
 
 # The agent an agent's write is checked as when neither its path nor its scope names a valid one:
@@ -139,18 +150,43 @@ def _submitted_scope_errors(body: dict) -> list[str]:
     if set(scope) != {"kind", "processing_agents"} or not (isinstance(named, list) and len(named) == 1):
         return ['scope: an agent\'s write names its one agent, {"kind": "agent", "processing_agents": '
                 '["<namespace>/<name>"]}']
+    found = _named_scope_agent(body)
+    if found and not agent_name_ok(found):
+        return [f"scope.processing_agents[0]: {found[:200]!r} is not an agent name ({AGENT_NAME_FORM})"]
     return []
 
 
-def _checked_without_agent(body: dict) -> dict:
-    """*body* as checked when no valid agent is known (:data:`_NO_AGENT`): its scope that
-    agent's, and no rule's ``processing_agents``, which the scope sets and nothing can check."""
-    rules = body.get("rules")
+def _names_one_agent(agents_field: Any) -> bool:
+    """Whether a rule's ``processing_agents`` has the one shape an agent's scope can set,
+    ``[{"agent_name": "<agent>"}]``: what remains to check is only which agent it names."""
+    return (isinstance(agents_field, list) and len(agents_field) == 1 and isinstance(agents_field[0], dict)
+            and set(agents_field[0]) == {"agent_name"} and isinstance(agents_field[0]["agent_name"], str))
+
+
+def _checked_without_agent(body: dict) -> tuple[dict, list[str]]:
+    """*body* as checked when no valid agent is known (:data:`_NO_AGENT`), its scope that
+    agent's, and the reasons a rule's ``processing_agents`` is wrong for every scope. Only the
+    comparison with an agent no one knows is skipped: a rule's ``processing_agents`` of the one
+    shape a scope sets, naming an agent name (sentry's ``agent_name_ok``), names that agent;
+    one naming something that is no agent name (overlength, malformed) is reported as such
+    (#433 review, 12); any other shape (an explicit null, an object where a list is required,
+    two agents, ...) is kept, so the write check reports it (#420 review 5, 13)."""
+    rules, errors = body.get("rules"), []
     if isinstance(rules, list):
-        rules = [{k: v for k, v in r.items() if k != "processing_agents"} if isinstance(r, dict) else r
-                 for r in rules]
-    return {**body, "scope": {"kind": written.AGENT, "processing_agents": [_NO_AGENT]},
-            **({"rules": rules} if rules is not None else {})}
+        checked = []
+        for i, rule in enumerate(rules):
+            named = rule.get("processing_agents") if isinstance(rule, dict) else None
+            if not _names_one_agent(named):
+                checked.append(rule)
+                continue
+            name = named[0]["agent_name"]
+            if not agent_name_ok(name):
+                errors.append(f"rules[{i}].processing_agents[0].agent_name: {name[:200]!r} is not an agent name "
+                              f"({AGENT_NAME_FORM})")
+            checked.append({**rule, "processing_agents": [{"agent_name": _NO_AGENT}]})
+        rules = checked
+    return ({**body, "scope": {"kind": written.AGENT, "processing_agents": [_NO_AGENT]},
+             **({"rules": rules} if rules is not None else {})}, errors)
 
 
 async def _put_rules(request: Request, scope_kind: str, agent_name: str = "",
@@ -182,7 +218,8 @@ async def _put_rules(request: Request, scope_kind: str, agent_name: str = "",
         # agent no write can name, so an error of the scope never hides a rule's.
         errors += [e for e in _submitted_scope_errors(body) if e not in errors]
         checked_as = _scope_agent(body)
-        checked = body if checked_as else _checked_without_agent(body)
+        checked, own = (body, []) if checked_as else _checked_without_agent(body)
+        errors += [e for e in own if e not in errors]
         return _refused(errors + await run_in_threadpool(_write_errors, checked, writer, written.AGENT,
                                                          checked_as or _NO_AGENT, errors))
     try:

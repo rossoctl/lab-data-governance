@@ -560,6 +560,31 @@ def test_policy_helper_refresh_preserves_ownership_and_custom_namespace(sandbox)
     assert current["data"]["external-key"] == "preserve"
 
 
+def test_policy_helper_compiles_and_publishes_one_read_of_the_catalogue(sandbox, tmp_path):
+    """#433 review 2, gap 1: the helper reads the operator's catalogue once. The file is swapped for another valid
+    catalogue right after the compile, and the ConfigMap's rules_source.json still compiles to its bundled module."""
+    from sentry.data_rules.rego import compile_policy
+
+    shipped = Path(subprocess.run([sys.executable, "-c", "from importlib import resources; "
+                                   "print(resources.files('sentry.data') / 'rules_source.json')"],
+                                  text=True, capture_output=True, check=True).stdout.strip())
+    first, second = tmp_path / "operator.json", tmp_path / "second.json"
+    catalogue = json.loads(shipped.read_text())
+    catalogue["rules"][0]["rule_decision"]["explanation"] = "The operator's first catalogue."
+    first.write_text(json.dumps(catalogue))
+    catalogue["rules"][0]["rule_decision"]["explanation"] = "A second catalogue, swapped in after the compile."
+    second.write_text(json.dumps(catalogue))
+    python = sandbox.tool("swapping-python", f'"{sys.executable}" "$@"; status=$?\n'
+                          'if [[ "$*" == *compile_bundle* ]]; then cp "$SWAP_WITH" "$SWAP_TARGET"; fi\nexit $status\n')
+    result = sandbox.run_helper(ROOT / "deploy/create-opa-configmap.sh", str(first), PYTHON=python,
+                                SWAP_WITH=str(second), SWAP_TARGET=str(first))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert first.read_text() == second.read_text()  # the swap happened
+    data = sandbox.state()["ConfigMap/data-governance/opa-policy"]["data"]
+    assert "first catalogue" in data["rules_source.json"]
+    assert compile_policy(json.loads(data["rules_source.json"]), validate=True).strip() == data["data_governance.rego"].strip()
+
+
 def test_status_rejects_zero_required_replicas_and_policy_catalog_drift(sandbox):
     sandbox.install()
     state = sandbox.state()

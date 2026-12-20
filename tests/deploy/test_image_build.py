@@ -642,3 +642,13 @@ def test_the_sentry_upgrade_procedure_names_both_pins() -> None:
     text = (REPO_ROOT / "docs" / "DEVELOPMENT.md").read_text()
     procedure = text[text.index("To move dg onto a newer") :].split("\n- ", 1)[0]
     assert "pyproject.toml" in procedure and "deploy/requirements-installer.txt" in procedure, procedure
+
+
+def test_the_comment_beside_the_runtime_pin_points_to_the_upgrade_procedure() -> None:
+    """#420 review 5, 7: the comment beside `rev` sends a maintainer to DEVELOPMENT.md's procedure, which moves both
+    pins, and never says to change `rev` alone."""
+    text = (REPO_ROOT / "pyproject.toml").read_text()
+    comment = text[text.index("# sentry from the public repo") : text.index("\n[tool.uv.sources]")]
+    assert "docs/DEVELOPMENT.md" in comment and "deploy/requirements-installer.txt" in comment, comment
+    assert "To move dg onto a newer" in (REPO_ROOT / "docs" / "DEVELOPMENT.md").read_text()
+    assert "change\n# `rev` and re-sync" not in comment

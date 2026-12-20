@@ -17,8 +17,13 @@ for option in ("--context", "-n", "--namespace"):
         if option != "--context":
             namespace = args[index + 1]
         del args[index:index + 2]
+# An apply's log line names what it applied (Kind/name), so a test can tell the order workloads were applied in.
+stdin = sys.stdin.read() if args and args[0] == "apply" else None
+entry = {"args": args, "namespace": namespace}
+if stdin is not None:
+    entry["applied"] = [f"{doc['kind']}/{doc['metadata']['name']}" for doc in yaml.safe_load_all(stdin) if doc]
 with Path(os.environ["KUBECTL_LOG"]).open("a") as output:
-    output.write(json.dumps({"args": args, "namespace": namespace}) + "\n")
+    output.write(json.dumps(entry) + "\n")
 path = Path(os.environ["KUBE_STATE"])
 state = json.loads(path.read_text())
 aliases = {
@@ -27,8 +32,12 @@ aliases = {
     "secret": "Secret", "secrets": "Secret", "pvc": "PersistentVolumeClaim",
     "storageclasses": "StorageClass", "storageclass": "StorageClass",
     "deployment": "Deployment", "deployments": "Deployment",
-    "statefulset": "StatefulSet", "service": "Service", "gateway": "Gateway",
-    "pod": "Pod", "pods": "Pod",
+    "statefulset": "StatefulSet", "statefulsets": "StatefulSet", "daemonset": "DaemonSet", "daemonsets": "DaemonSet",
+    "service": "Service", "gateway": "Gateway",
+    "pod": "Pod", "pods": "Pod", "replicaset": "ReplicaSet", "replicasets": "ReplicaSet", "rs": "ReplicaSet",
+    "replicationcontroller": "ReplicationController", "replicationcontrollers": "ReplicationController",
+    "job": "Job", "jobs": "Job", "cronjob": "CronJob", "cronjobs": "CronJob",
+    "networkpolicy": "NetworkPolicy", "networkpolicies": "NetworkPolicy",
 }
 
 
@@ -39,6 +48,9 @@ def key(kind, name, ns=namespace):
 
 def save():
     path.write_text(json.dumps(state))
+
+
+REVISION = "deployment.kubernetes.io/revision"
 
 
 def start_pod(deployment):
@@ -56,9 +68,22 @@ def start_pod(deployment):
                 value = ((state.get(key("ConfigMap", ref["name"], ns)) or {}).get("data") or {}).get(ref["key"])
                 if value is not None:
                     env[var["name"]] = value
-    labels = (template.get("metadata") or {}).get("labels", {})
+    # A new revision, as the Deployment controller makes on each rollout: its ReplicaSet, labelled with the
+    # template's hash, owned by the Deployment and annotated with the revision, whose pod replaces the last one.
+    annotations = deployment["metadata"].setdefault("annotations", {})
+    revision = str(int(annotations.get(REVISION, "0")) + 1)
+    annotations[REVISION] = revision
+    digest = hashlib.sha256((json.dumps(template, sort_keys=True) + revision).encode()).hexdigest()[:10]
+    labels = dict((template.get("metadata") or {}).get("labels", {})) | {"pod-template-hash": digest}
+    state[key("ReplicaSet", f"{name}-{digest}", ns)] = {
+        "apiVersion": "apps/v1", "kind": "ReplicaSet",
+        "metadata": {"name": f"{name}-{digest}", "namespace": ns, "labels": labels,
+                     "annotations": {REVISION: revision},
+                     "ownerReferences": [{"kind": "Deployment", "name": name, "controller": True}]}}
     state[key("Pod", name + "-pod", ns)] = {
-        "apiVersion": "v1", "kind": "Pod", "metadata": {"name": name + "-pod", "namespace": ns, "labels": labels},
+        "apiVersion": "v1", "kind": "Pod", "metadata": {
+            "name": name + "-pod", "namespace": ns, "labels": labels,
+            "ownerReferences": [{"kind": "ReplicaSet", "name": f"{name}-{digest}", "controller": True}]},
         "status": {"phase": "Running", "conditions": [{"type": "Ready", "status": "True"}]}, "fakeEnv": env}
 
 
@@ -85,7 +110,8 @@ elif args[:2] == ["config", "view"]:
 elif args[0] == "get":
     if os.environ.get("GET_FAILS") == "1":
         fail("The connection to the server was refused")
-    kind = aliases.get(args[1].lower(), args[1])
+    kinds = [aliases.get(each.lower(), each) for each in args[1].split(",")]
+    kind = kinds[0]
     name = args[2] if len(args) > 2 and not args[2].startswith("-") else None
     if name:
         obj = state.get(key(kind, name))
@@ -96,10 +122,11 @@ elif args[0] == "get":
                 print(json.dumps(obj))
     else:
         selector = dict(pair.split("=", 1) for pair in args[args.index("-l") + 1].split(",")) if "-l" in args else {}
-        print(json.dumps({"items": [value for name, value in state.items() if name.startswith(kind + "/")
+        # Several kinds at once (``get deployments,pods``) list as one List, as kubectl's does.
+        print(json.dumps({"items": [value for name, value in state.items() if name.split("/", 1)[0] in kinds
                                     and selector.items() <= value.get("metadata", {}).get("labels", {}).items()]}))
 elif args[0] == "apply":
-    docs = [doc for doc in yaml.safe_load_all(sys.stdin.read()) if doc]
+    docs = [doc for doc in yaml.safe_load_all(stdin) if doc]
     if os.environ.get("FAIL_APPLY") == "1":
         fail("fixture admission rejected manifest")
     for doc in docs:
@@ -117,6 +144,9 @@ elif args[0] == "apply":
                    "spec": claim["spec"], "status": {"phase": "Pending" if os.environ.get("FAIL_PVC") == "1" else "Bound"}}
             state.setdefault(key(pvc["kind"], pvc["metadata"]["name"], ns), pvc)
         previous = state.get(key(kind, name, ns), {})
+        if kind == "Deployment" and REVISION in (previous.get("metadata", {}).get("annotations") or {}):
+            # The controller's revision annotation survives an apply that does not state it.
+            doc["metadata"].setdefault("annotations", {})[REVISION] = previous["metadata"]["annotations"][REVISION]
         doc["metadata"]["labels"] = previous.get("metadata", {}).get("labels", {}) | doc["metadata"].get("labels", {})
         state[key(kind, name, ns)] = doc
     for doc in docs:
@@ -127,10 +157,21 @@ elif args[:2] == ["rollout", "status"]:
     if os.environ.get("FAIL_ROLLOUT") in {args[2], args[2].split("/")[-1]}:
         fail("fixture rollout timed out (migration or pod startup failed)")
 elif args[:2] == ["rollout", "restart"]:
-    deployment = state.get(key("Deployment", args[2].split("/")[-1]))
-    if deployment is not None:
-        start_pod(deployment)
-        save()
+    # Every deployment named, as kubectl restarts each.
+    for named in (a for a in args[2:] if a.startswith("deployment/")):
+        deployment = state.get(key("Deployment", named.split("/")[-1]))
+        if deployment is not None:
+            start_pod(deployment)
+    save()
+elif args[:2] == ["wait", "--for=delete"]:
+    # Each named pod goes, as a Terminating pod does at the end of its grace period, but one marked fakeStuck,
+    # which outlives the timeout.
+    for named in (a for a in args[2:] if a.startswith("pod/")):
+        pod = state.get(key("Pod", named.removeprefix("pod/")))
+        if pod is not None and pod.get("fakeStuck"):
+            fail(f"error: timed out waiting for the condition on pods/{named.removeprefix('pod/')}")
+        state.pop(key("Pod", named.removeprefix("pod/")), None)
+    save()
 elif args[0] == "label":
     label, value = args[3].split("=", 1)
     state[key(args[1], args[2])]["metadata"].setdefault("labels", {})[label] = value
@@ -148,13 +189,45 @@ elif args[0] == "patch":
     state[key(args[1], args[2])].setdefault("data", {}).update(patch.get("data", {}))
     save()
 elif args[0] == "delete":
-    state.pop(key(args[1], args[2]), None)
+    # Garbage collection, as Kubernetes' (background propagation): what the deleted object owns goes too, and
+    # what that owns (a Deployment's ReplicaSets and their pods, a CronJob's Jobs and theirs).
+    gone = [key(args[1], args[2])]
+    while gone:
+        deleted = gone.pop()
+        if state.pop(deleted, None) is None:
+            continue
+        kind, ns, name = deleted.split("/", 2)
+        gone += [held for held, obj in state.items() if held.split("/", 2)[1] == ns
+                 and any((ref.get("kind"), ref.get("name")) == (kind, name)
+                         for ref in (obj.get("metadata") or {}).get("ownerReferences") or [])]
     save()
-elif args[0] == "exec" and "RISK_WRITTEN_POLICIES=" in args[-1]:
+elif args[0] == "exec" and "RISK_WRITTEN_POLICIES_ON=" in args[-1]:
+    # dg's own check, run in the pod: data_governance.risk.config.WRITTEN_POLICIES, the value exactly
+    # (unset or empty is "off"), never stripped.
     pod = state.get(key("Pod", args[1].removeprefix("pod/")))
     if pod is None:
         fail("pod not found: " + args[1])
-    print("RISK_WRITTEN_POLICIES=" + pod["fakeEnv"].get("RISK_WRITTEN_POLICIES", ""))
+    if os.environ.get("FAIL_MODE_EXEC") == "1":
+        fail("error: unable to upgrade connection: container not found")
+    if "fakeConfig" in pod:
+        # A pod of another release (released dg main's, 0033): the probe the installer sent runs for real, in
+        # a python whose data_governance.risk.config is that release's module (the pod's fakeConfig source;
+        # None for no such module), so what it prints, or how it fails, is what that pod's would.
+        import subprocess
+        import tempfile
+        with tempfile.TemporaryDirectory() as image:
+            package = Path(image) / "data_governance" / "risk"
+            package.mkdir(parents=True)
+            (package.parent / "__init__.py").write_text("")
+            (package / "__init__.py").write_text("")
+            if pod["fakeConfig"] is not None:
+                (package / "config.py").write_text(pod["fakeConfig"])
+            done = subprocess.run([sys.executable, "-S", "-c", args[-1]], cwd=image, text=True, capture_output=True,
+                                  env={"PYTHONPATH": image, "PYTHONDONTWRITEBYTECODE": "1"})
+        sys.stdout.write(done.stdout)
+        sys.stderr.write(done.stderr)
+        sys.exit(done.returncode)
+    print("RISK_WRITTEN_POLICIES_ON=" + ("1" if (pod["fakeEnv"].get("RISK_WRITTEN_POLICIES") or "off") == "on" else "0"))
 elif args[0] == "exec":
     if os.environ.get("FAIL_POLICY") == "1":
         fail("OPA has no compiled policy or decision")

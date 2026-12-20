@@ -16,9 +16,10 @@ in force: no shipped catalogue rule, no other scenario's.
 
 sentry runs the same scenarios against its own compiler and OPA
 (``tests/data_rules/test_policy_text_scenarios.py``); this is the same check through
-dg's pipeline, from the same fixture: sentry's ``tests/fixtures/policy_text/scenarios.json``,
-byte for byte (agents as dg stores them, ``team1:<agent>``; :func:`_http_body` puts them in the
-HTTP form). Every scenario's expected output is a write dg's endpoint takes (each ``_put`` asserts
+dg's pipeline, from the same fixture: the one the pinned sentry ships
+(``sentry.data_rules.policy_text.load_scenarios()``, ``sentry/data/policy_text/scenarios.json``;
+#433 review, 7), so the two suites can never drift (agents as dg stores them, ``team1:<agent>``;
+:func:`_http_body` puts them in the HTTP form). Every scenario's expected output is a write dg's endpoint takes (each ``_put`` asserts
 its 200), and one sentry's checker passes, which holds an output to the write's check first.
 """
 
@@ -28,7 +29,6 @@ import subprocess
 import sys
 import uuid
 from collections.abc import Iterator
-from pathlib import Path
 
 import psycopg
 import pytest
@@ -44,7 +44,7 @@ from data_governance.risk.rules import written
 
 pytestmark = pytest.mark.opa
 
-FIXTURE = policy_text.load_fixture(Path(__file__).parent / "fixtures" / "policy_text" / "scenarios.json")
+FIXTURE = policy_text.load_scenarios()
 SCENARIOS = FIXTURE["scenarios"]
 
 
@@ -177,9 +177,16 @@ def test_every_agent_the_scenarios_name_is_a_workload_identity():
         assert stored["scope"] == scenario["scope"] and stored["rules"] == scenario["expected_rules"], scenario["id"]
 
 
+def test_the_scenarios_are_the_pinned_sentrys_own():
+    """#433 review, 7: dg reads the scenarios from the pinned sentry package and keeps no copy that could drift."""
+    from pathlib import Path
+
+    assert FIXTURE == policy_text.load_scenarios() and len(SCENARIOS) == 46
+    assert not list(Path(__file__).parents[2].rglob("scenarios.json")), "a copy of sentry's scenarios in dg's tests"
+
+
 def test_the_fixture_names_each_agent_as_dg_stores_it():
-    """#420 review 3, 11: one fixture with sentry's (tests/fixtures/policy_text/scenarios.json at the pinned
-    sentry commit: sentry does not ship it, so change both together, byte for byte). Every agent is
+    """#420 review 3, 11: one fixture with sentry's, the one the pinned sentry ships (#433 review, 7). Every agent is
     ``team1:<agent>``, so sentry's checker and split read the names dg stores, and dg's endpoint takes them as
     they are (#420 review 4, 8)."""
     named = set(FIXTURE["environment"]["agents"])

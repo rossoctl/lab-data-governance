@@ -6,9 +6,13 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+from importlib import resources
 from pathlib import Path
 
-FIXTURE = Path(__file__).parent / "fixtures" / "policy_text" / "scenarios.json"
+from sentry.data_rules import policy_text
+
+# The scenarios the pinned sentry ships (#433 review, 7), as a file the command reads.
+FIXTURE = Path(str(resources.files("sentry.data") / policy_text.SCENARIOS))
 
 
 def _run(*args: str) -> subprocess.CompletedProcess:

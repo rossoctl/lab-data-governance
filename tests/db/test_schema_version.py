@@ -154,6 +154,30 @@ class TestCheckSchemaVersionRed:
         assert stale in message
         assert schema_version.compiled_head() in message
 
+    def test_a_pr_builds_revision_says_to_reinstall(self, configured_pool: str) -> None:
+        """#433 review 3, A5: a revision that is not on this release's chain (a PR build's 0037, gone) is refused
+        with the instruction to reinstall, never to migrate."""
+        with db.transaction() as tx:
+            tx.execute("UPDATE alembic_version SET version_num = %s", ("0037_backfill_rule_origins",))
+        with pytest.raises(schema_version.SchemaVersionMismatch) as exc_info:
+            schema_version.check_schema_version()
+        message = str(exc_info.value)
+        assert "'0037_backfill_rule_origins', which is not on this release's migration chain" in message
+        assert "Reinstall this database" in message and "0033_interaction_risk_tiers" in message
+        assert "Run `python -m data_governance.db.migrate`" not in message
+
+    def test_a_later_releases_revision_is_refused_without_the_reinstall(self, configured_pool: str) -> None:
+        """Loop 2, round 1: a revision off this chain that no PR build wrote (a newer release migrated the database,
+        then the image was rolled back) is refused, but never told to drop its data."""
+        with db.transaction() as tx:
+            tx.execute("UPDATE alembic_version SET version_num = %s", ("0040_a_later_release",))
+        with pytest.raises(schema_version.SchemaVersionMismatch) as exc_info:
+            schema_version.check_schema_version()
+        message = str(exc_info.value)
+        assert "'0040_a_later_release', which is not on this release's migration chain" in message
+        assert "newer than this image" in message and "the data is kept" in message
+        assert "Reinstall this database" not in message and "--keep-data" not in message
+
     def test_raises_with_actionable_message_when_table_empty(
         self, configured_pool: str
     ) -> None:

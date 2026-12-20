@@ -59,3 +59,12 @@ def test_the_api_mounts_the_writer_tokens() -> None:
     assert "subPath" not in mount, "a subPath mount never sees an added writer or a rotated token"
     (volume,) = [v for v in pod["volumes"] if v["name"] == "writer-tokens"]
     assert volume["secret"] == {"secretName": "dg-writer-tokens", "optional": True}
+
+
+def test_the_switch_s_comment_changes_the_mode_with_an_explicit_written_policies() -> None:
+    """#433 review 3, P3: a plain reinstall keeps the installed mode (or is refused), so the comment beside the switch
+    gives the reinstall with an explicit --written-policies, and names `manifests` for an overlay's edit."""
+    header = "".join(line.removeprefix("# ").removeprefix("#") + " " for line in
+                     (K8S / "38-risk-settings.yaml").read_text().splitlines() if line.startswith("#"))
+    assert "component reinstall --namespace <ns> --no-build --written-policies on" in header
+    assert "--written-policies manifests" in header

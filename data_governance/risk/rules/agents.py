@@ -25,7 +25,7 @@ import re
 from typing import Any
 
 __all__ = ["SEPARATOR", "UNKNOWN_AGENT", "AgentNameRefused", "identity", "service_identity", "stored",
-           "presented", "stored_body", "presented_body", "bare_names"]
+           "presented", "stored_body", "presented_body", "bare_names", "catalogue_bare_names"]
 
 #: Between the namespace and the name in a stored agent name. The one place the encoding is chosen.
 SEPARATOR = ":"
@@ -179,4 +179,24 @@ def bare_names(rows: list[tuple[str, str, Any]]) -> list[str]:
             unless = rule.get("unless") if isinstance(rule, dict) else None
             names = unless.get("processing_agents") if isinstance(unless, dict) else None
             found.extend(name for name in names or [] if bare(name))
+    return sorted(set(found))
+
+
+def catalogue_bare_names(source: Any) -> list[str]:
+    """The agent names in an operator's catalogue envelope (*source*: ``RISK_RULES_SOURCE``'s JSON, or the
+    shipped one) that are no workload identity (no ``:``): a rule's ``processing_agents[].agent_name`` or
+    ``unless.processing_agents[]``. The engine names a flow's agents ``namespace:name`` with written policies
+    off or on, so such a condition compiles and silently matches no agent (#420 review 5, 12)."""
+    found: list[str] = []
+    rules = source.get("rules") if isinstance(source, dict) else None
+    for rule in rules if isinstance(rules, list) else []:
+        if not isinstance(rule, dict):
+            continue
+        for agent in rule.get("processing_agents") or []:
+            name = agent.get("agent_name") if isinstance(agent, dict) else None
+            if isinstance(name, str) and SEPARATOR not in name:
+                found.append(name)
+        unless = rule.get("unless")
+        names = unless.get("processing_agents") if isinstance(unless, dict) else None
+        found.extend(n for n in names or [] if isinstance(n, str) and SEPARATOR not in n)
     return sorted(set(found))

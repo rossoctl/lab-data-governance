@@ -363,7 +363,7 @@ def test_the_sentences_quoted_are_the_ones_that_decided_not_the_latest_policy(se
 
     old = _interaction_id(_TRACE, "00000000000000aa")
     _seed(configured_db, iid=old, exchange="00000000000000aa")
-    _write_record(configured_db, iid=old, enforcement="mask", rules="{org/R1}")  # no sentences stored (0035)
+    _write_record(configured_db, iid=old, enforcement="block", rules="{org/R1}")  # no sentences stored (0035)
     with serve() as (base, _app):
         body = _get(base, 0, exchange="00000000000000aa").json()
     assert body["verdict"] == "block" and "sentences" not in body
@@ -371,15 +371,15 @@ def test_the_sentences_quoted_are_the_ones_that_decided_not_the_latest_policy(se
 
 def test_a_rule_is_told_written_by_its_origin_never_its_id(serve, configured_db) -> None:
     """#420 review 3, 12: an operator's rule named org/legacy keeps its mask; a written rule whose key is
-    anything blocks. #420 review 4, 7: a record stating no origins (NULL: an older pod's during a rollout, after
-    the migrations) is read by its keys' prefix, as the code that wrote it decided, so it fails closed: a prefixed
-    rule blocks, its sentence is quoted, and an unprefixed rule answers its own outcome."""
+    anything blocks. #433 review 3, A2: a record stating no origins (NULL: from before 0036, dg main's, which has
+    no written rules) is the operator's whatever its ids: each rule answers its own outcome."""
     _seed(configured_db)
     cases = [("00000000000000b1", "{org/legacy}", {"org/legacy": "operator"}, "mask"),
              ("00000000000000b2", "{DG-001}", {"DG-001": "written"}, "block"),
-             ("00000000000000b3", "{org/R1}", None, "block"),
+             ("00000000000000b3", "{org/R1}", None, "mask"),
              ("00000000000000b4", "{DG-001}", None, "mask"),
-             ("00000000000000b5", "{org/legacy}", None, "block")]
+             ("00000000000000b8", "{agent/bot/R2}", None, "mask"),
+             ("00000000000000b9", "{agent/team1:qa-bot/R1}", None, "mask")]
     for exchange, rules, origins, _ in cases:
         iid = _interaction_id(_TRACE, exchange)
         _seed(configured_db, iid=iid, exchange=exchange)
@@ -389,46 +389,39 @@ def test_a_rule_is_told_written_by_its_origin_never_its_id(serve, configured_db)
             assert _get(base, 0, exchange=exchange).json()["verdict"] == verdict, exchange
 
 
-def test_a_written_mask_recorded_before_0036_is_served_as_written_after_the_upgrade(serve, configured_db,
-                                                                                  monkeypatch) -> None:
-    """#420 review 4, 7: a 0035 record holds a written mask and its sentence, and no origins. After the upgrade
-    (0036, then 0037's backfill) it is served as written: a block, its outcome and its sentence."""
+def test_a_record_from_main_is_served_as_the_operators_after_the_upgrade(serve, configured_db, monkeypatch) -> None:
+    """#433 review 3, A1: a record dg main (0033) wrote, a mask and no origins nor sentences, upgraded to head, keeps
+    its outcome as the verdict and quotes nothing."""
     from alembic import command
 
     from data_governance.db.migrate import _alembic_config
 
     monkeypatch.setenv("DATABASE_URL", configured_db)
     cfg = _alembic_config()
-    command.downgrade(cfg, "0035_decision_sentences")
+    command.downgrade(cfg, "0033_interaction_risk_tiers")
     _seed(configured_db)
     with psycopg.connect(configured_db) as conn:
         conn.execute(
             "INSERT INTO interaction_risk_records (interaction_id, trace_id, caller_entity_id, callee_entity_id, "
             "version, computed_at, risk_level, enforcement_type, policy_event_count, triggered_rule_ids, "
-            "legs_evidenced, rule_sentences) VALUES (%s, %s, 'ent-caller', 'ent-callee', 1, now(), 'high', 'mask', "
-            "1, '{org/R1}', '{request}', %s::jsonb)",
-            (_IID, _TRACE, json.dumps({"org/R1": "Personal data is masked."})))
+            "legs_evidenced) VALUES (%s, %s, 'ent-caller', 'ent-callee', 1, now(), 'high', 'mask', 1, "
+            "'{DG-001}', '{request}')", (_IID, _TRACE))
         conn.commit()
     command.upgrade(cfg, "head")
-    with psycopg.connect(configured_db) as conn:
-        (origins,) = conn.execute("SELECT rule_origins FROM interaction_risk_records").fetchone()
-    assert origins == {"org/R1": "written"}
     with serve() as (base, _app):
         body = _get(base, 0).json()
-    assert body["verdict"] == "block" and body["outcome"] == "mask"
-    assert body["sentences"] == ["Personal data is masked."]
+    assert body["verdict"] == "mask" and "outcome" not in body and "sentences" not in body
 
 
-def test_a_null_origin_record_quotes_its_prefixed_rules_sentences_only(serve, configured_db) -> None:
-    """#420 review 4, 7: a record with no origins quotes the sentences of its prefixed rules, read as written,
-    and an operator rule's stored text never; one with origins quotes by them."""
+def test_a_null_origin_record_quotes_no_sentence(serve, configured_db) -> None:
+    """#433 review 3, A2: a record with no origins is the operator's: its outcome stands and nothing is quoted,
+    whatever sentences are stored beside it."""
     _seed(configured_db)
     _write_record(configured_db, enforcement="mask", rules="{org/R1,DG-001}", origins=None,
                   sentences={"org/R1": "Personal data is masked.", "DG-001": "an operator's text"})
     with serve() as (base, _app):
         body = _get(base, 0).json()
-    assert body["verdict"] == "block" and body["outcome"] == "mask"
-    assert body["sentences"] == ["Personal data is masked."]
+    assert body["verdict"] == "mask" and "sentences" not in body
 
 
 def test_a_large_quotation_keeps_the_answer_under_the_gate_s_read_limit(serve, configured_db) -> None:
