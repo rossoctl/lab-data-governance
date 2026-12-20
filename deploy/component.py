@@ -412,8 +412,11 @@ def running_written_policies(kube: Kubernetes, namespace: str, deployment_name: 
 PUBLISHERS = (API, OPA)
 REVISION = "deployment.kubernetes.io/revision"
 
-# The workload kinds the installer checks a render against what is installed (#433 review 5, 1).
-WORKLOAD_KINDS = ("Deployment", "StatefulSet", "DaemonSet")
+# Every kind that creates pods, which the installer checks a render against what is installed (#433 review 5, 1):
+# a previous release's replica of any of them may decide or answer verdicts. Of these a render may hold only
+# Deployments and the Postgres StatefulSet (Installation.check_render_workloads).
+WORKLOAD_KINDS = ("Deployment", "StatefulSet", "DaemonSet", "ReplicaSet", "ReplicationController", "Job", "CronJob",
+                  "Pod")
 
 # The stock workloads known NOT to compute, record or read decisions or their rule origins (#433 review 5, 1;
 # re-derived from the code and the manifests by tests/deploy/test_component_omitted_decision_workload.py): the
@@ -433,19 +436,35 @@ NON_DECIDING = frozenset({
 })
 
 
-def _pods_of(pods: list[dict], kind: str, name: str) -> list[str]:
-    """The names of the *pods* that belong to workload *kind*/*name*, once the workload itself is gone (and its
-    selector with it): its controller's owner reference (the StatefulSet or DaemonSet itself, or a Deployment's
-    ReplicaSet ``<name>-<pod-template-hash>``), or the stock ``app.kubernetes.io/name`` label."""
+def _owners(obj: dict) -> set[tuple[str, str]]:
+    return {(ref.get("kind"), ref.get("name")) for ref in (obj.get("metadata") or {}).get("ownerReferences") or []}
+
+
+def _controlled(obj: dict) -> bool:
+    """Whether a controller owns *obj* (a Deployment's ReplicaSet, a CronJob's Job, any controller's pod): it is
+    part of that workload, not one of its own."""
+    return any(ref.get("controller") for ref in (obj.get("metadata") or {}).get("ownerReferences") or [])
+
+
+def _remains_of(pods: list[dict], jobs: list[dict], kind: str, name: str) -> list[str]:
+    """What is left of workload *kind*/*name* once the workload itself is gone (and its selector with it), as
+    ``pod/<name>`` and ``job/<name>``: a pod its controller's owner reference ties to it (the workload itself, a
+    Deployment's ReplicaSet ``<name>-<pod-template-hash>``, or a CronJob's Job, which is listed too), a pod with
+    the stock ``app.kubernetes.io/name`` label, or, for a bare Pod, the pod itself."""
+    owners = {(kind, name)}
     found = []
+    if kind == "CronJob":
+        mine = sorted(job["metadata"]["name"] for job in jobs if (kind, name) in _owners(job))
+        owners |= {("Job", job) for job in mine}
+        found += [f"job/{job}" for job in mine]
     for pod in pods:
         meta = pod.get("metadata") or {}
         labels = meta.get("labels") or {}
-        owners = {(ref.get("kind"), ref.get("name")) for ref in meta.get("ownerReferences") or []}
-        if (labels.get("app.kubernetes.io/name") == name or (kind != "Deployment" and (kind, name) in owners)
+        if (labels.get("app.kubernetes.io/name") == name or (kind == "Pod" and meta["name"] == name)
+                or (kind != "Deployment" and owners & _owners(pod))
                 or (kind == "Deployment" and "pod-template-hash" in labels
-                    and ("ReplicaSet", f"{name}-{labels['pod-template-hash']}") in owners)):
-            found.append(meta["name"])
+                    and ("ReplicaSet", f"{name}-{labels['pod-template-hash']}") in _owners(pod))):
+            found.append(f"pod/{meta['name']}")
     return sorted(found)
 
 
@@ -956,12 +975,14 @@ class Installation:
                 f"{word[installed]} to keep the installed mode, or --written-policies {word[rendered]} to change it")
 
     def check_render_workloads(self) -> None:
-        """Refuse, before anything is read or applied, a render holding a StatefulSet or DaemonSet other than
-        Postgres (#433 review 5, 1): the staged rollout rolls out and drains, before the API and OPA, only
-        Deployments, so one running a decision module would keep a previous release's pods deciding beside them,
-        and the installer does not tell by its command which ones do."""
+        """Refuse, before anything is read or applied, a render holding any pod-creating kind
+        (:data:`WORKLOAD_KINDS`) but Deployments and the Postgres StatefulSet (#433 review 5, 1): a Pod,
+        ReplicaSet, ReplicationController, Job, CronJob, DaemonSet or other StatefulSet. The staged rollout rolls
+        out and drains, before the API and OPA, only Deployments, so one running a decision module would keep a
+        previous release's pods deciding beside them, and the installer does not tell by its command which ones
+        do."""
         unstaged = sorted(f"{doc['kind']}/{doc['metadata']['name']}" for doc in self.docs
-                          if doc["kind"] in {"StatefulSet", "DaemonSet"}
+                          if doc["kind"] in WORKLOAD_KINDS and doc["kind"] != "Deployment"
                           and (doc["kind"], doc["metadata"]["name"]) != ("StatefulSet", POSTGRES))
         if unstaged:
             raise InstallError(
@@ -977,29 +998,34 @@ class Installation:
         release's replicas (and Service) beside the new API and OPA, and the new inventory would no longer list it.
 
         No workload is recognised by what it runs (a shell wrapper, ``args`` or another server hides a module).
-        Installed means a Deployment, StatefulSet or DaemonSet in the namespace that the saved inventory lists, or
-        that carries this installation's ownership label, or a legacy one labelled ``app.kubernetes.io/part-of:
-        data-governance`` with no ownership label (what ``--adopt-existing`` adopts). Each the render leaves out is
-        refused unless it is one of :data:`NON_DECIDING`, by kind and name. A workload with none of those labels
-        that the inventory does not list either cannot be told from someone else's, and is not seen. One is
-        removed only when the workload and every pod of it (:func:`_pods_of`, Terminating ones included) are gone.
-        Refusing, not deleting: an overlay that drops a workload may be a mistake, and deleting a gate's verdict
-        service is an outage the operator should choose. (A render's own StatefulSets and DaemonSets:
+        Installed means an object of any pod-creating kind (:data:`WORKLOAD_KINDS`: a Deployment, StatefulSet,
+        DaemonSet, ReplicaSet, ReplicationController, Job, CronJob or bare Pod) in the namespace that the saved
+        inventory lists, or that carries this installation's ownership label, or a legacy one labelled
+        ``app.kubernetes.io/part-of: data-governance`` with no ownership label (what ``--adopt-existing`` adopts),
+        and that no controller owns (a Deployment's ReplicaSets, a CronJob's Jobs and every controller's pods
+        carry its labels but are part of it). Each the render leaves out is refused unless it is one of
+        :data:`NON_DECIDING`, by kind and name. A workload with none of those labels that the inventory does not
+        list either cannot be told from someone else's, and is not seen. One is removed only when the workload
+        and everything it ran (:func:`_remains_of`: its pods, Terminating ones included, and a CronJob's Jobs) are
+        gone. Refusing, not deleting: an overlay that drops a workload may be a mistake, and deleting a gate's
+        verdict service is an outage the operator should choose. (A render's own kinds other than Deployments:
         :meth:`check_render_workloads`.)"""
         args, kube = self.args, self.kube
         rendered = {(doc["kind"], doc["metadata"]["name"]) for doc in self.docs if doc["kind"] in WORKLOAD_KINDS}
         candidates = {(item["kind"], item["name"]) for item in self.saved.get("inventory", [])
                       if item.get("kind") in WORKLOAD_KINDS and item.get("namespace", args.namespace) == args.namespace}
-        for kind in WORKLOAD_KINDS:
-            for selector in (f"{OWNER}={self.id}", "app.kubernetes.io/part-of=data-governance"):
-                live = kube.call(["-n", args.namespace, "get", kind.lower() + "s", "-l", selector, "-o", "json"],
-                                 json_output=True)
-                candidates |= {(kind, item["metadata"]["name"]) for item in live.get("items", [])
-                               if (item["metadata"].get("labels") or {}).get(OWNER) in {self.id, None}}
+        kinds = ",".join(kind.lower() + "s" for kind in WORKLOAD_KINDS)
+        for selector in (f"{OWNER}={self.id}", "app.kubernetes.io/part-of=data-governance"):
+            live = kube.call(["-n", args.namespace, "get", kinds, "-l", selector, "-o", "json"], json_output=True)
+            candidates |= {(item["kind"], item["metadata"]["name"]) for item in live.get("items", [])
+                           if item.get("kind") in WORKLOAD_KINDS and not _controlled(item)
+                           and (item["metadata"].get("labels") or {}).get(OWNER) in {self.id, None}}
         left_out = sorted(candidates - rendered - NON_DECIDING)
         if not left_out:
             return
-        pods = kube.call(["-n", args.namespace, "get", "pods", "-o", "json"], json_output=True).get("items", [])
+        ran = kube.call(["-n", args.namespace, "get", "pods,jobs", "-o", "json"], json_output=True).get("items", [])
+        pods = [item for item in ran if item.get("kind") == "Pod"]
+        jobs = [item for item in ran if item.get("kind") == "Job"]
         problems, names = [], []
         for kind, name in left_out:
             workload = f"{kind.lower()}/{name}"
@@ -1007,10 +1033,9 @@ class Installation:
                 problems.append(f"{workload} is installed")
                 names.append(workload)
                 continue
-            remaining = _pods_of(pods, kind, name)
+            remaining = _remains_of(pods, jobs, kind, name)
             if remaining:
-                problems.append(f"{workload} is deleted but its pods remain ("
-                                + ", ".join("pod/" + pod for pod in remaining) + ")")
+                problems.append(f"{workload} is deleted but what it ran remains ({', '.join(remaining)})")
                 names.append(workload)
         if problems:
             services = " ".join(f"service/{name.split('/', 1)[1]}" for name in names)

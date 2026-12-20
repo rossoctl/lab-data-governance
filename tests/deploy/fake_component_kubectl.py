@@ -35,6 +35,8 @@ aliases = {
     "statefulset": "StatefulSet", "statefulsets": "StatefulSet", "daemonset": "DaemonSet", "daemonsets": "DaemonSet",
     "service": "Service", "gateway": "Gateway",
     "pod": "Pod", "pods": "Pod", "replicaset": "ReplicaSet", "replicasets": "ReplicaSet", "rs": "ReplicaSet",
+    "replicationcontroller": "ReplicationController", "replicationcontrollers": "ReplicationController",
+    "job": "Job", "jobs": "Job", "cronjob": "CronJob", "cronjobs": "CronJob",
     "networkpolicy": "NetworkPolicy", "networkpolicies": "NetworkPolicy",
 }
 
@@ -79,7 +81,9 @@ def start_pod(deployment):
                      "annotations": {REVISION: revision},
                      "ownerReferences": [{"kind": "Deployment", "name": name, "controller": True}]}}
     state[key("Pod", name + "-pod", ns)] = {
-        "apiVersion": "v1", "kind": "Pod", "metadata": {"name": name + "-pod", "namespace": ns, "labels": labels},
+        "apiVersion": "v1", "kind": "Pod", "metadata": {
+            "name": name + "-pod", "namespace": ns, "labels": labels,
+            "ownerReferences": [{"kind": "ReplicaSet", "name": f"{name}-{digest}", "controller": True}]},
         "status": {"phase": "Running", "conditions": [{"type": "Ready", "status": "True"}]}, "fakeEnv": env}
 
 
@@ -106,7 +110,8 @@ elif args[:2] == ["config", "view"]:
 elif args[0] == "get":
     if os.environ.get("GET_FAILS") == "1":
         fail("The connection to the server was refused")
-    kind = aliases.get(args[1].lower(), args[1])
+    kinds = [aliases.get(each.lower(), each) for each in args[1].split(",")]
+    kind = kinds[0]
     name = args[2] if len(args) > 2 and not args[2].startswith("-") else None
     if name:
         obj = state.get(key(kind, name))
@@ -117,7 +122,8 @@ elif args[0] == "get":
                 print(json.dumps(obj))
     else:
         selector = dict(pair.split("=", 1) for pair in args[args.index("-l") + 1].split(",")) if "-l" in args else {}
-        print(json.dumps({"items": [value for name, value in state.items() if name.startswith(kind + "/")
+        # Several kinds at once (``get deployments,pods``) list as one List, as kubectl's does.
+        print(json.dumps({"items": [value for name, value in state.items() if name.split("/", 1)[0] in kinds
                                     and selector.items() <= value.get("metadata", {}).get("labels", {}).items()]}))
 elif args[0] == "apply":
     docs = [doc for doc in yaml.safe_load_all(stdin) if doc]
