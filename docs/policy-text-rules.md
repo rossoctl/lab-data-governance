@@ -452,11 +452,8 @@ Where it is tested:
   If step 2 does not finish within `--timeout`, the install fails (status: `state=failed`), naming the workload or
   the old pods left, and neither the API nor OPA is applied; re-run it once they are gone. Every install and
   reinstall runs in this order; on a fresh install there is no old pod and step 2 waits only for the rollouts.
-  **With a plain `kubectl apply`** keep the same order. The simplest way: upgrade with `RISK_WRITTEN_POLICIES: "off"`
-  first (the API then accepts and publishes no written policy, and OPA loads `/policies` as before), wait for
-  `kubectl --context "$DG_KUBE_CONTEXT" -n <ns> rollout status deployment/<name>` of every Deployment and until `kubectl --context "$DG_KUBE_CONTEXT" -n <ns> get pods` lists
-  no pod of the previous release (none `Terminating`), and only then turn the switch on (section 6). Or
-  apply everything but `40-ui.yaml`, `95-opa.yaml` and `written-policies/`, wait the same way, then apply those.
+  **With a plain `kubectl apply`** keep the same order, deliver the images and replace every pod yourself:
+  see "A manual upgrade with `kubectl apply`" below.
 - A destination source is its writer's own name: entries stored under another source name are changed or removed
   only by a writer whose key in `dg-writer-tokens` has that name.
 - Agent policies stored before name agents without a `:` and match no agent until written again (section 1,
@@ -471,6 +468,54 @@ Where it is tested:
   warning line: the first names the count (`rule catalogue (...): N agent name(s) in processing_agents have no
   namespace (...)`), and the rest follow as `rule catalogue: agent names with no namespace, 21 to 40 of N: ...`
   (#433 review, 14).
+
+### A manual upgrade with `kubectl apply` (#433 review 5)
+
+`dg.sh component reinstall` does all of this itself; a plain `kubectl apply` of `deploy/k8s/` does none of it.
+
+- **The images.** The manifests name fixed tags (`data-governance/receiver:latest`, `data-governance/ui:latest`,
+  `data-governance/classification:latest`, `imagePullPolicy: IfNotPresent`). Deliver the target images under them
+  first: on Kind, `deploy/build-and-load.sh` builds them from this checkout and loads them into the nodes. With a
+  registry, push them under a new tag (`IMAGE_REPO`, `IMAGE_TAG`) and point each Deployment's `image:` at it; a node
+  keeps an `IfNotPresent` image it already has under the old tag.
+- **Unchanged templates are not rolled.** Several Deployments are byte-identical between released dg `main` and this
+  release (the receiver's and the verdict service's among them), so `kubectl apply` reports them `unchanged`, starts no
+  rollout, and `rollout status` succeeds at once while the released pods still run. Restart every upgraded
+  Deployment explicitly (`kubectl -n <ns> --context <ctx> rollout restart deployment/<name>`), then wait for it.
+- **Replaced means no pod of the previous release is left**, Terminating ones included: `rollout status` no longer
+  counts a Terminating pod, which still runs through its grace period. A pod is the current release's when its
+  `pod-template-hash` is that of the Deployment's one ReplicaSet with replicas wanted, after `rollout status`.
+The steps, with written policies off for the upgrade (`RISK_WRITTEN_POLICIES: "off"` in `38-risk-settings.yaml`):
+
+```sh
+ctx="$DG_KUBE_CONTEXT" ns=data-governance   # the namespace the manifests name
+k() { kubectl --context "$ctx" -n "$ns" "$@"; }
+upgraded="data-governance-receiver data-governance-interactions data-governance-classification
+  data-governance-leg-ready data-governance-data-lineage data-governance-risk-trace-trigger
+  data-governance-risk-alerts data-governance-label-lineage data-governance-verdict data-governance-ui opa"
+# 1. Everything.
+for f in deploy/k8s/*.yaml; do k apply -f "$f"; done
+# 2. Replace every pod, changed template or not, and wait.
+for d in $upgraded; do k rollout restart deployment/$d; done
+for d in $upgraded; do k rollout status deployment/$d --timeout=300s; done
+# 3. Verify: no line under any workload but its "current" one.
+for d in $upgraded; do
+  hash=$(k get rs -l app.kubernetes.io/name=$d -o jsonpath='{range .items[?(@.spec.replicas>0)]}{.metadata.labels.pod-template-hash}{end}')
+  echo "$d: current $hash"
+  k get pods -l "app.kubernetes.io/name=$d,pod-template-hash!=$hash" --no-headers \
+    -o custom-columns=POD:.metadata.name,HASH:.metadata.labels.pod-template-hash,IMAGE:.status.containerStatuses[*].imageID,DELETING:.metadata.deletionTimestamp
+done
+```
+
+Repeat step 3 until it lists no pod; a pod it lists is of the previous release (or of a rollout not finished: two
+hashes run together then, and every pod is listed). Only then turn written policies on (section 6).
+
+**Or the staged alternative**: with written policies on from the start, hold back the API and OPA. Apply
+everything but `40-ui.yaml`, `95-opa.yaml` and `written-policies/`, and run steps 2 and 3
+with `upgraded` naming only the workloads applied (every one above but `data-governance-ui` and `opa`): the old API
+and OPA are deliberately still running then, so a check over the whole namespace would never pass. Once that
+check lists no pod, apply `40-ui.yaml`, `95-opa.yaml` and `written-policies/`, and run steps 2 and 3 with
+`upgraded="data-governance-ui opa"`.
 
 ### Which databases upgrade (#433 review 3)
 
